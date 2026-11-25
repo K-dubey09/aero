@@ -39,6 +39,39 @@ const TTL_AQ = 10 * 60 * 1000
 const TTL_COMPARE = 10 * 60 * 1000
 const TTL_GEO = 24 * 60 * 60 * 1000
 
+/**
+ * Fetch JSON with a hard timeout and one fast retry.
+ *
+ * Cold serverless functions and Open-Meteo occasionally stall — the old code
+ * waited up to 15-20s with NO retry, which on Vercel meant the request died
+ * (504) before any recovery attempt. Timeouts are now short enough to leave
+ * room for a retry inside any platform's function limit.
+ */
+async function fetchJsonWithRetry<T>(url: string, timeoutMs: number, errorLabel: string, retries = 1): Promise<T> {
+  let lastErr: unknown = new Error(`${errorLabel} request failed`)
+  let backoffMs = 400
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, backoffMs))
+    let res: Response
+    try {
+      res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+    } catch (e) {
+      lastErr = e
+      backoffMs = 400
+      continue // network-level failure (timeout / DNS / reset) → retry once
+    }
+    if (res.ok) return (await res.json()) as T
+    // 4xx (bad params) can never succeed — fail fast, no retry; 429/5xx → retry
+    if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+      throw new Error(`${errorLabel} error ${res.status}`)
+    }
+    // rate limits need a longer pause than plain server errors
+    backoffMs = res.status === 429 ? 1600 : 400
+    lastErr = new Error(`${errorLabel} error ${res.status}`)
+  }
+  throw lastErr
+}
+
 // ------------------------------------------------------------------ types
 
 interface OpenMeteoAirResponse {
@@ -105,11 +138,11 @@ async function fetchAir(lat: number, lon: number, pastDays: number, forecastDays
     forecast_days: String(forecastDays),
     timezone: 'auto',
   })
-  const res = await fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?${params}`, {
-    signal: AbortSignal.timeout(15000),
-  })
-  if (!res.ok) throw new Error(`Open-Meteo air error ${res.status}`)
-  return (await res.json()) as OpenMeteoAirResponse
+  return fetchJsonWithRetry<OpenMeteoAirResponse>(
+    `https://air-quality-api.open-meteo.com/v1/air-quality?${params}`,
+    8000,
+    'Open-Meteo air',
+  )
 }
 
 async function fetchWeather(lat: number, lon: number): Promise<OpenMeteoWeatherResponse> {
@@ -121,11 +154,11 @@ async function fetchWeather(lat: number, lon: number): Promise<OpenMeteoWeatherR
     forecast_days: '2',
     timezone: 'auto',
   })
-  const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`, {
-    signal: AbortSignal.timeout(15000),
-  })
-  if (!res.ok) throw new Error(`Open-Meteo weather error ${res.status}`)
-  return (await res.json()) as OpenMeteoWeatherResponse
+  return fetchJsonWithRetry<OpenMeteoWeatherResponse>(
+    `https://api.open-meteo.com/v1/forecast?${params}`,
+    8000,
+    'Open-Meteo weather',
+  )
 }
 
 // ------------------------------------------------------------------ helpers
@@ -373,11 +406,11 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
     current: 'pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,ammonia',
     timezone: 'auto',
   })
-  const res = await fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?${params}`, {
-    signal: AbortSignal.timeout(20000),
-  })
-  if (!res.ok) throw new Error(`Open-Meteo error ${res.status}`)
-  const json = await res.json()
+  const json = await fetchJsonWithRetry<OpenMeteoAirResponse | OpenMeteoAirResponse[]>(
+    `https://air-quality-api.open-meteo.com/v1/air-quality?${params}`,
+    15000,
+    'Open-Meteo',
+  )
   const list: OpenMeteoAirResponse[] = Array.isArray(json) ? json : [json]
 
   const rows: CompareRow[] = cities.map((city, i) => {
@@ -413,9 +446,11 @@ async function searchGeocode(query: string): Promise<GeoResult[]> {
   const url = `https://geocoding-api.open-meteo.com/v1/search?${new URLSearchParams({
     name: query, count: '12', language: 'en', format: 'json',
   })}`
-  const res = await fetch(url, { signal: AbortSignal.timeout(12000) })
-  if (!res.ok) throw new Error(`Geocoding error ${res.status}`)
-  const json: { results?: Array<Record<string, unknown>> } = await res.json()
+  const json = await fetchJsonWithRetry<{ results?: Array<Record<string, unknown>> }>(
+    url,
+    8000,
+    'Geocoding',
+  )
   const raw = json.results ?? []
   return raw.map((r) => ({
     id: `${r.latitude},${r.longitude}`,

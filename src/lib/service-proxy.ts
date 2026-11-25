@@ -11,14 +11,17 @@ import {
  * Resolution order (first one that works wins):
  *   1. AIR_SERVICE_URL  — proxy to an externally hosted air-service (optional)
  *   2. Direct fetch     — Open-Meteo called in-process. Works on any normal
- *                         host (Docker, Render, Railway, Fly, VPS, serverless)
+ *                         host (Vercel, Docker, Render, Railway, Fly, VPS...)
  *   3. Local bun service — legacy fallback for sandboxed hosts where the
  *                         Node process has no egress (e.g. z.ai sandbox):
  *                         boots mini-services/air-service on localhost:3031
  *
- * Self-healing: on sandboxed hosts the bun service is spawned on demand,
- * detached, and health-checked before retrying. All spawn failures are
- * captured so a missing bun can never crash the server.
+ * Serverless platforms (Vercel / Netlify / Lambda) NEVER enter the spawn
+ * fallback: there is no bun, no writable filesystem and no persistent
+ * localhost — the old code burned ~9 seconds polling a service that could
+ * never start, which pushed every request past the function timeout and
+ * produced 504 errors. There, a single fast direct retry is the only
+ * sensible recovery.
  */
 
 const LOCAL_PORT = Number(process.env.AIR_SERVICE_LOCAL_PORT ?? 3031)
@@ -26,6 +29,13 @@ let spawnAttempts = 0
 let spawnWindowStart = 0
 const SPAWN_WINDOW_MS = 120_000
 const MAX_SPAWNS_PER_WINDOW = 5
+
+/** True on ephemeral serverless platforms where subprocess fallbacks cannot work. */
+const IS_SERVERLESS =
+  process.env.VERCEL === '1' ||
+  process.env.AWS_LAMBDA_FUNCTION_NAME != null ||
+  process.env.NETLIFY === 'true' ||
+  process.env.CF_PAGES === '1'
 
 // ------------------------------------------------------------------ spawn (sandbox fallback)
 
@@ -51,17 +61,22 @@ function findServiceDir(): string | null {
   return null
 }
 
-function startService() {
+/**
+ * Attempts to boot the local bun service. Returns true only when a service
+ * directory actually exists AND the spawn call was issued — callers skip the
+ * (previously unconditional) 8-second health wait when this returns false.
+ */
+function startService(): boolean {
   const now = Date.now()
   if (now - spawnWindowStart > SPAWN_WINDOW_MS) {
     spawnWindowStart = now
     spawnAttempts = 0
   }
-  if (spawnAttempts >= MAX_SPAWNS_PER_WINDOW) return
+  if (spawnAttempts >= MAX_SPAWNS_PER_WINDOW) return false
   spawnAttempts += 1
 
   const dir = findServiceDir()
-  if (!dir) return
+  if (!dir) return false
   try {
     const child = spawn('bun', ['--hot', 'index.ts'], {
       cwd: dir,
@@ -71,8 +86,9 @@ function startService() {
     // critical: without this listener a missing bun binary would crash the server
     child.on('error', () => { /* bun not available — fallback chain ends here */ })
     child.unref()
+    return true
   } catch {
-    // ignore — retried on next request
+    return false
   }
 }
 
@@ -167,8 +183,14 @@ export async function callServiceHealed<T>(
     // upstream errors (rate limit, bad response) are propagated as-is
     if (!looksLikeNoEgress(e)) throw e
 
+    // Serverless hosts: no bun, no localhost service possible — one fast
+    // direct retry instead of the old ~9s of hopeless spawn/health polling.
+    if (IS_SERVERLESS || !startService()) {
+      await sleep(400)
+      return await callDirect<T>(pathWithQuery)
+    }
+
     // sandboxed host without egress → boot the local bun service and proxy
-    startService()
     await waitUntilHealthy()
     try {
       return await callLocal<T>(pathWithQuery, opts?.timeoutMs)

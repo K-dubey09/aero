@@ -14,6 +14,13 @@
 
 export interface AiMessage { role: string; content: string }
 
+/** Ephemeral serverless hosts: the z-ai SDK needs its sandbox runtime, skip it there. */
+const IS_SERVERLESS =
+  process.env.VERCEL === '1' ||
+  process.env.AWS_LAMBDA_FUNCTION_NAME != null ||
+  process.env.NETLIFY === 'true' ||
+  process.env.CF_PAGES === '1'
+
 function openAiCompatConfig(): { key: string; base: string; model: string } | null {
   const key = process.env.AI_API_KEY ?? process.env.OPENAI_API_KEY
   if (!key) return null
@@ -22,12 +29,21 @@ function openAiCompatConfig(): { key: string; base: string; model: string } | nu
   return { key, base, model }
 }
 
+const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+  Promise.race([
+    p,
+    new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out after ${ms}ms`)), ms)),
+  ])
+
 async function tryZaiCreate(): Promise<AiSdkLike | null> {
+  if (IS_SERVERLESS) return null
   try {
     const mod = await import('z-ai-web-dev-sdk')
     const ZAI = (mod as { default?: ZaiConstructor }).default
     if (!ZAI) return null
-    return await ZAI.create()
+    // hard 4s cap: on non-sandbox hosts the SDK can hang probing for its
+    // gateway config, which used to stall chat/briefing for the full request
+    return await withTimeout(ZAI.create(), 4000)
   } catch {
     return null
   }
@@ -55,17 +71,19 @@ type ZaiConstructor = { create: () => Promise<AiSdkLike> }
 
 /** Text completion: z-ai sandbox first, then OpenAI-compatible, else throws. */
 export async function aiChatText(messages: AiMessage[]): Promise<string> {
-  const zai = await tryZaiCreate()
-  if (zai) {
-    const completion = await zai.chat.completions.create({
-      messages,
-      thinking: { type: 'disabled' },
-    })
-    const text = completion.choices?.[0]?.message?.content
-    if (typeof text === 'string' && text.trim()) return text
+  const cfg = openAiCompatConfig()
+  if (!cfg || !IS_SERVERLESS) {
+    const zai = await tryZaiCreate()
+    if (zai) {
+      const completion = await zai.chat.completions.create({
+        messages,
+        thinking: { type: 'disabled' },
+      })
+      const text = completion.choices?.[0]?.message?.content
+      if (typeof text === 'string' && text.trim()) return text
+    }
   }
 
-  const cfg = openAiCompatConfig()
   if (cfg) {
     const res = await fetch(`${cfg.base}/chat/completions`, {
       method: 'POST',
@@ -93,14 +111,16 @@ export async function aiChatText(messages: AiMessage[]): Promise<string> {
 
 /** Speech-to-text: z-ai sandbox first, then OpenAI-compatible /audio/transcriptions, else throws. */
 export async function aiTranscribe(fileBase64: string, mime = 'audio/webm'): Promise<string> {
-  const zai = await tryZaiCreate()
-  if (zai) {
-    const res = await zai.audio.asr.create({ file_base64: fileBase64 })
-    const text = (res?.text ?? '').trim()
-    if (text) return text
+  const cfg = openAiCompatConfig()
+  if (!cfg || !IS_SERVERLESS) {
+    const zai = await tryZaiCreate()
+    if (zai) {
+      const res = await zai.audio.asr.create({ file_base64: fileBase64 })
+      const text = (res?.text ?? '').trim()
+      if (text) return text
+    }
   }
 
-  const cfg = openAiCompatConfig()
   if (cfg) {
     const model = process.env.AI_ASR_MODEL ?? 'whisper-1'
     const ext = /mp4|m4a/.test(mime) ? 'm4a' : /ogg|opus/.test(mime) ? 'ogg' : /mpeg|mp3/.test(mime) ? 'mp3' : /wav/.test(mime) ? 'wav' : 'webm'

@@ -92,8 +92,54 @@ The repo is deployment-agnostic. What changed to make that true:
 | Docker / K8s / Fly.io / Coolify | `docker build -t aeroguard-ai . && docker run -p 3000:3000 aeroguard-ai` | mount a volume on `/app/db` to persist family data |
 | Render | Blueprint in `render.yaml` (New → Blueprint → this repo) | set `AI_API_KEY` in the dashboard for AI features |
 | Railway / Heroku / VPS (Node 20.9+) | `npm install && npm run build && npm start` | `PORT` is picked up automatically |
-| Vercel | Import repo (Next.js auto-detected) | serverless: use a hosted DB instead of SQLite for the family feature (or accept ephemeral data); set `AI_API_KEY` for AI/voice |
+| Vercel | Import repo (Next.js auto-detected) — see **“Deploy on Vercel, step by step”** below | serverless: use a hosted DB instead of SQLite for the family feature (or accept ephemeral data); set `AI_API_KEY` for AI/voice |
 | z.ai sandbox | `npm run dev` | unchanged — bun fallback handles the restricted network |
+
+### Deploy on Vercel, step by step
+
+1. **Push this repo to GitHub** (already done) and open <https://vercel.com> → **Add New… → Project**.
+2. **Import** the `K-dubey09/H2S-air-mitra-2026` repository. Vercel auto-detects Next.js —
+   leave **Build Command** (`npm run build`) and **Output** settings untouched.
+3. **Add environment variables before the first deploy** (Project → *Environment Variables*):
+   - `AI_API_KEY` = your key (only needed for AI chat / daily briefing / voice — air data needs no key)
+   - optional: `AI_BASE_URL`, `AI_MODEL`, `AI_ASR_MODEL`
+   - ⚠️ do **not** add `DATABASE_URL` unless you switch to a hosted DB (Turso/Neon/Supabase)
+4. Click **Deploy**. First render may take a few extra seconds (serverless cold start);
+   after that, AQI loads are typically 1–3 s and cached for 10 minutes per location.
+5. **Changing a variable later?** Save it, then *Deployments → ⋯ → Redeploy* — env vars only
+   take effect on a new deployment.
+
+**Note on the family-health feature:** Vercel serverless functions have a read-only
+filesystem, so family members added on Health tab are stored per warm instance
+(`/tmp`) and reset when the instance recycles. For permanent storage set
+`DATABASE_URL` to a hosted Postgres-compatible DB and swap the Prisma datasource
+provider — the rest of the app needs no database at all.
+
+### API keys without leaking them
+
+The air-data APIs this app uses (Open-Meteo) are **free and keyless**. The only secret
+you may need is the AI key (`AI_API_KEY`), and it is read **exclusively inside server
+API routes** (`/api/chat`, `/api/briefing`, `/api/asr`) — it is never shipped to the
+browser. Rules that keep it that way:
+
+1. **Never commit `.env` files.** `.gitignore` already excludes `.env*` (except
+   `.env.example`, which contains no real values). For local development use:
+   ```bash
+   cp .env.example .env.local    # then paste your real key into .env.local
+   ```
+   Verify git cannot see it: `git check-ignore .env.local` must print the file name.
+2. **Set secrets in the platform, not in the repo** — Vercel: *Project → Settings →
+   Environment Variables → add `AI_API_KEY` → Save → Redeploy*. Render/Railway have
+   the same dashboard concept. This is the only place a production key should live.
+3. **Never prefix secrets with `NEXT_PUBLIC_`** — anything with that prefix is embedded
+   into the browser bundle and visible to everyone. This app needs no `NEXT_PUBLIC_`
+   variables.
+4. **Check before every push** — `git status` must never list `.env` / `.env.local`, and
+   `git log --all --name-only -- '.env*'` should show only `.env.example`.
+5. **If a key ever does leak**, treat it as burned: revoke/rotate it in the provider
+   dashboard (OpenAI/Groq/OpenRouter → API Keys) within minutes, then update the
+   platform env var. Deleting the file from a later commit is NOT enough — the key
+   stays in git history until rotated.
 
 ### Environment variables
 

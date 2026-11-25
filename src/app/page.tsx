@@ -68,20 +68,41 @@ export default function Home() {
   }, [])
 
   /* ---------- data loading ---------- */
+  /** fetch with a hard client timeout — a stalled response can't hang the UI forever */
+  const fetchCapped = async (url: string, ms = 22_000): Promise<Response> => {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), ms)
+    try {
+      return await fetch(url, { signal: ctrl.signal })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   const load = useCallback(async (location: LocationSel, silent = false) => {
     const key = locationKey(location)
     loadRef.current = key
     if (!silent) setLoading(true)
     setError(null)
     try {
-      const res = await fetch(`/api/air-quality?${locationParams(location)}`)
+      let res = await fetchCapped(`/api/air-quality?${locationParams(location)}`)
+      // one silent retry — recovers cold-start / transient 5xx without flashing an error
+      if (res.status >= 500) {
+        await new Promise((r) => setTimeout(r, 600))
+        res = await fetchCapped(`/api/air-quality?${locationParams(location)}`)
+      }
       const json = await res.json()
       if (loadRef.current !== key) return
       if (!res.ok || json.error) throw new Error(json.error ?? 'Failed to load air quality')
       setData(json as AirQualityData)
     } catch (e) {
       if (loadRef.current !== key) return
-      setError(e instanceof Error ? e.message : 'Failed to load air quality')
+      const msg = e instanceof Error ? e.message : 'Failed to load air quality'
+      setError(
+        /abort/i.test(msg)
+          ? 'The server took too long to respond — tap Retry, it usually works right away.'
+          : msg,
+      )
       if (!silent) setData(null)
     } finally {
       if (loadRef.current === key) setLoading(false)

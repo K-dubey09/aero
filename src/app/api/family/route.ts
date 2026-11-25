@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { db } from '@/lib/db'
+import { db, ensureFamilySchema } from '@/lib/db'
 
 export const dynamic = 'force-dynamic'
 
@@ -42,6 +42,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Name is required' }, { status: 400 })
   }
   try {
+    await ensureFamilySchema()
     const ageGroup = AGE_GROUPS.includes(body.ageGroup) ? body.ageGroup : 'adult'
     const conditions = parseConditions(body.conditions)
     const member = await db.familyMember.create({
@@ -66,6 +67,7 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: 'id is required' }, { status: 400 })
   }
   try {
+    await ensureFamilySchema()
     const data: Record<string, string | number> = {}
     if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, 40)
     if (AGE_GROUPS.includes(body.ageGroup)) data.ageGroup = body.ageGroup
@@ -84,6 +86,7 @@ export async function DELETE(req: NextRequest) {
   const id = req.nextUrl.searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'id is required' }, { status: 400 })
   try {
+    await ensureFamilySchema()
     await db.familyMember.delete({ where: { id } })
     return NextResponse.json({ ok: true })
   } catch (e) {

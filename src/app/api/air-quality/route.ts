@@ -8,6 +8,8 @@ import {
 import type { PollutantKey } from '@/lib/aqi'
 
 export const dynamic = 'force-dynamic'
+// keep AQI loads comfortably inside any plan's function-timeout window
+export const maxDuration = 60
 
 interface RawPayload {
   city: { id: string; name: string; region: string; lat: number; lon: number; isCustom?: boolean; nearestKm?: number | null }

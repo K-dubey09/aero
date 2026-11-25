@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { callServiceHealed } from '@/lib/service-proxy'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 interface CompareRow {
   id: string; name: string; region: string; lat: number; lon: number
