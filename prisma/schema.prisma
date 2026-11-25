@@ -1,0 +1,18 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model FamilyMember {
+  id            String   @id @default(cuid())
+  name          String
+  ageGroup      String   @default("adult")
+  conditions    String   @default("")
+  outdoorHabits String   @default("")
+  outdoorHours  Int      @default(2)
+  createdAt     DateTime @default(now())
+}

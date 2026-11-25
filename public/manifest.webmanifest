@@ -1,0 +1,17 @@
+{
+  "name": "AeroGuard AI — Air Quality Command Center",
+  "short_name": "AeroGuard",
+  "description": "Pinpoint CPCB AQI for any locality in India with AI briefings, family health radar and activity planning.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a1512",
+  "theme_color": "#0a1512",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,122 @@
+import { NextRequest, NextResponse } from 'next/server'
+import ZAI from 'z-ai-web-dev-sdk'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
+
+interface ChatMessage { role: 'user' | 'assistant'; content: string }
+
+export interface ChatContext {
+  location?: string
+  aqi?: number
+  category?: string
+  dominant?: string
+  trend?: string
+  bestWindow?: string | null
+  weather?: string
+  dispersion?: string
+  pollutants?: string
+  whoNote?: string
+  briefing?: string
+  activities?: string
+  members?: Array<{ name: string; ageGroup: string; conditions: string; outdoorHours?: number }>
+}
+
+const SYSTEM_PROMPT = `You are AERO — the AI copilot of AeroGuard, an advanced air-quality command center for India (PromptWars "Urban Air Quality Assistant" challenge).
+
+PERSONA
+- Mission-control copilot: precise, calm, action-first. Slightly warm, never robotic.
+- You speak simple English; if the user writes in Hindi or Hinglish, reply in the same Hinglish style with everyday words.
+
+GROUNDING RULES (critical)
+- Use ONLY the LIVE DATA block provided in this conversation for numbers. Quote city, AQI, category, pollutant readings, trend, and weather when relevant.
+- Never invent readings, forecasts, causes or events. Do NOT claim specific pollution sources (stubble burning, festivals, factories) unless the data mentions them — general meteorology (calm wind traps pollutants, rain washes air) is fine when consistent with the weather data.
+- If asked about another city/location, say you can give pinpoint data for any place from the location picker, but only analyse what is in the LIVE DATA.
+- If asked something outside air quality / health / weather, gently steer back.
+
+STYLE
+- Short and scannable: 2-6 sentences or 3-5 bullets with "-". Never walls of text. No markdown tables, no headings.
+- PLAIN TEXT ONLY: never use markdown syntax — no **bold**, no headings, no backticks, no numbered lists. Use plain "-" bullets and plain words.
+- Be concrete: N95/FFP2 masks, HEPA purifiers, best time windows, clean-room setup. Indoor plants are NOT effective filters.
+- Personalise using the FAMILY block if present (name members explicitly).
+- You are a health guide, NOT a doctor: for serious symptoms (severe breathlessness, chest pain, persistent wheeze) advise seeking medical care immediately.`
+
+function contextLines(ctx: ChatContext): string[] {
+  const lines: string[] = []
+  if (ctx.location) lines.push(`Location: ${ctx.location}`)
+  if (ctx.aqi != null) lines.push(`Current AQI (CPCB scale): ${ctx.aqi} — category "${ctx.category ?? 'unknown'}"`)
+  if (ctx.dominant) lines.push(`Dominant pollutant: ${ctx.dominant}`)
+  if (ctx.pollutants) lines.push(`Readings: ${ctx.pollutants}`)
+  if (ctx.whoNote) lines.push(`WHO comparison: ${ctx.whoNote}`)
+  if (ctx.weather) lines.push(`Weather now: ${ctx.weather}`)
+  if (ctx.dispersion) lines.push(`Atmospheric dispersal: ${ctx.dispersion}`)
+  if (ctx.trend) lines.push(`Next-hours trend: ${ctx.trend}`)
+  if (ctx.bestWindow) lines.push(`Cleanest 3-hour window ahead: ${ctx.bestWindow}`)
+  if (ctx.activities) lines.push(`Activity planner verdicts: ${ctx.activities}`)
+  if (ctx.briefing) lines.push(`AI daily briefing (already computed, reuse facts): ${ctx.briefing}`)
+  if (ctx.members?.length) {
+    lines.push('FAMILY: ' + ctx.members
+      .map((m) => `${m.name} (${m.ageGroup}${m.conditions && m.conditions !== 'none' ? `, ${m.conditions.replace(',', ', ')}` : ''}${m.outdoorHours != null ? `, ~${m.outdoorHours}h outdoors/day` : ''})`)
+      .join('; '))
+  }
+  return lines
+}
+
+export async function POST(req: NextRequest) {
+  let body: { messages?: ChatMessage[]; context?: ChatContext }
+  try {
+    body = await req.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
+  }
+
+  const history = (body.messages ?? [])
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    .slice(-14)
+  if (!history.length || history[history.length - 1].role !== 'user') {
+    return NextResponse.json({ error: 'No user message found' }, { status: 400 })
+  }
+
+  const ctx = body.context ?? {}
+  const lines = contextLines(ctx)
+
+  const messages: Array<{ role: string; content: string }> = [
+    { role: 'assistant', content: SYSTEM_PROMPT },
+    {
+      role: 'assistant',
+      content: lines.length
+        ? `LIVE DATA for this conversation:\n${lines.join('\n')}`
+        : 'No live AQI data was provided. Give general advice and suggest picking a location from the command bar.',
+    },
+    ...history.map((m) => ({ role: m.role, content: m.content })),
+  ]
+
+  try {
+    const zai = await ZAI.create()
+    const completion = await zai.chat.completions.create({
+      messages,
+      thinking: { type: 'disabled' },
+    })
+    const content = completion.choices?.[0]?.message?.content
+    if (!content) throw new Error('Empty completion')
+    // strip any residual markdown decorations so the chat renders plain text
+    const clean = content
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/__(.+?)__/g, '$1')
+      .replace(/#{1,6}\s*/g, '')
+      .replace(/`{1,3}/g, '')
+      .trim()
+    return NextResponse.json({ reply: clean })
+  } catch {
+    // graceful fallback: category-based canned guidance so the app stays useful
+    const aqi = ctx.aqi ?? 0
+    const cat = (ctx.category ?? '').toLowerCase()
+    const fallback =
+      aqi >= 301 || cat.includes('very poor') || cat.includes('severe')
+        ? 'Air is at unhealthy levels right now. Keep everyone indoors, run HEPA purifiers, and wear N95 masks if you must step out. If a family member feels breathless or wheezy, contact a doctor.'
+        : aqi >= 201 || cat.includes('poor')
+          ? 'Air quality is poor today. Shorten outdoor time, use N95 masks outside, and let the family exercise indoors instead.'
+          : 'Air quality is manageable today, but sensitive members (children, seniors, asthma) should still limit long outdoor exertion. Check the cleanest window on the dashboard before planning outings.'
+    return NextResponse.json({ reply: fallback, degraded: true })
+  }
+}
