@@ -1,56 +1,184 @@
 import { spawn } from 'child_process'
 import path from 'path'
+import { existsSync } from 'fs'
+import {
+  buildAirQuality, buildCompare, buildGeocode,
+} from './air-data-core'
 
 /**
- * Proxy helper for the air-data mini service (bun, port 3031).
- * Self-healing: if the service is not running (e.g. sandbox recycled),
- * it is booted detached and the request is retried once.
+ * Transport layer for air data.
+ *
+ * Resolution order (first one that works wins):
+ *   1. AIR_SERVICE_URL  — proxy to an externally hosted air-service (optional)
+ *   2. Direct fetch     — Open-Meteo called in-process. Works on any normal
+ *                         host (Docker, Render, Railway, Fly, VPS, serverless)
+ *   3. Local bun service — legacy fallback for sandboxed hosts where the
+ *                         Node process has no egress (e.g. z.ai sandbox):
+ *                         boots mini-services/air-service on localhost:3031
+ *
+ * Self-healing: on sandboxed hosts the bun service is spawned on demand,
+ * detached, and health-checked before retrying. All spawn failures are
+ * captured so a missing bun can never crash the server.
  */
-export const SERVICE_PORT = 3031
+
+const LOCAL_PORT = Number(process.env.AIR_SERVICE_LOCAL_PORT ?? 3031)
 let spawnAttempts = 0
+let spawnWindowStart = 0
+const SPAWN_WINDOW_MS = 120_000
+const MAX_SPAWNS_PER_WINDOW = 5
+
+// ------------------------------------------------------------------ spawn (sandbox fallback)
+
+function findServiceDir(): string | null {
+  const candidates = [
+    process.env.MINI_SERVICE_DIR,
+    path.join(process.cwd(), 'mini-services', 'air-service'),
+    path.join(process.cwd(), '..', 'mini-services', 'air-service'),
+    path.join(process.cwd(), '..', '..', 'mini-services', 'air-service'),
+  ].filter((c): c is string => typeof c === 'string' && c.length > 0)
+  try {
+    for (const dir of candidates) {
+      // the service imports ../../src/lib/aqi — reject half-traced copies
+      // inside .next/standalone that ship index.ts without its imports
+      if (
+        existsSync(path.join(dir, 'index.ts')) &&
+        existsSync(path.join(dir, '..', '..', 'src', 'lib', 'aqi.ts'))
+      ) {
+        return dir
+      }
+    }
+  } catch { /* ignore */ }
+  return null
+}
 
 function startService() {
-  if (spawnAttempts > 5) return
+  const now = Date.now()
+  if (now - spawnWindowStart > SPAWN_WINDOW_MS) {
+    spawnWindowStart = now
+    spawnAttempts = 0
+  }
+  if (spawnAttempts >= MAX_SPAWNS_PER_WINDOW) return
   spawnAttempts += 1
+
+  const dir = findServiceDir()
+  if (!dir) return
   try {
     const child = spawn('bun', ['--hot', 'index.ts'], {
-      cwd: path.join(process.cwd(), 'mini-services', 'air-service'),
+      cwd: dir,
       detached: true,
       stdio: 'ignore',
     })
+    // critical: without this listener a missing bun binary would crash the server
+    child.on('error', () => { /* bun not available — fallback chain ends here */ })
     child.unref()
   } catch {
     // ignore — retried on next request
   }
 }
 
+async function waitUntilHealthy(timeoutMs = 8000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://localhost:${LOCAL_PORT}/health`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(1200),
+      })
+      if (res.ok) return true
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 300))
+  }
+  return false
+}
+
+// ------------------------------------------------------------------ transports
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function callExternal<T>(base: string, pathWithQuery: string, timeoutMs?: number) {
+  const res = await fetch(`${base.replace(/\/$/, '')}${pathWithQuery}`, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(timeoutMs ?? 25000),
+  })
+  const body = await res.json()
+  return { status: res.status, body: body as T }
+}
+
+async function callLocal<T>(pathWithQuery: string, timeoutMs?: number) {
+  const res = await fetch(`http://localhost:${LOCAL_PORT}${pathWithQuery}`, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(timeoutMs ?? 25000),
+  })
+  const body = await res.json()
+  return { status: res.status, body: body as T }
+}
+
+/** Direct in-process dispatch — replaces the network hop on normal hosts. */
+async function callDirect<T>(pathWithQuery: string): Promise<{ status: number; body: T }> {
+  const url = new URL(pathWithQuery, 'http://internal')
+  switch (url.pathname) {
+    case '/air-quality':
+      return { status: 200, body: (await buildAirQuality(url.searchParams)) as T }
+    case '/compare':
+      return { status: 200, body: { cities: await buildCompare(url.searchParams.get('ids')) } as T }
+    case '/geocode':
+      return { status: 200, body: (await buildGeocode(url.searchParams.get('q') ?? '')) as T }
+    case '/health':
+      return { status: 200, body: { ok: true } as T }
+    default:
+      return { status: 404, body: { error: 'Not found' } as unknown as T }
+  }
+}
+
+/**
+ * True when the failure looks like "this host has no outbound network"
+ * (sandboxed Node) rather than an upstream API error (429/500/...).
+ */
+function looksLikeNoEgress(e: unknown): boolean {
+  const msg = e instanceof Error ? `${e.message} ${(e.cause instanceof Error ? e.cause.message : String((e as { cause?: unknown }).cause ?? ''))}` : String(e)
+  return /fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|network|TimeoutError|terminated|socket hang up/i.test(msg)
+}
 
 export async function callService<T>(
   pathWithQuery: string,
   opts?: { timeoutMs?: number },
 ): Promise<{ status: number; body: T }> {
-  const res = await fetch(`http://localhost:${SERVICE_PORT}${pathWithQuery}`, {
-    cache: 'no-store',
-    signal: AbortSignal.timeout(opts?.timeoutMs ?? 25000),
-  })
-  const body = await res.json()
-  return { status: res.status, body: body as T }
+  const external = process.env.AIR_SERVICE_URL
+  if (external) return callExternal<T>(external, pathWithQuery, opts?.timeoutMs)
+  return callDirect<T>(pathWithQuery)
 }
 
 export async function callServiceHealed<T>(
   pathWithQuery: string,
   opts?: { timeoutMs?: number },
 ): Promise<{ status: number; body: T }> {
-  try {
-    return await callService<T>(pathWithQuery, opts)
-  } catch {
-    startService()
-    await sleep(1500)
+  const external = process.env.AIR_SERVICE_URL
+  if (external) {
     try {
-      return await callService<T>(pathWithQuery, opts)
+      return await callExternal<T>(external, pathWithQuery, opts?.timeoutMs)
     } catch {
-      throw new Error('Air-data service is warming up. Please retry in a few seconds.')
+      throw new Error('Air-data service is unreachable. Please retry in a few seconds.')
+    }
+  }
+
+  try {
+    return await callDirect<T>(pathWithQuery)
+  } catch (e) {
+    // upstream errors (rate limit, bad response) are propagated as-is
+    if (!looksLikeNoEgress(e)) throw e
+
+    // sandboxed host without egress → boot the local bun service and proxy
+    startService()
+    await waitUntilHealthy()
+    try {
+      return await callLocal<T>(pathWithQuery, opts?.timeoutMs)
+    } catch {
+      await sleep(500)
+      try {
+        return await callLocal<T>(pathWithQuery, opts?.timeoutMs)
+      } catch {
+        throw new Error('Air data is temporarily unreachable. Please retry in a few seconds.')
+      }
     }
   }
 }

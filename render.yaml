@@ -1,0 +1,25 @@
+# Render.com blueprint — AeroGuard AI
+# Deploy: Render Dashboard -> New -> Blueprint -> point at this repo.
+# The SQLite family database lives on the instance disk (fine for a demo;
+# for multi-instance scale swap Prisma to Postgres).
+services:
+  - type: web
+    name: aeroguard-ai
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        value: file:../db/custom.db
+      # Optional: any OpenAI-compatible API for AI chat / briefings / voice
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_BASE_URL
+        sync: false
+      - key: AI_MODEL
+        sync: false

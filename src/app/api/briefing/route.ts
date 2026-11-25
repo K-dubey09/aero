@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import ZAI from 'z-ai-web-dev-sdk'
+import { aiChatText } from '@/lib/ai-provider'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -84,16 +84,11 @@ export async function POST(req: NextRequest) {
   ].join('\n')
 
   try {
-    const zai = await ZAI.create()
-    const completion = await zai.chat.completions.create({
-      messages: [
-        { role: 'assistant', content: SYSTEM },
-        { role: 'assistant', content: `DATA BLOCK:\n${dataBlock}` },
-        { role: 'user', content: 'Generate the daily air briefing now.' },
-      ],
-      thinking: { type: 'disabled' },
-    })
-    const text = completion.choices?.[0]?.message?.content?.trim()
+    const text = (await aiChatText([
+      { role: 'assistant', content: SYSTEM },
+      { role: 'assistant', content: `DATA BLOCK:\n${dataBlock}` },
+      { role: 'user', content: 'Generate the daily air briefing now.' },
+    ])).trim()
     if (!text) throw new Error('Empty completion')
     CACHE.set(cacheKey, { text, ts: Date.now() })
     return NextResponse.json({ briefing: text })

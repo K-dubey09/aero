@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import ZAI from 'z-ai-web-dev-sdk'
+import { aiTranscribe } from '@/lib/ai-provider'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -19,15 +19,13 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const zai = await ZAI.create()
-    const res = await zai.audio.asr.create({ file_base64: audio })
-    const text = (res?.text ?? '').trim()
+    const text = await aiTranscribe(audio, body.mime)
     if (!text) throw new Error('Empty transcription')
     return NextResponse.json({ text })
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Voice recognition unavailable right now' },
-      { status: 502 },
+      { status: 503 },
     )
   }
 }

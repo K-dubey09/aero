@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import ZAI from 'z-ai-web-dev-sdk'
+import { aiChatText } from '@/lib/ai-provider'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -92,12 +92,7 @@ export async function POST(req: NextRequest) {
   ]
 
   try {
-    const zai = await ZAI.create()
-    const completion = await zai.chat.completions.create({
-      messages,
-      thinking: { type: 'disabled' },
-    })
-    const content = completion.choices?.[0]?.message?.content
+    const content = await aiChatText(messages)
     if (!content) throw new Error('Empty completion')
     // strip any residual markdown decorations so the chat renders plain text
     const clean = content
