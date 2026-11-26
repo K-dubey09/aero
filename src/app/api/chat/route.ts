@@ -178,14 +178,17 @@ export async function POST(req: NextRequest) {
         // remember the finished answer — identical first-turn questions get it instantly
         if (chatCacheKey && full.trim()) putCached(chatCacheKey, full.trim())
         send({ type: 'done', degraded: false })
-      } catch {
-        // no provider / provider failure — deterministic reply keeps the chat alive
+      } catch (err) {
+        // provider failure — keep the chat alive with deterministic guidance,
+        // but surface the real reason so misconfiguration is never silent
+        const reason = err instanceof Error ? err.message : 'AI provider unavailable'
+        console.error('[chat] AI degraded:', reason)
         if (streamed === 0) {
           send({ type: 'delta', text: fallbackReply(ctx) })
         } else {
           send({ type: 'delta', text: '\n\n(Connection dipped mid-answer — check the dashboard for the latest numbers.)' })
         }
-        send({ type: 'done', degraded: true })
+        send({ type: 'done', degraded: true, reason })
       } finally {
         controller.close()
       }

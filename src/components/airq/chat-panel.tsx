@@ -36,6 +36,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [degraded, setDegraded] = useState(false)
+  const [degradeReason, setDegradeReason] = useState<string | null>(null)
   const [meta, setMeta] = useState<StreamMeta | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -110,6 +111,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     setInput('')
     setBusy(true)
     setDegraded(false)
+    setDegradeReason(null)
 
     const ctrl = new AbortController()
     abortRef.current = ctrl
@@ -147,7 +149,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
           for (const frame of frames) {
             const line = frame.trim()
             if (!line.startsWith('data:')) continue
-            let ev: { type?: string; text?: string; degraded?: boolean; provider?: string; model?: string; live?: boolean }
+            let ev: { type?: string; text?: string; degraded?: boolean; reason?: string; provider?: string; model?: string; live?: boolean }
             try {
               ev = JSON.parse(line.slice(5))
             } catch { continue }
@@ -163,6 +165,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
               })
             } else if (ev.type === 'done') {
               setDegraded(Boolean(ev.degraded))
+              setDegradeReason(typeof ev.reason === 'string' && ev.reason.trim() ? ev.reason : null)
               done = true
             }
           }
@@ -172,9 +175,10 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
         setBusy(false)
       } else {
         // JSON reply (cached instant answer or compatibility path)
-        const json = (await res.json()) as { reply?: string; degraded?: boolean; cached?: boolean }
+        const json = (await res.json()) as { reply?: string; degraded?: boolean; cached?: boolean; reason?: string }
         if (!json.reply) throw new Error('Assistant unavailable')
         setDegraded(Boolean(json.degraded))
+        setDegradeReason(typeof json.reason === 'string' && json.reason.trim() ? json.reason : null)
         if (json.cached) setMeta((m) => ({ ...(m ?? {}), live: m?.live ?? false }))
         reveal(json.reply)
       }
@@ -206,6 +210,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     setMessages([])
     setInput('')
     setDegraded(false)
+    setDegradeReason(null)
   }
 
   /* ---------------- voice ---------------- */
@@ -283,7 +288,14 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
                 {meta?.provider === 'gemini' ? 'Gemini' : meta?.provider} · {providerChip}
               </Badge>
             )}
-            {degraded && <span className="ml-auto text-[10px] text-muted-foreground">offline mode</span>}
+            {degraded && (
+              <span
+                className="ml-auto max-w-[190px] truncate text-[10px] text-muted-foreground"
+                title={degradeReason ?? 'AI is offline — built-in guidance is answering'}
+              >
+                offline mode{degradeReason ? ` · ${degradeReason}` : ''}
+              </span>
+            )}
           </SheetTitle>
           <SheetDescription className="text-xs">
             {data

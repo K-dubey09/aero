@@ -34,7 +34,6 @@ export interface BriefingInput {
 }
 
 interface CacheEntry { text: string; ts: number; degraded?: boolean; model?: string }
-const CACHE = new Map<string, CacheEntry>()
 const TTL_MS = 60 * 60 * 1000
 
 const SYSTEM = `You are AERO, the briefing officer of AeroGuard — an air-quality command center for India.
@@ -119,9 +118,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ briefing: value.text, degraded: value.degraded ?? false, cached: true, stale: true })
     }
     return NextResponse.json({ briefing: value.text, degraded: value.degraded ?? false })
-  } catch {
-    const text = template(body)
-    CACHE.set(cacheKey, { text, ts: Date.now(), degraded: true })
-    return NextResponse.json({ briefing: text, degraded: true })
+  } catch (err) {
+    // provider failed with no stale copy — the template keeps the card alive,
+    // and the reason surfaces the underlying misconfiguration
+    const reason = err instanceof Error ? err.message : 'AI provider unavailable'
+    console.error('[briefing] degraded fallback:', reason)
+    return NextResponse.json({ briefing: template(body), degraded: true, cached: false, reason })
   }
 }

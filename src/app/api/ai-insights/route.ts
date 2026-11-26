@@ -66,6 +66,8 @@ export interface InsightResult {
   degraded?: boolean
   cached?: boolean
   model?: string
+  /** human-readable reason the deterministic fallback was used (diagnostics) */
+  reason?: string
 }
 
 const SHARED_RULES = `
@@ -281,10 +283,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ...value, cached: state === 'hit' })
   } catch (err) {
-    // provider failed with no stale copy — deterministic content keeps the card alive
-    console.error('[ai-insights] degraded fallback:', err instanceof Error ? err.message : err)
+    // provider failed with no stale copy — deterministic content keeps the card alive,
+    // and the surfaced reason makes misconfiguration diagnosable from the UI
+    const reason = err instanceof Error ? err.message : 'AI provider unavailable'
+    console.error('[ai-insights] degraded fallback:', reason)
     const fb = fallback(body)
-    return NextResponse.json({ ...fb, degraded: true, cached: false })
+    return NextResponse.json({ ...fb, degraded: true, cached: false, reason })
   }
 }
 

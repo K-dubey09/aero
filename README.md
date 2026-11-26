@@ -245,12 +245,42 @@ free and keyless. Sign-in works out of the box (SQLite + signed cookies); set
 `AUTH_SECRET` for production so sessions survive restarts and encryption keys are
 yours alone.
 
+### AI troubleshooting (one command)
+
+If AI features answer in "offline mode", hover the amber chip in the UI — the
+card now surfaces the exact server-side reason. For a full diagnosis of the
+key itself, run the self-test (reads `GEMINI_API_KEY` from the environment or
+an argument, never logs the key):
+
+```bash
+GEMINI_API_KEY=your-key node scripts/verify-gemini.mjs
+```
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `Gemini rejected the API key` | Wrong/expired key, or key with HTTP-referrer restrictions | Create a server-allowed key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey), set `GEMINI_API_KEY`, **redeploy** |
+| `…not reachable from this server's region` | Gemini API geo-restrictions (e.g. Hong Kong/China egress) | Deploy to a supported region — Vercel's default US region works, India works |
+| `Generative Language API is not enabled` | API not enabled on the key's Google project | Re-create the key in Google AI Studio |
+| `quota is exhausted on every candidate model` | Free-tier RPM/limits hit | The app already skips to the next model; wait a minute or enable billing |
+| Answers show `offline rules` chip | Provider error or no key | Check the chip's tooltip for the surfaced reason |
+
+Behaviour notes: fatal errors (bad key, geo-block, disabled API) are sticky for
+10 minutes and fail fast — one request, one call, clear reason. Rate-limit
+429s on a single model are NOT fatal: the app silently falls through to the
+next candidate model (free-tier limits are per model).
+
 ### Tests
 
 ```bash
-npm test    # 61 unit tests: auth crypto, sessions, CPCB engine, analytics, health,
-            # rate limiter, AI cache, Gemini mapping & SSE parsing, model ranking,
-            # generation-aware thinking config, provider selection
+npm test            # 70 unit tests: auth crypto, sessions, CPCB engine, analytics,
+                    # health, rate limiter, AI cache, Gemini mapping & SSE parsing,
+                    # model ranking, thinking config, provider selection, plus the
+                    # fallback engine (429/404/empty skip, fail-fast fatal errors)
+npm run build       # production build (standalone output)
+node scripts/e2e-ai-check.mjs   # boots a mock Gemini API + the production build
+                    # and verifies the whole AI pipeline end-to-end: model
+                    # negotiation, cache, streaming chat, rate limiting,
+                    # fallback chain and fail-fast diagnostics
 ```
 
 The suite covers password hashing, session tamper/expiry rejection, AES-GCM field

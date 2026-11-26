@@ -189,7 +189,100 @@ function geminiBody(
 
 class GeminiModelUnavailableError extends Error {}
 
-/** One REST call; throws GeminiModelUnavailableError when the model name is bad. */
+/** Per-model quota exhausted (HTTP 429) — another candidate model may still answer. */
+class GeminiQuotaError extends Error {}
+
+type FatalKind = 'auth' | 'geo' | 'disabled' | 'billing'
+
+/**
+ * Fatal, non-retryable Gemini failures: bad key, region block, disabled API,
+ * project-level billing restriction. No candidate model can fix these, so the
+ * caller must stop probing and surface a clear remediation message instead.
+ */
+export class GeminiFatalError extends Error {
+  constructor(readonly kind: FatalKind, message: string) {
+    super(message)
+    this.name = 'GeminiFatalError'
+  }
+}
+
+/**
+ * Fatal failures are sticky for a few minutes — a bad key or a region block
+ * will not heal between two requests, and probing the full candidate chain on
+ * every call would only burn latency and quota.
+ */
+const FATAL_TTL_MS = 10 * 60_000
+let fatalFailure: { kind: FatalKind; message: string; at: number } | null = null
+
+/** Clears sticky model/discovery/fatal state (test hook). */
+export function __resetGeminiState() {
+  stickyModel = null
+  discovery = null
+  fatalFailure = null
+}
+
+function fatalMessage(kind: FatalKind): string {
+  switch (kind) {
+    case 'auth':
+      return 'Gemini rejected the API key — verify GEMINI_API_KEY in the deployment environment variables, then redeploy.'
+    case 'geo':
+      return 'Gemini is not reachable from this server\'s region — deploy to a supported region (Vercel\'s default US region works, as does India).'
+    case 'disabled':
+      return 'The Generative Language API is not enabled for this key\'s Google project — enable it in Google AI Studio.'
+    case 'billing':
+      return 'Gemini requires billing to be enabled for this Google Cloud project.'
+  }
+}
+
+/**
+ * Classify a Gemini HTTP failure (status + response detail):
+ *   fatal-*  → do not try other models, surface remediation (sticky-cached)
+ *   model    → this candidate is unusable, try the next one
+ *   quota    → this candidate hit its per-model RPM, try the next one
+ *   null     → transient/unknown, surface immediately
+ */
+function classifyGeminiFailure(
+  status: number,
+  detail: string,
+): 'fatal-auth' | 'fatal-geo' | 'fatal-disabled' | 'fatal-billing' | 'model' | 'quota' | null {
+  if (status === 401 || /API key not valid|API_KEY_INVALID|API key expired/i.test(detail)) return 'fatal-auth'
+  if (/location is not supported|user location/i.test(detail)) return 'fatal-geo'
+  if (/has not been used in project|or it is disabled|SERVICE_DISABLED/i.test(detail)) return 'fatal-disabled'
+  if (status === 429) return /billing|consumer|CONSUMER_INVALID/i.test(detail) ? 'fatal-billing' : 'quota'
+  if (status === 403) return 'fatal-auth' // restricted / unauthorised key
+  if (status === 404 || /not\s+found|not\s+supported|is not available|not accessible/i.test(detail)) return 'model'
+  if ((status === 500 || status === 503) && /overload|temporarily|unavailable/i.test(detail)) return 'model'
+  return null
+}
+
+/** Turn a failed HTTP response into the right typed error (caches fatal ones). */
+function typedGeminiFailure(status: number, detail: string): Error {
+  const verdict = classifyGeminiFailure(status, detail)
+  if (verdict === 'model') return new GeminiModelUnavailableError(detail || `model unavailable (${status})`)
+  if (verdict === 'quota') return new GeminiQuotaError(detail || `quota exhausted (${status})`)
+  if (verdict && verdict.startsWith('fatal-')) {
+    const kind = verdict.slice(6) as FatalKind
+    const message = `${fatalMessage(kind)} [${status}${detail ? `: ${detail.slice(0, 160)}` : ''}]`
+    fatalFailure = { kind, message, at: Date.now() }
+    return new GeminiFatalError(kind, message)
+  }
+  return new Error(`Gemini error ${status}${detail ? `: ${detail}` : ''}`)
+}
+
+/** A sticky fatal error short-circuits every Gemini call until it expires. */
+function assertNotStickyFatal(): void {
+  if (fatalFailure && Date.now() - fatalFailure.at < FATAL_TTL_MS) {
+    throw new GeminiFatalError(fatalFailure.kind, fatalFailure.message)
+  }
+}
+
+/** Never echo the API key back inside an error message. */
+function scrubKey(text: string): string {
+  const key = geminiKey()
+  return key ? text.split(key).join('***') : text
+}
+
+/** One REST call; throws typed errors the caller can branch on. */
 async function geminiFetch(model: string, action: string, body: unknown, key: string, signal: AbortSignal): Promise<unknown> {
   const res = await fetch(`${geminiBase()}/models/${encodeURIComponent(model)}:${action}`, {
     method: 'POST',
@@ -198,17 +291,10 @@ async function geminiFetch(model: string, action: string, body: unknown, key: st
     signal,
   })
   if (!res.ok) {
-    const detail = (await res.text().catch(() => '')).slice(0, 300)
-    if (isModelUnavailable(res.status, detail)) {
-      throw new GeminiModelUnavailableError(detail)
-    }
-    throw new Error(`Gemini error ${res.status}${detail ? `: ${detail}` : ''}`)
+    const detail = scrubKey(await res.text().catch(() => '')).slice(0, 300)
+    throw typedGeminiFailure(res.status, detail)
   }
   return res.json()
-}
-
-function isModelUnavailable(status: number, detail: string): boolean {
-  return status === 404 || /not\s+found|not\s+supported|is not available|not accessible/i.test(detail)
 }
 
 function isThinkingRejection(err: unknown): boolean {
@@ -228,6 +314,7 @@ async function geminiCall(
 ): Promise<{ text: string; model: string }> {
   const key = geminiKey()
   if (!key) throw new Error('Gemini key missing')
+  assertNotStickyFatal()
   const candidates = await geminiCandidates(key)
 
   let lastErr: Error | null = null
@@ -241,22 +328,30 @@ async function geminiCall(
         const text = extractGeminiText(json)
         if (text.trim()) {
           stickyModel = model
+          fatalFailure = null // a success proves the earlier fatal verdict is stale
           return { text, model }
         }
-        throw new Error('Empty completion from Gemini')
+        // empty completion — retry this model without thinking, else next candidate
+        lastErr = new Error(`Gemini returned an empty completion from ${model}`)
+        if (withThinking) continue
+        break
       } catch (err) {
-        if (err instanceof GeminiModelUnavailableError) {
+        // this candidate is unusable — fall through to the next one
+        if (err instanceof GeminiModelUnavailableError || err instanceof GeminiQuotaError) {
           lastErr = err
-          break // next candidate model
+          break
         }
         // a thinkingConfig rejection is worth one clean retry without it
         if (withThinking && isThinkingRejection(err)) {
           lastErr = err instanceof Error ? err : new Error(String(err))
           continue
         }
-        throw err
+        throw err // fatal / transient / unknown — surface immediately
       }
     }
+  }
+  if (lastErr instanceof GeminiQuotaError) {
+    throw new Error('Gemini quota is exhausted on every candidate model — wait a minute (free-tier RPM) or raise the limits.')
   }
   throw lastErr ?? new Error('No usable Gemini model')
 }
@@ -269,6 +364,7 @@ async function* geminiStream(
 ): AsyncGenerator<string> {
   const key = geminiKey()
   if (!key) throw new Error('Gemini key missing')
+  assertNotStickyFatal()
   const candidates = await geminiCandidates(key)
 
   let lastErr: Error | null = null
@@ -287,9 +383,8 @@ async function* geminiStream(
           },
         )
         if (!res.ok) {
-          const detail = (await res.text().catch(() => '')).slice(0, 300)
-          if (isModelUnavailable(res.status, detail)) throw new GeminiModelUnavailableError(detail)
-          throw new Error(`Gemini stream error ${res.status}${detail ? `: ${detail}` : ''}`)
+          const detail = scrubKey(await res.text().catch(() => '')).slice(0, 300)
+          throw typedGeminiFailure(res.status, detail)
         }
         if (!res.body) throw new Error('Gemini stream returned no body')
 
@@ -315,11 +410,13 @@ async function* geminiStream(
         if (tail) yield tail
         if (!any) throw new Error('Empty Gemini stream')
         stickyModel = model
+        fatalFailure = null // a success proves the earlier fatal verdict is stale
         return
       } catch (err) {
-        if (err instanceof GeminiModelUnavailableError) {
+        // this candidate is unusable — fall through to the next one
+        if (err instanceof GeminiModelUnavailableError || err instanceof GeminiQuotaError) {
           lastErr = err
-          break // next candidate model
+          break
         }
         if (withThinking && isThinkingRejection(err)) {
           lastErr = err instanceof Error ? err : new Error(String(err))
@@ -328,6 +425,9 @@ async function* geminiStream(
         throw err
       }
     }
+  }
+  if (lastErr instanceof GeminiQuotaError) {
+    throw new Error('Gemini quota is exhausted on every candidate model — wait a minute (free-tier RPM) or raise the limits.')
   }
   throw lastErr ?? new Error('No usable Gemini model for streaming')
 }

@@ -22,6 +22,8 @@ export interface AiInsight {
   degraded?: boolean
   cached?: boolean
   model?: string
+  /** why the deterministic fallback answered (server diagnostics) */
+  reason?: string
 }
 
 interface Props {
@@ -130,7 +132,12 @@ export default function AiInsightCard({ mode, title, subtitle, body, accent = '4
             </span>
           )}
           {insight?.degraded && (
-            <span className="rounded-md border border-amber-500/40 text-amber-500 px-1.5 py-0.5 text-[10px]">offline rules</span>
+            <span
+              className="rounded-md border border-amber-500/40 text-amber-500 px-1.5 py-0.5 text-[10px]"
+              title={insight.reason ?? 'AI model unavailable — built-in rules used'}
+            >
+              offline rules
+            </span>
           )}
           <Button
             variant="ghost"

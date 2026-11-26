@@ -33,6 +33,7 @@ interface Props {
 export function useBriefing(input: BriefingInput | null) {
   const [text, setText] = useState<string | null>(null)
   const [degraded, setDegraded] = useState(false)
+  const [degradeReason, setDegradeReason] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const key = input ? JSON.stringify(input) : ''
   const lastKey = useRef('')
@@ -52,6 +53,7 @@ export function useBriefing(input: BriefingInput | null) {
       if (data.briefing) {
         setText(data.briefing)
         setDegraded(Boolean(data.degraded))
+        setDegradeReason(typeof data.reason === 'string' && data.reason.trim() ? data.reason : null)
       }
     } catch {
       // keep previous text; card will simply stay stale
@@ -65,11 +67,11 @@ export function useBriefing(input: BriefingInput | null) {
     return () => clearTimeout(t)
   }, [load])
 
-  return { text, degraded, busy, reload: () => load(true) }
+  return { text, degraded, degradeReason, busy, reload: () => load(true) }
 }
 
 export default function BriefCard({ input, compact = false }: Props) {
-  const { text, degraded, busy, reload } = useBriefing(input)
+  const { text, degraded, degradeReason, busy, reload } = useBriefing(input)
   const [refreshing, setRefreshing] = useState(false)
 
   const refresh = async () => {
@@ -103,7 +105,15 @@ export default function BriefCard({ input, compact = false }: Props) {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {degraded && <Badge variant="outline" className="text-[10px]">offline template</Badge>}
+          {degraded && (
+            <Badge
+              variant="outline"
+              className="text-[10px]"
+              title={degradeReason ?? 'AI model unavailable — built-in template used'}
+            >
+              offline template
+            </Badge>
+          )}
           <Button variant="ghost" size="icon" className="h-8 w-8" onClick={refresh} aria-label="Regenerate briefing" disabled={busy || refreshing}>
             <RefreshCw className={`h-3.5 w-3.5 ${busy || refreshing ? 'animate-spin' : ''}`} aria-hidden />
           </Button>

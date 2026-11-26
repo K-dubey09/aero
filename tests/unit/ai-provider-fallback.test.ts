@@ -1,0 +1,224 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { aiChatText, __resetGeminiState, type AiMessage } from '../../src/lib/ai-provider'
+
+/**
+ * Exercises the Gemini fallback engine against a scripted fake fetch — no
+ * network involved. Covers: model discovery, 429 skip, 404 skip, empty-completion
+ * skip, sticky fatal errors (fail fast) and the static chain when discovery is down.
+ */
+
+const BASE = 'http://gemini-mock.test/v1beta'
+
+/** Temporarily swap process.env values, restore afterwards. */
+async function withEnv<T>(env: Record<string, string | undefined>, fn: () => Promise<T> | T): Promise<T> {
+  const saved: Record<string, string | undefined> = {}
+  for (const k of Object.keys(env)) {
+    saved[k] = process.env[k]
+    if (env[k] === undefined) delete process.env[k]
+    else process.env[k] = env[k]
+  }
+  try {
+    return await fn()
+  } finally {
+    for (const k of Object.keys(saved)) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+  }
+}
+
+/** Scriptable fake fetch: handlers run in order, last one repeats. */
+function fakeFetch(handlers: Array<(url: string) => Response>) {
+  const calls: string[] = []
+  let i = 0
+  const impl = (url: string | URL): Response => {
+    const u = String(url)
+    calls.push(u)
+    const h = handlers[Math.min(i, handlers.length - 1)]
+    i++
+    return h(u)
+  }
+  ;(impl as unknown as { calls: string[] }).calls = calls
+  return impl as unknown as typeof fetch & { calls: string[] }
+}
+
+const jsonRes = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+const okBody = (model: string) => ({
+  candidates: [{ content: { role: 'model', parts: [{ text: `${model} says hi` }] }, finishReason: 'STOP' }],
+})
+
+const listModels = {
+  models: [
+    { name: 'models/gemini-9.9-flash', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-9.8-flash', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+    { name: 'models/gemini-tts-mock', supportedGenerationMethods: ['generateContent'] },
+  ],
+}
+
+const genUrl = (model: string, action = 'generateContent') => `${BASE}/models/${model}:${action}`
+const isList = (url: string) => url.includes('/models?')
+const isGen = (url: string) => url.includes(':generateContent')
+
+const MESSAGES: AiMessage[] = [
+  { role: 'assistant', content: 'system prompt' },
+  { role: 'user', content: 'hello' },
+]
+
+/**
+ * Installs the fake fetch, runs aiChatText once, reports outcome + every URL
+ * fetched (survives both success and failure paths).
+ */
+async function runCase(
+  handlers: Array<(url: string) => Response>,
+  env: Record<string, string | undefined> = {},
+  keepState = false,
+) {
+  const fetchImpl = fakeFetch(handlers)
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = fetchImpl as unknown as typeof fetch
+  __resetGeminiState()
+  try {
+    const outcome = await withEnv(
+      {
+        GEMINI_API_KEY: 'test-key',
+        GEMINI_BASE_URL: BASE,
+        GEMINI_MODEL: undefined,
+        AI_MODEL: undefined,
+        AI_API_KEY: undefined,
+        OPENAI_API_KEY: undefined,
+        AI_PROVIDER: undefined,
+        GOOGLE_API_KEY: undefined,
+        GOOGLE_GENERATIVE_AI_API_KEY: undefined,
+        ...env,
+      },
+      async () => {
+        try {
+          return { result: await aiChatText(MESSAGES), error: null as Error | null }
+        } catch (e) {
+          return { result: null as string | null, error: e as Error }
+        }
+      },
+    )
+    return { ...outcome, calls: fetchImpl.calls }
+  } finally {
+    globalThis.fetch = savedFetch
+    if (!keepState) __resetGeminiState()
+  }
+}
+
+test('negotiates the best discovered model and passes system + contents', async () => {
+  const { result, calls } = await runCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected call' } })),
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-9.9-flash')) : jsonRes(200, listModels)),
+  ])
+  assert.match(result!, /gemini-9\.9-flash says hi/)
+  assert.ok(calls.some((c) => isList(c)), 'discovery call made')
+  assert.ok(calls.some((c) => c === genUrl('gemini-9.9-flash')), 'best model called')
+})
+
+test('skips a 429 quota model and answers on the next candidate', async () => {
+  const { result, calls } = await runCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isGen(url) ? jsonRes(429, { error: { status: 'RESOURCE_EXHAUSTED', message: 'GenerateRequestsPerMinutePerModelPerProject' } }) : jsonRes(200, listModels)),
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
+  ])
+  assert.match(result!, /gemini-9\.8-flash says hi/)
+  assert.ok(calls.some((c) => c === genUrl('gemini-9.9-flash')), 'quota model attempted first')
+  assert.ok(calls.some((c) => c === genUrl('gemini-9.8-flash')), 'next candidate answered')
+})
+
+test('skips a 404 retired model and answers on the next candidate', async () => {
+  const { result, calls } = await runCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isGen(url) ? jsonRes(404, { error: { status: 'NOT_FOUND', message: 'models/gemini-9.9-flash is not found' } }) : jsonRes(200, listModels)),
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
+  ])
+  assert.match(result!, /gemini-9\.8-flash says hi/)
+  assert.ok(calls.some((c) => c === genUrl('gemini-9.9-flash')))
+  assert.ok(calls.some((c) => c === genUrl('gemini-9.8-flash')))
+})
+
+test('skips empty completions and answers on the next candidate', async () => {
+  const { result, calls } = await runCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isGen(url) ? jsonRes(200, { candidates: [{ content: { parts: [] }, finishReason: 'STOP' }] }) : jsonRes(200, listModels)),
+    (url) => (isGen(url) ? jsonRes(200, { candidates: [{ content: { parts: [] }, finishReason: 'STOP' }] }) : jsonRes(200, listModels)),
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
+  ])
+  assert.match(result!, /gemini-9\.8-flash says hi/)
+  // empty(9.9 + thinking) → empty(9.9 without thinking) → healthy 9.8
+  assert.equal(calls.filter(isGen).length, 3, calls.join(' | '))
+})
+
+test('invalid key fails fast on the FIRST generate call (no chain burn)', async () => {
+  const { error, calls } = await runCase([
+    (url) => (isList(url) ? jsonRes(400, { error: { message: 'API key not valid. Please pass a valid API key.' } }) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isGen(url) ? jsonRes(400, { error: { message: 'API key not valid. Please pass a valid API key.' } }) : jsonRes(400, { error: { message: 'API key not valid.' } })),
+  ])
+  assert.ok(error, 'call rejected')
+  assert.match(error!.message, /API key/i)
+  assert.match(error!.message, /GEMINI_API_KEY/i, 'remediation mentions the env var')
+  const genCalls = calls.filter(isGen)
+  assert.equal(genCalls.length, 1, `exactly one generate attempt, got ${genCalls.length}`)
+})
+
+test('sticky fatal error short-circuits the next call completely', async () => {
+  // 1. poison the state with a bad key (keepState: fatal cache must survive)
+  const { error } = await runCase(
+    [
+      (url) => (isList(url) ? jsonRes(400, { error: { message: 'API key not valid.' } }) : jsonRes(500, { error: { message: 'unexpected' } })),
+      (url) => (isGen(url) ? jsonRes(400, { error: { message: 'API key not valid.' } }) : jsonRes(400, { error: { message: 'API key not valid.' } })),
+    ],
+    {},
+    true,
+  )
+  assert.ok(error, 'first call rejected')
+
+  // 2. next call must fail without touching the network at all
+  const savedFetch = globalThis.fetch
+  let fetchCalls = 0
+  globalThis.fetch = ((...a: unknown[]) => {
+    fetchCalls++
+    return Promise.resolve(jsonRes(200, okBody('anything')))
+  }) as unknown as typeof fetch
+  try {
+    await withEnv({ GEMINI_API_KEY: 'test-key', GEMINI_BASE_URL: BASE }, async () => {
+      await assert.rejects(() => aiChatText(MESSAGES), /API key/i)
+    })
+  } finally {
+    globalThis.fetch = savedFetch
+    __resetGeminiState()
+  }
+  assert.equal(fetchCalls, 0, 'sticky fatal avoids all network traffic')
+})
+
+test('geo-blocked key surfaces a clear region message', async () => {
+  const { error } = await runCase([
+    (url) => (isList(url) ? jsonRes(400, { error: { message: 'User location is not supported for the API use.' } }) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isGen(url) ? jsonRes(400, { error: { message: 'User location is not supported for the API use.' } }) : jsonRes(400, { error: { message: 'User location is not supported' } })),
+  ])
+  assert.ok(error)
+  assert.match(error!.message, /region/i)
+})
+
+test('uses the static chain when discovery is unreachable', async () => {
+  const { result, calls } = await runCase([
+    (url) => (isList(url) ? jsonRes(500, { error: { message: 'discovery down' } }) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-flash-latest')) : jsonRes(500, { error: { message: 'discovery down' } })),
+  ])
+  assert.match(result!, /gemini-flash-latest says hi/)
+  assert.ok(calls.some((c) => c === genUrl('gemini-flash-latest')), 'static chain head attempted')
+})
+
+test('all-quota exhaustion produces an actionable message', async () => {
+  const { error } = await runCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isGen(url) ? jsonRes(429, { error: { status: 'RESOURCE_EXHAUSTED', message: 'quota' } }) : jsonRes(200, listModels)),
+  ])
+  assert.ok(error)
+  assert.match(error!.message, /quota/i)
+})
