@@ -1,0 +1,126 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  detectLanguage,
+  classifyIntent,
+  nlpReply,
+  type NlpContext,
+} from '../../src/lib/nlp-chat'
+
+const CTX: NlpContext = {
+  location: 'Ghaziabad, Uttar Pradesh',
+  aqi: 342,
+  category: 'Very Poor',
+  dominant: 'PM2.5',
+  trend: 'worsening (+8% vs past 6h)',
+  bestWindow: 'Tomorrow 07:00–10:00',
+  weather: '18°C, 62% RH, wind 4.2 km/h',
+  dispersion: 'Calm wind is trapping pollutants near the surface',
+  whoNote: 'PM2.5 at 11.4× WHO guideline',
+  members: [
+    { name: 'Aarav', ageGroup: 'child', conditions: 'asthma' },
+    { name: 'Dadi', ageGroup: 'senior', conditions: 'none' },
+  ],
+}
+
+test('detectLanguage: English, Hinglish and Devanagari', () => {
+  assert.equal(detectLanguage('What is the AQI right now?'), 'en')
+  assert.equal(detectLanguage('Aaj bahar jaana chahiye ya nahi?'), 'hinglish')
+  assert.equal(detectLanguage('बाहर जाना ठीक है?'), 'hinglish')
+  assert.equal(detectLanguage('kya haal hai bhai'), 'hinglish')
+})
+
+test('classifyIntent: core intents map correctly', () => {
+  assert.equal(classifyIntent('Can my kids play outside today?'), 'family_kids')
+  assert.equal(classifyIntent('Is the evening walk safe for my parents?'), 'family_kids')
+  assert.equal(classifyIntent('Which mask actually works and when?'), 'mask')
+  assert.equal(classifyIntent('How do I set up a clean room at home?'), 'indoor_purifier')
+  assert.equal(classifyIntent("Explain today's air like I'm five"), 'explain_air')
+  assert.equal(classifyIntent('What is PM2.5?'), 'definition')
+  assert.equal(classifyIntent('Is it safe for my asthma patient?'), 'asthma_condition')
+  assert.equal(classifyIntent('thanks a lot!'), 'thanks')
+  assert.equal(classifyIntent('who are you?'), 'capabilities')
+  assert.equal(classifyIntent('who will win the cricket match?'), 'off_topic')
+})
+
+test('classifyIntent: Hinglish works too', () => {
+  assert.equal(classifyIntent('bacche bahar khel sakte hain kya?'), 'family_kids')
+  assert.equal(classifyIntent('mask lagana chahiye?'), 'mask')
+  assert.equal(classifyIntent('aaj AQI kitna hai?'), 'aqi_now')
+})
+
+test('classifyIntent: short follow-ups inherit the previous intent', () => {
+  assert.equal(classifyIntent('and my daughter?', 'Can my kids play outside today?'), 'family_kids')
+  assert.equal(classifyIntent('what about him?', 'Which mask actually works and when?'), 'mask')
+})
+
+test('nlpReply grounds answers in the live data block', () => {
+  const reply = nlpReply([{ role: 'user', content: 'What is the AQI right now?' }], CTX)
+  assert.match(reply, /342/)
+  assert.match(reply, /Very Poor/i)
+  assert.match(reply, /Ghaziabad/)
+})
+
+test('nlpReply: mask intent mentions N95 at severe levels', () => {
+  const reply = nlpReply([{ role: 'user', content: 'Do I need a mask today?' }], CTX)
+  assert.match(reply, /N95/)
+})
+
+test('nlpReply: family intent names the members', () => {
+  const reply = nlpReply([{ role: 'user', content: 'Can my kids play outside today?' }], CTX)
+  assert.match(reply, /Aarav/)
+})
+
+test('nlpReply: family intent without members nudges to add them', () => {
+  const reply = nlpReply([{ role: 'user', content: 'Can my kids play outside today?' }], { ...CTX, members: [] })
+  assert.match(reply, /Health tab|Health tab|sign in|Sign in|profiles/i)
+})
+
+test('nlpReply: Hinglish question gets a Hinglish answer', () => {
+  const reply = nlpReply([{ role: 'user', content: 'aaj mask lagana chahiye kya?' }], CTX)
+  assert.match(reply, /pehno|mask/i)
+})
+
+test('nlpReply: off-topic questions steer back to air quality', () => {
+  const reply = nlpReply([{ role: 'user', content: 'tell me a joke about cricket' }], CTX)
+  assert.match(reply, /air quality|air-related|specialize/i)
+})
+
+test('nlpReply: greetings are friendly and data-aware', () => {
+  const reply = nlpReply([{ role: 'user', content: 'hello' }], CTX)
+  assert.match(reply, /AERO/)
+  assert.match(reply, /342/)
+})
+
+test('nlpReply: empty history returns empty string (route falls back to template)', () => {
+  assert.equal(nlpReply([], CTX), '')
+})
+
+test('nlpReply: replies are deterministic per question', () => {
+  const q = [{ role: 'user', content: 'Is the evening walk safe for my parents?' }]
+  assert.equal(nlpReply(q, CTX), nlpReply(q, CTX))
+})
+
+test('nlpReply: no CJK or other non-target scripts leak into replies', () => {
+  const questions = [
+    'What is the AQI right now?',
+    'Do I need a mask today?',
+    'Can my kids play outside today?',
+    'How do I set up a clean room?',
+    'Should I travel by bike?',
+    'Compare Delhi and Mumbai',
+    'What about tomorrow?',
+    'Do indoor plants help?',
+    'Any tips for today?',
+    'thank you',
+    'hello',
+    'who are you',
+    'tell me a joke',
+  ]
+  for (const q of questions) {
+    for (const lang of [undefined, { ...CTX, members: [] }]) {
+      const reply = nlpReply([{ role: 'user', content: q }], lang ?? CTX)
+      assert.doesNotMatch(reply, /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/, `CJK leaked for "${q}"`)
+    }
+  }
+})

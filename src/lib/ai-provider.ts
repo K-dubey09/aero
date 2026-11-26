@@ -25,6 +25,12 @@ import {
   rankGeminiModels,
   type AiMessage,
 } from './gemini'
+import {
+  acquireGeminiSlot,
+  releaseGeminiSlot,
+  reportGeminiFailure,
+  reportGeminiSuccess,
+} from './ai-quota'
 
 export type { AiMessage }
 
@@ -61,9 +67,19 @@ function explicitGeminiModel(): string | null {
 }
 
 /** Preferred display model before any negotiation has happened. */
-const GEMINI_PREFERRED_DEFAULT = 'gemini-2.5-flash'
-/** Static tail of the candidate chain (used when ListModels is unreachable). */
-const GEMINI_STATIC_CHAIN = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash']
+const GEMINI_PREFERRED_DEFAULT = 'gemini-flash-latest'
+/**
+ * Static tail of the candidate chain (used when ListModels is unreachable).
+ * `gemini-flash-latest` is Google's maintained alias that always resolves to
+ * the newest Flash release — a new generation (3.x and beyond) is picked up
+ * with zero code change. The rest are pinned fallbacks.
+ */
+const GEMINI_STATIC_CHAIN = [
+  'gemini-flash-latest',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+]
 
 function geminiModel(): string {
   return explicitGeminiModel() ?? GEMINI_PREFERRED_DEFAULT
@@ -125,7 +141,11 @@ async function discoverGeminiModels(key: string): Promise<string[]> {
       headers: { 'x-goog-api-key': key },
       signal: AbortSignal.timeout(8000),
     })
-    if (!res.ok) throw new Error(`ListModels failed (${res.status})`)
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      reportGeminiFailure(res.status, body) // geo-block / quota feedback to the governor
+      throw new Error(`ListModels failed (${res.status})`)
+    }
     const json = (await res.json()) as {
       models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>
     }
@@ -292,6 +312,7 @@ async function geminiFetch(model: string, action: string, body: unknown, key: st
   })
   if (!res.ok) {
     const detail = scrubKey(await res.text().catch(() => '')).slice(0, 300)
+    reportGeminiFailure(res.status, detail) // 429 → cooldown · region block → sticky flag
     throw typedGeminiFailure(res.status, detail)
   }
   return res.json()
@@ -314,46 +335,52 @@ async function geminiCall(
 ): Promise<{ text: string; model: string }> {
   const key = geminiKey()
   if (!key) throw new Error('Gemini key missing')
-  assertNotStickyFatal()
-  const candidates = await geminiCandidates(key)
+  assertNotStickyFatal() // zero-I/O fail-fast while a fatal verdict is sticky
+  await acquireGeminiSlot() // process-wide pacing gate (serialised, min-gap, cooldown-aware)
+  try {
+    const candidates = await geminiCandidates(key)
 
-  let lastErr: Error | null = null
-  for (const model of candidates) {
-    const thinking = geminiThinkingConfig(model)
-    const variants = thinking ? [true, false] : [false]
-    for (const withThinking of variants) {
-      const body = geminiBody(model, system, contents, opts, withThinking)
-      try {
-        const json = await geminiFetch(model, 'generateContent', body, key, AbortSignal.timeout(timeoutMs))
-        const text = extractGeminiText(json)
-        if (text.trim()) {
-          stickyModel = model
-          fatalFailure = null // a success proves the earlier fatal verdict is stale
-          return { text, model }
-        }
-        // empty completion — retry this model without thinking, else next candidate
-        lastErr = new Error(`Gemini returned an empty completion from ${model}`)
-        if (withThinking) continue
-        break
-      } catch (err) {
-        // this candidate is unusable — fall through to the next one
-        if (err instanceof GeminiModelUnavailableError || err instanceof GeminiQuotaError) {
-          lastErr = err
+    let lastErr: Error | null = null
+    for (const model of candidates) {
+      const thinking = geminiThinkingConfig(model)
+      const variants = thinking ? [true, false] : [false]
+      for (const withThinking of variants) {
+        const body = geminiBody(model, system, contents, opts, withThinking)
+        try {
+          const json = await geminiFetch(model, 'generateContent', body, key, AbortSignal.timeout(timeoutMs))
+          const text = extractGeminiText(json)
+          if (text.trim()) {
+            stickyModel = model
+            fatalFailure = null // a success proves the earlier fatal verdict is stale
+            reportGeminiSuccess() // clears any transient quota cooldown
+            return { text, model }
+          }
+          // empty completion — retry this model without thinking, else next candidate
+          lastErr = new Error(`Gemini returned an empty completion from ${model}`)
+          if (withThinking) continue
           break
+        } catch (err) {
+          // this candidate is unusable — fall through to the next one
+          if (err instanceof GeminiModelUnavailableError || err instanceof GeminiQuotaError) {
+            lastErr = err
+            break
+          }
+          // a thinkingConfig rejection is worth one clean retry without it
+          if (withThinking && isThinkingRejection(err)) {
+            lastErr = err instanceof Error ? err : new Error(String(err))
+            continue
+          }
+          throw err // fatal / transient / unknown — surface immediately
         }
-        // a thinkingConfig rejection is worth one clean retry without it
-        if (withThinking && isThinkingRejection(err)) {
-          lastErr = err instanceof Error ? err : new Error(String(err))
-          continue
-        }
-        throw err // fatal / transient / unknown — surface immediately
       }
     }
+    if (lastErr instanceof GeminiQuotaError) {
+      throw new Error('Gemini quota is exhausted on every candidate model — wait a minute (free-tier RPM) or raise the limits.')
+    }
+    throw lastErr ?? new Error('No usable Gemini model')
+  } finally {
+    releaseGeminiSlot()
   }
-  if (lastErr instanceof GeminiQuotaError) {
-    throw new Error('Gemini quota is exhausted on every candidate model — wait a minute (free-tier RPM) or raise the limits.')
-  }
-  throw lastErr ?? new Error('No usable Gemini model')
 }
 
 /** Gemini SSE stream; yields text deltas. Falls through model candidates once. */
@@ -364,72 +391,79 @@ async function* geminiStream(
 ): AsyncGenerator<string> {
   const key = geminiKey()
   if (!key) throw new Error('Gemini key missing')
-  assertNotStickyFatal()
-  const candidates = await geminiCandidates(key)
+  assertNotStickyFatal() // zero-I/O fail-fast while a fatal verdict is sticky
+  await acquireGeminiSlot() // process-wide pacing gate
+  try {
+    const candidates = await geminiCandidates(key)
 
-  let lastErr: Error | null = null
-  for (const model of candidates) {
-    const thinking = geminiThinkingConfig(model)
-    const variants = thinking ? [true, false] : [false]
-    for (const withThinking of variants) {
-      try {
-        const res = await fetch(
-          `${geminiBase()}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-            body: JSON.stringify(geminiBody(model, system, contents, opts, withThinking)),
-            signal: AbortSignal.timeout(55_000),
-          },
-        )
-        if (!res.ok) {
-          const detail = scrubKey(await res.text().catch(() => '')).slice(0, 300)
-          throw typedGeminiFailure(res.status, detail)
-        }
-        if (!res.body) throw new Error('Gemini stream returned no body')
+    let lastErr: Error | null = null
+    for (const model of candidates) {
+      const thinking = geminiThinkingConfig(model)
+      const variants = thinking ? [true, false] : [false]
+      for (const withThinking of variants) {
+        try {
+          const res = await fetch(
+            `${geminiBase()}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+              body: JSON.stringify(geminiBody(model, system, contents, opts, withThinking)),
+              signal: AbortSignal.timeout(55_000),
+            },
+          )
+          if (!res.ok) {
+            const detail = scrubKey(await res.text().catch(() => '')).slice(0, 300)
+            reportGeminiFailure(res.status, detail)
+            throw typedGeminiFailure(res.status, detail)
+          }
+          if (!res.body) throw new Error('Gemini stream returned no body')
 
-        const reader = res.body.getReader()
-        const decoder = new TextDecoder()
-        let buffer = ''
-        let any = false
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const { payloads, rest } = parseGeminiSse(buffer)
-          buffer = rest
-          for (const p of payloads) {
-            const text = extractGeminiText(p)
-            if (text) {
-              any = true
-              yield text
+          const reader = res.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          let any = false
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            const { payloads, rest } = parseGeminiSse(buffer)
+            buffer = rest
+            for (const p of payloads) {
+              const text = extractGeminiText(p)
+              if (text) {
+                any = true
+                yield text
+              }
             }
           }
+          const tail = extractGeminiText(parseGeminiSse(buffer + '\n\n').payloads[0] ?? [])
+          if (tail) yield tail
+          if (!any) throw new Error('Empty Gemini stream')
+          stickyModel = model
+          fatalFailure = null // a success proves the earlier fatal verdict is stale
+          reportGeminiSuccess() // clears any transient quota cooldown
+          return
+        } catch (err) {
+          // this candidate is unusable — fall through to the next one
+          if (err instanceof GeminiModelUnavailableError || err instanceof GeminiQuotaError) {
+            lastErr = err
+            break
+          }
+          if (withThinking && isThinkingRejection(err)) {
+            lastErr = err instanceof Error ? err : new Error(String(err))
+            continue // same model, no thinking config
+          }
+          throw err
         }
-        const tail = extractGeminiText(parseGeminiSse(buffer + '\n\n').payloads[0] ?? [])
-        if (tail) yield tail
-        if (!any) throw new Error('Empty Gemini stream')
-        stickyModel = model
-        fatalFailure = null // a success proves the earlier fatal verdict is stale
-        return
-      } catch (err) {
-        // this candidate is unusable — fall through to the next one
-        if (err instanceof GeminiModelUnavailableError || err instanceof GeminiQuotaError) {
-          lastErr = err
-          break
-        }
-        if (withThinking && isThinkingRejection(err)) {
-          lastErr = err instanceof Error ? err : new Error(String(err))
-          continue // same model, no thinking config
-        }
-        throw err
       }
     }
+    if (lastErr instanceof GeminiQuotaError) {
+      throw new Error('Gemini quota is exhausted on every candidate model — wait a minute (free-tier RPM) or raise the limits.')
+    }
+    throw lastErr ?? new Error('No usable Gemini model for streaming')
+  } finally {
+    releaseGeminiSlot()
   }
-  if (lastErr instanceof GeminiQuotaError) {
-    throw new Error('Gemini quota is exhausted on every candidate model — wait a minute (free-tier RPM) or raise the limits.')
-  }
-  throw lastErr ?? new Error('No usable Gemini model for streaming')
 }
 
 /* ------------------------------------------------------------------ OpenAI-compatible */

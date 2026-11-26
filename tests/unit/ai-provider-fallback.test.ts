@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { aiChatText, __resetGeminiState, type AiMessage } from '../../src/lib/ai-provider'
+import { __resetQuota } from '../../src/lib/ai-quota'
 
 /**
  * Exercises the Gemini fallback engine against a scripted fake fetch — no
@@ -81,6 +82,7 @@ async function runCase(
   const savedFetch = globalThis.fetch
   globalThis.fetch = fetchImpl as unknown as typeof fetch
   __resetGeminiState()
+  __resetQuota() // the pacing governor must not leak cooldowns between cases
   try {
     const outcome = await withEnv(
       {

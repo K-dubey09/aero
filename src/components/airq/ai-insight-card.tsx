@@ -1,17 +1,24 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { motion } from 'framer-motion'
 import { AlertTriangle, CircleCheck, Eye, Loader2, RefreshCw, Sparkles } from 'lucide-react'
+import { stableKey, useAiContent, useInView } from '@/lib/ai-scheduler'
 
 /**
  * Cached AI suggestion card — used by the Insights, Health and Compare pages.
  *
- * The server caches every answer 30 min per (mode, location, AQI band) and the
- * client keeps its own 10 min memo so switching tabs never refetches. When the
- * model is unavailable, the server returns a deterministic version flagged
- * `degraded` and the card still renders.
+ * Quota-friendly by design:
+ *  - fetches ONLY when scrolled into view (IntersectionObserver)
+ *  - answers go through the global client scheduler — one staggered request
+ *    at a time, never a burst
+ *  - every answer is cached in sessionStorage for 20 min per (mode, data);
+ *    tab switches and reloads are instant and free
+ *  - the server adds its own 30-min cache on top, so one model call serves
+ *    every visitor for half an hour
+ *
+ * When the model is unavailable, the server returns a deterministic version
+ * flagged `degraded` and the card still renders.
  */
 
 export interface AiInsight {
@@ -35,66 +42,30 @@ interface Props {
   accent?: string
 }
 
-/* client-side memo survives tab switches within the session */
-const CLIENT_TTL = 10 * 60_000
-const memo = new Map<string, { at: number; data: AiInsight }>()
-
-function cacheKey(mode: string, body: Record<string, unknown> | null): string {
-  return `${mode}:${JSON.stringify(body ?? {})}`
-}
+const CLIENT_TTL = 20 * 60_000
 
 export default function AiInsightCard({ mode, title, subtitle, body, accent = '45 212 167' }: Props) {
-  const [insight, setInsight] = useState<AiInsight | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const lastKey = useRef('')
-  const key = cacheKey(mode, body)
+  const { ref, inView } = useInView<HTMLDivElement>()
 
-  const load = useCallback(
-    async (force = false) => {
-      if (!body) return
-      if (!force) {
-        const hit = memo.get(key)
-        if (hit && Date.now() - hit.at < CLIENT_TTL) {
-          setInsight(hit.data)
-          setFailed(false)
-          return
-        }
-        if (lastKey.current === key && insight) return // already loading/loaded this body
-      }
-      lastKey.current = key
-      setBusy(true)
-      setFailed(false)
-      try {
-        const res = await fetch('/api/ai-insights', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mode, ...body }),
-        })
-        if (!res.ok) throw new Error('insights unavailable')
-        const json = (await res.json()) as AiInsight
-        if (!json.headline) throw new Error('empty insight')
-        memo.set(key, { at: Date.now(), data: json })
-        setInsight(json)
-      } catch {
-        setFailed(true)
-      } finally {
-        setBusy(false)
-      }
+  const cacheKey = body ? `${mode}:${stableKey([body])}` : null
+
+  const { data: insight, busy, failed, reload } = useAiContent<AiInsight>({
+    cacheKey,
+    endpoint: '/api/ai-insights',
+    body: body ? { mode, ...body } : null,
+    clientTtlMs: CLIENT_TTL,
+    enabled: inView,
+    select: (json) => {
+      const v = json as AiInsight
+      return typeof v?.headline === 'string' && Array.isArray(v?.points) ? v : null
     },
-    // `insight` intentionally excluded — lastKey guards repeat loads
-    [body, key, mode, insight],
-  )
-
-  useEffect(() => {
-    const t = setTimeout(() => load(false), 600) // let the page render first
-    return () => clearTimeout(t)
-  }, [load])
+  })
 
   if (!body) return null
 
   return (
     <motion.section
+      ref={ref}
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.35 }}
@@ -126,9 +97,9 @@ export default function AiInsightCard({ mode, title, subtitle, body, accent = '4
               {insight.model}
             </span>
           )}
-          {insight?.cached && (
+          {(insight?.cached) && (
             <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Served from cache — saves AI quota">
-              cached
+              saved
             </span>
           )}
           {insight?.degraded && (
@@ -143,7 +114,7 @@ export default function AiInsightCard({ mode, title, subtitle, body, accent = '4
             variant="ghost"
             size="icon"
             className="h-8 w-8"
-            onClick={() => load(true)}
+            onClick={() => reload(true)}
             aria-label={`Regenerate ${title}`}
             disabled={busy}
           >
@@ -161,7 +132,7 @@ export default function AiInsightCard({ mode, title, subtitle, body, accent = '4
       ) : failed && !insight ? (
         <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
           <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden /> AI suggestions unavailable right now.
-          <Button variant="outline" size="sm" className="h-7 ml-2" onClick={() => load(true)}>Retry</Button>
+          <Button variant="outline" size="sm" className="h-7 ml-2" onClick={() => reload(true)}>Retry</Button>
         </div>
       ) : insight ? (
         <div className="min-w-0">
@@ -192,7 +163,7 @@ export default function AiInsightCard({ mode, title, subtitle, body, accent = '4
         </div>
       ) : (
         <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Thinking…
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> {inView ? 'Thinking…' : 'Queued…'}
         </div>
       )}
     </motion.section>

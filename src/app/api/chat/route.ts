@@ -3,6 +3,7 @@ import { aiChatStream, aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-prov
 import { getCached, putCached } from '@/lib/ai-cache'
 import { AI_LIMITS, rateLimit, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
+import { nlpReply, type NlpContext } from '@/lib/nlp-chat'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -76,6 +77,29 @@ function fallbackReply(ctx: ChatContext): string {
     : aqi >= 201 || cat.includes('poor')
       ? 'Air quality is poor today. Shorten outdoor time, use N95 masks outside, and let the family exercise indoors instead.'
       : 'Air quality is manageable today, but sensitive members (children, seniors, asthma) should still limit long outdoor exertion. Check the cleanest window on the dashboard before planning outings.'
+}
+
+/**
+ * NLP copilot reply — used when the model layer is unavailable (no provider,
+ * quota cooling down, region-blocked endpoint, network failure). Keeps the
+ * chat genuinely useful on zero AI quota: intent detection + live-data grounding.
+ */
+function smartFallback(history: Array<{ role: string; content: string }>, ctx: ChatContext): string {
+  const nlpCtx: NlpContext = {
+    location: ctx.location,
+    aqi: ctx.aqi,
+    category: ctx.category,
+    dominant: ctx.dominant,
+    trend: ctx.trend,
+    bestWindow: ctx.bestWindow ?? null,
+    weather: ctx.weather,
+    dispersion: ctx.dispersion,
+    pollutants: ctx.pollutants,
+    whoNote: ctx.whoNote,
+    activities: ctx.activities,
+    members: ctx.members,
+  }
+  return nlpReply(history, nlpCtx) || fallbackReply(ctx)
 }
 
 function hashString(s: string): string {
@@ -162,8 +186,20 @@ export async function POST(req: NextRequest) {
       }
       let streamed = 0
       let full = ''
+
+      // fail-fast paths that cost ZERO model quota: no provider configured, or
+      // the Gemini governor is cooling down / region-blocked — the NLP copilot
+      // answers instantly instead.
+      const info = aiProviderInfo()
+      if (info.provider === 'none') {
+        send({ type: 'meta', provider: 'none', model: 'AERO Lite (NLP)', live: false })
+        send({ type: 'delta', text: smartFallback(messages, ctx) })
+        send({ type: 'done', degraded: true, engine: 'nlp', reason: 'no AI provider configured — NLP copilot answering (set GEMINI_API_KEY to upgrade)' })
+        controller.close()
+        return
+      }
+
       try {
-        const info = aiProviderInfo()
         // resolve the negotiated model so the chip shows what really answers
         const model = info.provider === 'gemini' ? (await resolvedGeminiModel()) || info.model : info.model
         send({ type: 'meta', provider: info.provider, model, live: info.live })
@@ -179,16 +215,16 @@ export async function POST(req: NextRequest) {
         if (chatCacheKey && full.trim()) putCached(chatCacheKey, full.trim())
         send({ type: 'done', degraded: false })
       } catch (err) {
-        // provider failure — keep the chat alive with deterministic guidance,
-        // but surface the real reason so misconfiguration is never silent
+        // provider failure — the NLP copilot keeps the chat useful, and the real
+        // reason is surfaced so misconfiguration is never silent
         const reason = err instanceof Error ? err.message : 'AI provider unavailable'
         console.error('[chat] AI degraded:', reason)
         if (streamed === 0) {
-          send({ type: 'delta', text: fallbackReply(ctx) })
+          send({ type: 'delta', text: smartFallback(messages, ctx) })
         } else {
           send({ type: 'delta', text: '\n\n(Connection dipped mid-answer — check the dashboard for the latest numbers.)' })
         }
-        send({ type: 'done', degraded: true, reason })
+        send({ type: 'done', degraded: true, engine: 'nlp', reason })
       } finally {
         controller.close()
       }

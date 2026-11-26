@@ -1,10 +1,10 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { toast } from 'sonner'
 import { Bot, Loader2, RefreshCw, Sparkles } from 'lucide-react'
+import { stableKey, useAiContent, useInView } from '@/lib/ai-scheduler'
 
 interface BriefingInput {
   location: string
@@ -30,62 +30,36 @@ interface Props {
   compact?: boolean
 }
 
-export function useBriefing(input: BriefingInput | null) {
-  const [text, setText] = useState<string | null>(null)
-  const [degraded, setDegraded] = useState(false)
-  const [degradeReason, setDegradeReason] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const key = input ? JSON.stringify(input) : ''
-  const lastKey = useRef('')
+const CLIENT_TTL = 30 * 60_000
 
-  const load = useCallback(async (force = false) => {
-    if (!input) return
-    if (!force && lastKey.current === key) return
-    lastKey.current = key
-    setBusy(true)
-    try {
-      const res = await fetch('/api/briefing', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-      })
-      const data = await res.json()
-      if (data.briefing) {
-        setText(data.briefing)
-        setDegraded(Boolean(data.degraded))
-        setDegradeReason(typeof data.reason === 'string' && data.reason.trim() ? data.reason : null)
-      }
-    } catch {
-      // keep previous text; card will simply stay stale
-    } finally {
-      setBusy(false)
-    }
-  }, [key, input])
-
-  useEffect(() => {
-    const t = setTimeout(() => load(false), 900) // let the dashboard render first
-    return () => clearTimeout(t)
-  }, [load])
-
-  return { text, degraded, degradeReason, busy, reload: () => load(true) }
-}
+interface BriefingPayload { briefing?: string; degraded?: boolean; reason?: string }
 
 export default function BriefCard({ input, compact = false }: Props) {
-  const { text, degraded, degradeReason, busy, reload } = useBriefing(input)
-  const [refreshing, setRefreshing] = useState(false)
+  const { ref, inView } = useInView<HTMLDivElement>()
 
-  const refresh = async () => {
-    setRefreshing(true)
-    reload()
-    setTimeout(() => setRefreshing(false), 1200)
-  }
+  const cacheKey = input ? `brief:${stableKey([input])}` : null
+
+  const { data, busy, reload } = useAiContent<BriefingPayload>({
+    cacheKey,
+    endpoint: '/api/briefing',
+    body: input,
+    clientTtlMs: CLIENT_TTL,
+    enabled: inView,
+    select: (json) => {
+      const v = json as BriefingPayload
+      return typeof v?.briefing === 'string' && v.briefing.trim() ? v : null
+    },
+  })
 
   if (!input) return null
 
+  const text = data?.briefing ?? null
+  const degraded = Boolean(data?.degraded)
   const paragraphs = (text ?? '').split(/\n{2,}/).filter(Boolean)
 
   return (
     <section
+      ref={ref}
       aria-label="AI daily briefing"
       className="glass rounded-2xl p-5 relative overflow-hidden"
     >
@@ -109,13 +83,20 @@ export default function BriefCard({ input, compact = false }: Props) {
             <Badge
               variant="outline"
               className="text-[10px]"
-              title={degradeReason ?? 'AI model unavailable — built-in template used'}
+              title={data?.reason || 'AI model unavailable — built-in template used'}
             >
               offline template
             </Badge>
           )}
-          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={refresh} aria-label="Regenerate briefing" disabled={busy || refreshing}>
-            <RefreshCw className={`h-3.5 w-3.5 ${busy || refreshing ? 'animate-spin' : ''}`} aria-hidden />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            onClick={() => reload(true)}
+            aria-label="Regenerate briefing"
+            disabled={busy}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} aria-hidden />
           </Button>
         </div>
       </div>
@@ -137,7 +118,7 @@ export default function BriefCard({ input, compact = false }: Props) {
         </div>
       ) : (
         <div className="flex items-center gap-2 text-sm text-muted-foreground py-3">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Generating briefing…
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> {inView ? 'Generating briefing…' : 'Queued…'}
         </div>
       )}
       {!compact && (

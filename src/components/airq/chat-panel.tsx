@@ -36,6 +36,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [degraded, setDegraded] = useState(false)
+  const [engine, setEngine] = useState<'model' | 'nlp' | null>(null)
   const [degradeReason, setDegradeReason] = useState<string | null>(null)
   const [meta, setMeta] = useState<StreamMeta | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -111,6 +112,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     setInput('')
     setBusy(true)
     setDegraded(false)
+    setEngine(null)
     setDegradeReason(null)
 
     const ctrl = new AbortController()
@@ -149,7 +151,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
           for (const frame of frames) {
             const line = frame.trim()
             if (!line.startsWith('data:')) continue
-            let ev: { type?: string; text?: string; degraded?: boolean; reason?: string; provider?: string; model?: string; live?: boolean }
+            let ev: { type?: string; text?: string; degraded?: boolean; engine?: string; reason?: string; provider?: string; model?: string; live?: boolean }
             try {
               ev = JSON.parse(line.slice(5))
             } catch { continue }
@@ -165,6 +167,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
               })
             } else if (ev.type === 'done') {
               setDegraded(Boolean(ev.degraded))
+              if (ev.engine === 'nlp') setEngine('nlp')
               setDegradeReason(typeof ev.reason === 'string' && ev.reason.trim() ? ev.reason : null)
               done = true
             }
@@ -175,7 +178,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
         setBusy(false)
       } else {
         // JSON reply (cached instant answer or compatibility path)
-        const json = (await res.json()) as { reply?: string; degraded?: boolean; cached?: boolean; reason?: string }
+        const json = (await res.json()) as { reply?: string; degraded?: boolean; cached?: boolean; engine?: string; reason?: string }
         if (!json.reply) throw new Error('Assistant unavailable')
         setDegraded(Boolean(json.degraded))
         setDegradeReason(typeof json.reason === 'string' && json.reason.trim() ? json.reason : null)
@@ -293,7 +296,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
                 className="ml-auto max-w-[190px] truncate text-[10px] text-muted-foreground"
                 title={degradeReason ?? 'AI is offline — built-in guidance is answering'}
               >
-                offline mode{degradeReason ? ` · ${degradeReason}` : ''}
+                {engine === 'nlp' ? 'AERO Lite (NLP)' : 'offline mode'}{degradeReason ? ` · ${degradeReason}` : ''}
               </span>
             )}
           </SheetTitle>

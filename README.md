@@ -1,6 +1,6 @@
 # AeroGuard AI — Air Quality Command Center
 
-**Hack2skill PromptWars · Main Challenge 06: Urban Air Quality Assistant · v2.5**
+**Hack2skill PromptWars · Main Challenge 06: Urban Air Quality Assistant · v2.6**
 
 AeroGuard AI is a mission-control style air-quality copilot for India. It turns live
 atmospheric model data (Open-Meteo CAMS) into CPCB-scale AQI, advanced analytics,
@@ -9,6 +9,34 @@ voice-enabled assistant — for **any city, district or locality in India**, dow
 exact GPS coordinates.
 
 ---
+
+## What's new in v2.6 — quota governor, NLP copilot, lazy AI fetching
+
+- **Outbound Gemini traffic governor** (`src/lib/ai-quota.ts`) — every Gemini call
+  now passes through one process-wide gate: calls are serialised with a minimum gap
+  (2.5 s, tunable via `GEMINI_MIN_GAP_MS`), a `429` puts the endpoint into a
+  cooldown parsed from Google's own `retryDelay` hint, and callers fail **fast**
+  (zero network I/O) while cooling down. Free-tier quota is no longer burned in
+  bursts; fallbacks answer instantly instead.
+- **Geo-block detection** — Google rejects some host regions outright
+  ("User location is not supported for the API use"). The governor recognises this,
+  stops probing for 15 min, and `/api/ai-status` surfaces an actionable hint
+  (move the serverless function region to a supported one, e.g. Vercel
+  **Washington, D.C. (iad1)**, or point `GEMINI_BASE_URL` at a compatible relay).
+- **AERO Lite — built-in NLP copilot** (`src/lib/nlp-chat.ts`) — when the model
+  layer is unavailable (no key, quota cooling, region block, network failure) the
+  chat is still genuinely useful: a dependency-free intent engine (20+ intents,
+  English/Hinglish/Devanagari detection, multi-turn follow-up inheritance) answers
+  with live-data-grounded guidance on **zero AI quota**. Insight cards and
+  briefings keep their deterministic templates.
+- **Lazy, staggered client fetching** (`src/lib/ai-scheduler.ts`) — AI cards only
+  fetch when scrolled into view (IntersectionObserver), run through a global
+  serial queue (one request at a time, 450 ms stagger, deduped by key), and every
+  answer is cached in `sessionStorage` for 20–30 min per data snapshot. Tab
+  switches and reloads hydrate instantly from cache and cost the network nothing.
+- Quality gates: unit tests extended to the governor, the NLP engine and the
+  client scheduler (`npm test`), production build green, end-to-end run against a
+  mock Gemini endpoint plus a live-key resilience check.
 
 ## What's new in v2.5 — zero-config Gemini Flash, leaner core
 
@@ -183,9 +211,17 @@ The repo is deployment-agnostic. What changed to make that true:
    - `GEMINI_API_KEY` = your Gemini key from [Google AI Studio](https://aistudio.google.com/apikey) (recommended — AI chat, briefings, insights and voice all run on it; free tier works)
    - optional: `AUTH_SECRET` (32+ random chars — keeps sign-in sessions and encryption stable across deploys), `AI_API_KEY` if you prefer an OpenAI-compatible provider instead
    - ⚠️ do **not** add `DATABASE_URL` unless you switch to a hosted DB (Turso/Neon/Supabase)
-4. Click **Deploy**. First render may take a few extra seconds (serverless cold start);
+4. **Check the Functions Region** (Project → *Settings → Functions*) — keep it on a
+   **United States** region (default: Washington, D.C. `iad1`). Google's Gemini API
+   rejects requests from some host regions with *"User location is not supported for
+   the API use"* — a US region is always safe. You can verify any deployment at
+   `/api/ai-status`: it reports the active provider, model, and a clear hint when a
+   region block or quota cooldown is in effect. (If you must keep functions closer
+   to users, point `GEMINI_BASE_URL` at a Gemini-compatible relay hosted in a
+   supported region instead.)
+5. Click **Deploy**. First render may take a few extra seconds (serverless cold start);
    after that, AQI loads are typically 1–3 s and cached for 10 minutes per location.
-5. **Changing a variable later?** Save it, then *Deployments → ⋯ → Redeploy* — env vars only
+6. **Changing a variable later?** Save it, then *Deployments → ⋯ → Redeploy* — env vars only
    take effect on a new deployment.
 
 **Note on the family-health feature:** Vercel serverless functions have a read-only
@@ -229,21 +265,24 @@ the browser. Rules that keep it that way:
 | `DATABASE_URL` | no | SQLite `file:` URL; defaults to `<project>/db/custom.db`. On serverless the app auto-uses `/tmp` (writable). Broken paths are detected and ignored with a warning |
 | `GEMINI_API_KEY` | no | **recommended** — native Google Gemini key ([AI Studio](https://aistudio.google.com/apikey), free tier) → AI chat, briefing, insights, voice. Aliases `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` |
 | `GEMINI_MODEL` | no | pin one Gemini model; otherwise the best Flash model is **auto-negotiated** from the key (ListModels, 30-min cache, sticky winner) |
-| `GEMINI_BASE_URL` | no | advanced — custom Gemini-compatible endpoint base (default Google's Generative Language API) |
+| `GEMINI_BASE_URL` | no | advanced — custom Gemini-compatible endpoint base (default Google's Generative Language API); useful as a relay when the host region is geo-blocked |
+| `GEMINI_MIN_GAP_MS` | no | minimum gap between outbound Gemini calls (default `2500`); raise it if your tier is stricter |
 | `AI_PROVIDER` | no | force a provider: `gemini` \| `openai` (otherwise auto-detected: Gemini first, then OpenAI-compatible) |
 | `AI_API_KEY` | no | any OpenAI-compatible key → enables AI chat, briefing, voice (alias `OPENAI_API_KEY`) |
 | `AI_BASE_URL` | no | provider base URL (default `https://api.openai.com/v1`; alias `OPENAI_BASE_URL`) |
 | `AI_MODEL` | no | chat model (default `gpt-4o-mini`; alias `OPENAI_MODEL`) |
 | `AI_ASR_MODEL` | no | speech-to-text model (default `whisper-1`) |
+| — | — | Diagnostics: open `/api/ai-status` on any deployment to see the active provider, negotiated model, quota-cooldown / region-block state and cache size (no secrets returned) |
 | `AIR_SERVICE_URL` | no | proxy air data to an externally hosted mini-service |
 | `PORT` / `HOSTNAME` | no | standalone server binding (auto-set by most platforms) |
 
-Without any AI key the app stays fully usable: AERO chat and the daily briefing
-fall back to deterministic, AQI-based guidance, and voice input returns a clear
-"not configured" message. Air data itself needs **no keys at all** — Open-Meteo is
-free and keyless. Sign-in works out of the box (SQLite + signed cookies); set
-`AUTH_SECRET` for production so sessions survive restarts and encryption keys are
-yours alone.
+Without any AI key the app stays fully usable: AERO chat falls back to **AERO Lite**,
+the built-in NLP copilot (intent detection + live AQI grounding, English and
+Hinglish), briefings and insight cards fall back to deterministic AQI-based
+guidance, and voice input returns a clear "not configured" message. Air data
+itself needs **no keys at all** — Open-Meteo is free and keyless. Sign-in works
+out of the box (SQLite + signed cookies); set `AUTH_SECRET` for production so
+sessions survive restarts and encryption keys are yours alone.
 
 ### AI troubleshooting (one command)
 
@@ -272,9 +311,10 @@ next candidate model (free-tier limits are per model).
 ### Tests
 
 ```bash
-npm test            # 70 unit tests: auth crypto, sessions, CPCB engine, analytics,
+npm test            # unit tests: auth crypto, sessions, CPCB engine, analytics,
                     # health, rate limiter, AI cache, Gemini mapping & SSE parsing,
-                    # model ranking, thinking config, provider selection, plus the
+                    # model ranking, thinking config, provider selection, quota
+                    # governor, NLP fallback copilot, client AI scheduler, and the
                     # fallback engine (429/404/empty skip, fail-fast fatal errors)
 npm run build       # production build (standalone output)
 node scripts/e2e-ai-check.mjs   # boots a mock Gemini API + the production build
