@@ -1,9 +1,11 @@
 'use client'
 
+import { useMemo } from 'react'
 import { motion } from 'framer-motion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import BriefCard from './brief-card'
+import AiInsightCard from './ai-insight-card'
 import type { AirQualityData } from '@/lib/airq-types'
 import type { BriefingInput } from './brief-card'
 import {
@@ -41,6 +43,29 @@ export default function InsightsView({ data, briefingInput, onOpenChat }: Props)
   const sunrise = w.sunrise?.slice(11, 16) ?? null
   const sunset = w.sunset?.slice(11, 16) ?? null
 
+  // AI situation analysis — cached server-side 30 min, client-memoised across tab switches
+  const situationBody = useMemo(() => {
+    const worstWho = data.analysis.who.filter((x) => x.ratio != null).sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0))[0]
+    return {
+      location: `${data.city.name}${data.city.region ? `, ${data.city.region}` : ''}`,
+      aqi: data.aqi,
+      category: data.category.label,
+      dominant: data.dominant?.name,
+      weather: [
+        w.temperature != null ? `${Math.round(w.temperature)}°C` : null,
+        w.humidity != null ? `${w.humidity}% RH` : null,
+        w.windSpeed != null ? `wind ${w.windSpeed.toFixed(1)} km/h` : null,
+        w.precipitation != null && w.precipitation > 0 ? 'rain' : 'no rain',
+      ].filter(Boolean).join(', '),
+      dispersion: data.analysis.dispersion.note,
+      trend: `${data.trend.direction} (${data.trend.deltaPct > 0 ? '+' : ''}${data.trend.deltaPct}% vs past 6h)`,
+      bestWindow: data.bestWindow?.pretty ?? null,
+      weekly: data.analysis.weekly.peakNote,
+      whoNote: worstWho && worstWho.ratio != null ? `${worstWho.name} at ${worstWho.ratio.toFixed(1)}× WHO guideline` : undefined,
+      activities: data.analysis.activities.map((a) => `${a.key} ${a.verdictLabel}`).join(', '),
+    }
+  }, [data, w])
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 14 }}
@@ -49,6 +74,14 @@ export default function InsightsView({ data, briefingInput, onOpenChat }: Props)
       className="flex flex-col gap-4"
     >
       <BriefCard input={briefingInput} />
+
+      {/* AI situation analysis (cached) */}
+      <AiInsightCard
+        mode="situation"
+        title="AI situation analysis"
+        subtitle="AERO reads the full telemetry picture · cached 30 min"
+        body={situationBody}
+      />
 
       {/* situation grid */}
       <div className="glass rounded-2xl p-5">

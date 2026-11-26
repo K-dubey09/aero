@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { aiTranscribe } from '@/lib/ai-provider'
+import { AI_LIMITS, rateLimit, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
+import { getSessionUser } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -7,6 +9,7 @@ export const maxDuration = 60
 /**
  * Speech-to-text for the voice command bar.
  * Accepts { audio: base64, mime: string } from a MediaRecorder blob.
+ * Gemini (multimodal) or any OpenAI-compatible ASR endpoint — rate limited.
  */
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as { audio?: string; mime?: string } | null
@@ -16,6 +19,15 @@ export async function POST(req: NextRequest) {
   const audio = body.audio.replace(/^data:[^;]+;base64,/, '')
   if (audio.length > 12_000_000) {
     return NextResponse.json({ error: 'Recording too long — keep it under ~20 seconds' }, { status: 413 })
+  }
+
+  const session = getSessionUser(req)
+  const gate = rateLimit(subjectKey(req, session?.uid, 'asr'), AI_LIMITS.asr)
+  if (!gate.ok) {
+    return NextResponse.json(
+      { error: `Voice input rate limit reached — try again in ~${gate.retryAfterSec}s.` },
+      { status: 429, headers: rateLimitHeaders(gate) },
+    )
   }
 
   try {

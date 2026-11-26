@@ -10,8 +10,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { toast } from 'sonner'
 import { CONDITION_META, AGE_GROUP_META, assessFamily, type AgeGroup, type Condition, type MemberProfile } from '@/lib/health'
 import { ACTIVITY_META, type ActivityKey } from '@/lib/analytics'
-import type { AirQualityData } from '@/lib/airq-types'
+import type { AirQualityData, MemberProfileInput } from '@/lib/airq-types'
 import type { SessionUser } from '@/lib/auth-client'
+import AiInsightCard from './ai-insight-card'
 import {
   Activity, Baby, Bike, Clock3, Crosshair, EyeOff, Footprints, GraduationCap, Heart,
   HeartPulse, Home, Loader2, Lock, MapPin, Pencil, PersonStanding, Plus, Search, ShieldCheck,
@@ -299,8 +300,8 @@ interface Props {
   members: MemberProfile[]
   user: SessionUser | null
   onOpenSignIn: () => void
-  onAdd: (f: Omit<MemberProfile, 'id'>) => Promise<void>
-  onUpdate: (id: string, f: Omit<MemberProfile, 'id'>) => Promise<void>
+  onAdd: (f: MemberProfileInput) => Promise<void>
+  onUpdate: (id: string, f: MemberProfileInput) => Promise<void>
   onDelete: (id: string) => Promise<void>
 }
 
@@ -379,6 +380,32 @@ export default function HealthView({ data, members, user, onOpenSignIn, onAdd, o
     [members, data.aqi, data.bestWindow, pm25],
   )
 
+  // AI health advisor — personalised when members exist; cached server-side + client-memoised
+  const healthBody = useMemo(() => {
+    return {
+      location: `${data.city.name}${data.city.region ? `, ${data.city.region}` : ''}`,
+      aqi: data.aqi,
+      category: data.category.label,
+      dominant: data.dominant?.name,
+      trend: `${data.trend.direction} (${data.trend.deltaPct > 0 ? '+' : ''}${data.trend.deltaPct}% vs past 6h)`,
+      bestWindow: data.bestWindow?.pretty ?? null,
+      dispersion: data.analysis.dispersion.note,
+      members: members.map((m) => {
+        const air = m.locLat != null && m.locLon != null ? memberAir[m.id] : undefined
+        const g = guidanceById.get(m.id)
+        return {
+          name: m.name,
+          ageGroup: m.ageGroup,
+          conditions: m.conditions || 'none',
+          outdoorHours: m.outdoorHours ?? 2,
+          location: m.locLabel || undefined,
+          aqi: air?.aqi,
+          risk: g?.riskLabel,
+        }
+      }),
+    }
+  }, [data, members, memberAir, guidanceById])
+
   const openAdd = () => { setDraft(emptyDraft); setDialogOpen(true) }
   const openEdit = (m: MemberProfile) => {
     setDraft({
@@ -446,6 +473,15 @@ export default function HealthView({ data, members, user, onOpenSignIn, onAdd, o
           </div>
         ))}
       </div>
+
+      {/* AI health advisor (cached) — personalised when family profiles exist */}
+      <AiInsightCard
+        mode="health"
+        title="AI health advisor"
+        subtitle={members.length ? 'Personalised per member · cached 30 min' : 'Household guidance · cached 30 min'}
+        body={healthBody}
+        accent="244 63 94"
+      />
 
       {/* family risk radar — PRIVATE, requires sign-in */}
       <div className="glass rounded-2xl p-5">

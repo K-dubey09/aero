@@ -1,5 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { aiChatText } from '@/lib/ai-provider'
+import { NextRequest } from 'next/server'
+import { aiChatStream, aiProviderInfo } from '@/lib/ai-provider'
+import { getCached, putCached } from '@/lib/ai-cache'
+import { AI_LIMITS, rateLimit, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
@@ -45,7 +47,7 @@ STYLE
 function contextLines(ctx: ChatContext): string[] {
   const lines: string[] = []
   if (ctx.location) lines.push(`Location: ${ctx.location}`)
-  if (ctx.aqi != null) lines.push(`Current AQI (CPCB scale): ${ctx.aqi} — category "${ctx.category ?? 'unknown'}"`)
+  if (ctx.aqi != null) lines.push(`Current AQI (CPCB): ${ctx.aqi} — category "${ctx.category ?? 'unknown'}"`)
   if (ctx.dominant) lines.push(`Dominant pollutant: ${ctx.dominant}`)
   if (ctx.pollutants) lines.push(`Readings: ${ctx.pollutants}`)
   if (ctx.whoNote) lines.push(`WHO comparison: ${ctx.whoNote}`)
@@ -63,24 +65,56 @@ function contextLines(ctx: ChatContext): string[] {
   return lines
 }
 
+/** strip markdown decorations per delta (streaming-safe: deletes leftovers too) */
+const stripMarkdown = (s: string) => s.replace(/\*\*|__|#{1,6}\s*|`{1,3}/g, '')
+
+function fallbackReply(ctx: ChatContext): string {
+  const aqi = ctx.aqi ?? 0
+  const cat = (ctx.category ?? '').toLowerCase()
+  return aqi >= 301 || cat.includes('very poor') || cat.includes('severe')
+    ? 'Air is at unhealthy levels right now. Keep everyone indoors, run HEPA purifiers, and wear N95 masks if you must step out. If a family member feels breathless or wheezy, contact a doctor.'
+    : aqi >= 201 || cat.includes('poor')
+      ? 'Air quality is poor today. Shorten outdoor time, use N95 masks outside, and let the family exercise indoors instead.'
+      : 'Air quality is manageable today, but sensitive members (children, seniors, asthma) should still limit long outdoor exertion. Check the cleanest window on the dashboard before planning outings.'
+}
+
+function hashString(s: string): string {
+  let h = 5381
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0
+  return (h >>> 0).toString(36)
+}
+
 export async function POST(req: NextRequest) {
   let body: { messages?: ChatMessage[]; context?: ChatContext }
   try {
     body = await req.json()
   } catch {
-    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
+    return Response.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
   const history = (body.messages ?? [])
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
     .slice(-14)
   if (!history.length || history[history.length - 1].role !== 'user') {
-    return NextResponse.json({ error: 'No user message found' }, { status: 400 })
+    return Response.json({ error: 'No user message found' }, { status: 400 })
+  }
+
+  // ---- rate limit: per account, or per IP for guests ----
+  const session = getSessionUser(req)
+  const gate = rateLimit(subjectKey(req, session?.uid, 'chat'), AI_LIMITS.chat)
+  if (!gate.ok) {
+    return Response.json(
+      {
+        error: `AERO needs a breather — you've sent ${gate.limit} messages in 5 minutes. Try again in ~${Math.ceil(gate.retryAfterSec / 60)} min.`,
+        rateLimited: true,
+      },
+      { status: 429, headers: { 'Retry-After': String(gate.retryAfterSec) } },
+    )
   }
 
   const ctx = body.context ?? {}
   const lines = contextLines(ctx)
-  const signedIn = Boolean(getSessionUser(req))
+  const signedIn = Boolean(session)
 
   const messages: Array<{ role: string; content: string }> = [
     { role: 'assistant', content: SYSTEM_PROMPT },
@@ -98,27 +132,69 @@ export async function POST(req: NextRequest) {
     ...history.map((m) => ({ role: m.role, content: m.content })),
   ]
 
-  try {
-    const content = await aiChatText(messages)
-    if (!content) throw new Error('Empty completion')
-    // strip any residual markdown decorations so the chat renders plain text
-    const clean = content
-      .replace(/\*\*(.+?)\*\*/g, '$1')
-      .replace(/__(.+?)__/g, '$1')
-      .replace(/#{1,6}\s*/g, '')
-      .replace(/`{1,3}/g, '')
-      .trim()
-    return NextResponse.json({ reply: clean })
-  } catch {
-    // graceful fallback: category-based canned guidance so the app stays useful
-    const aqi = ctx.aqi ?? 0
-    const cat = (ctx.category ?? '').toLowerCase()
-    const fallback =
-      aqi >= 301 || cat.includes('very poor') || cat.includes('severe')
-        ? 'Air is at unhealthy levels right now. Keep everyone indoors, run HEPA purifiers, and wear N95 masks if you must step out. If a family member feels breathless or wheezy, contact a doctor.'
-        : aqi >= 201 || cat.includes('poor')
-          ? 'Air quality is poor today. Shorten outdoor time, use N95 masks outside, and let the family exercise indoors instead.'
-          : 'Air quality is manageable today, but sensitive members (children, seniors, asthma) should still limit long outdoor exertion. Check the cleanest window on the dashboard before planning outings.'
-    return NextResponse.json({ reply: fallback, degraded: true })
+  const lastQuestion = history[history.length - 1].content
+  const firstTurn = history.filter((m) => m.role === 'user').length === 1
+
+  // identical first-turn questions are answered instantly from cache once one
+  // full answer has been streamed; the cache write happens after the stream
+  const chatCacheKey = firstTurn
+    ? [
+        'chat',
+        ctx.location ?? 'unknown',
+        Math.round((ctx.aqi ?? 0) / 25),
+        hashString(lastQuestion.trim().toLowerCase()),
+      ].join(':')
+    : null
+
+  if (chatCacheKey) {
+    const hit = getCached<string>(chatCacheKey, 15 * 60_000)
+    if (hit && hit.trim()) {
+      return Response.json({ reply: hit, cached: true })
+    }
   }
+
+  // ---- SSE stream ----
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: Record<string, unknown>) => {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+      }
+      let streamed = 0
+      let full = ''
+      try {
+        const info = aiProviderInfo()
+        send({ type: 'meta', provider: info.provider, model: info.model, live: info.live })
+        for await (const delta of aiChatStream(messages, { temperature: 0.7, maxTokens: 700 })) {
+          const clean = stripMarkdown(delta)
+          if (!clean) continue
+          full += clean
+          streamed += clean.length
+          send({ type: 'delta', text: clean })
+        }
+        if (streamed === 0) throw new Error('Empty stream')
+        // remember the finished answer — identical first-turn questions get it instantly
+        if (chatCacheKey && full.trim()) putCached(chatCacheKey, full.trim())
+        send({ type: 'done', degraded: false })
+      } catch {
+        // no provider / provider failure — deterministic reply keeps the chat alive
+        if (streamed === 0) {
+          send({ type: 'delta', text: fallbackReply(ctx) })
+        } else {
+          send({ type: 'delta', text: '\n\n(Connection dipped mid-answer — check the dashboard for the latest numbers.)' })
+        }
+        send({ type: 'done', degraded: true })
+      } finally {
+        controller.close()
+      }
+    },
+  })
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store, no-transform',
+      Connection: 'keep-alive',
+    },
+  })
 }

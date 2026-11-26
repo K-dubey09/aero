@@ -23,6 +23,7 @@ interface BriefingInput {
   activities: string
   members?: string
 }
+export type { BriefingInput }
 
 interface Props {
   input: BriefingInput | null

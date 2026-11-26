@@ -6,6 +6,7 @@ import type {
 
 export type { HourlyPoint, WeatherNow, WhoRow, DispersionResult, ActivityWindow, WeeklyPattern, Anomaly, ContributionRow, ActivityKey }
 export type { PollutantKey }
+export type { MemberProfile, MemberProfileInput } from './health'
 
 export interface PollutantReading {
   key: PollutantKey

@@ -25,6 +25,11 @@ export interface MemberProfile {
   locLon?: number | null
 }
 
+/** Payload accepted by the family API / add+edit dialogs (conditions may arrive as a list). */
+export type MemberProfileInput = Omit<MemberProfile, 'id' | 'conditions'> & {
+  conditions: string | string[]
+}
+
 export const AGE_GROUP_META: Record<AgeGroup, { label: string }> = {
   child: { label: 'Child (2-12)' },
   teen: { label: 'Teen (13-17)' },

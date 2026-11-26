@@ -1,14 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { aiChatText } from '@/lib/ai-provider'
+import { cached } from '@/lib/ai-cache'
+import { AI_LIMITS, rateLimit, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
+import { getSessionUser } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 /**
  * AI daily briefing — a mission-control situation report.
- * Cached in memory per location+hour so the LLM is hit at most once per
- * hour per location. Deterministic template fallback keeps the card alive
- * even if the model is unavailable.
+ * Cached via the shared AI cache per location+AQI band+hour so the LLM is hit
+ * at most once per hour per location (with a 24 h stale-while-error net).
+ * Deterministic template fallback keeps the card alive even if the model is
+ * unavailable.
  */
 
 export interface BriefingInput {
@@ -29,7 +33,7 @@ export interface BriefingInput {
   members?: string
 }
 
-interface CacheEntry { text: string; ts: number; degraded?: boolean }
+interface CacheEntry { text: string; ts: number; degraded?: boolean; model?: string }
 const CACHE = new Map<string, CacheEntry>()
 const TTL_MS = 60 * 60 * 1000
 
@@ -60,11 +64,23 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Missing briefing context' }, { status: 400 })
   }
 
-  const cacheKey = `${body.location}:${body.aqi}:${body.trend}`
-  const cached = CACHE.get(cacheKey)
-  if (cached && Date.now() - cached.ts < TTL_MS) {
-    return NextResponse.json({ briefing: cached.text, degraded: cached.degraded ?? false, cached: true })
+  // rate limit per account (or IP for guests)
+  const session = getSessionUser(req)
+  const gate = rateLimit(subjectKey(req, session?.uid, 'briefing'), AI_LIMITS.briefing)
+  if (!gate.ok) {
+    return NextResponse.json(
+      { error: `Rate limit reached — try again in ~${gate.retryAfterSec}s.` },
+      { status: 429, headers: rateLimitHeaders(gate) },
+    )
   }
+
+  const cacheKey = [
+    'brief',
+    body.location,
+    Math.round(body.aqi / 25),
+    body.trend,
+    new Date().toISOString().slice(0, 13),
+  ].join(':')
 
   const dataBlock = [
     `Location: ${body.location}`,
@@ -84,14 +100,25 @@ export async function POST(req: NextRequest) {
   ].join('\n')
 
   try {
-    const text = (await aiChatText([
-      { role: 'assistant', content: SYSTEM },
-      { role: 'assistant', content: `DATA BLOCK:\n${dataBlock}` },
-      { role: 'user', content: 'Generate the daily air briefing now.' },
-    ])).trim()
-    if (!text) throw new Error('Empty completion')
-    CACHE.set(cacheKey, { text, ts: Date.now() })
-    return NextResponse.json({ briefing: text })
+    const { value, state } = await cached<CacheEntry>(cacheKey, {
+      ttlMs: TTL_MS,
+      staleMs: 24 * 60 * 60_000,
+      max: 200,
+      fn: async () => {
+        const text = (await aiChatText([
+          { role: 'assistant', content: SYSTEM },
+          { role: 'assistant', content: `DATA BLOCK:\n${dataBlock}` },
+          { role: 'user', content: 'Generate the daily air briefing now.' },
+        ], { temperature: 0.7, maxTokens: 700 })).trim()
+        if (!text) throw new Error('Empty completion')
+        return { text, ts: Date.now(), degraded: false }
+      },
+    })
+    if (state === 'stale') {
+      // provider failed but we still hold a good copy from earlier today
+      return NextResponse.json({ briefing: value.text, degraded: value.degraded ?? false, cached: true, stale: true })
+    }
+    return NextResponse.json({ briefing: value.text, degraded: value.degraded ?? false })
   } catch {
     const text = template(body)
     CACHE.set(cacheKey, { text, ts: Date.now(), degraded: true })

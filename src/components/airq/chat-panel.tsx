@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { ScrollArea } from '@/components/ui/scroll-area'
+import { Badge } from '@/components/ui/badge'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from 'sonner'
-import { BadgeAlert, Bot, Loader2, Mic, MicOff, RefreshCw, Send, Sparkles } from 'lucide-react'
+import { BadgeAlert, Bot, CircleStop, Loader2, Mic, MicOff, RefreshCw, Send, Sparkles } from 'lucide-react'
 import type { MemberProfile } from '@/lib/health'
 import type { AirQualityData } from '@/lib/airq-types'
 
@@ -27,6 +27,8 @@ const QUICK_PROMPTS = [
   'Explain today\'s air like I\'m five',
 ]
 
+interface StreamMeta { provider?: string; model?: string; live?: boolean }
+
 export default function ChatPanel({ open, onOpenChange, data, members }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
@@ -34,10 +36,12 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [degraded, setDegraded] = useState(false)
+  const [meta, setMeta] = useState<StreamMeta | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const streamRef = useRef<MediaStream | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
   const revealTimer = useRef<ReturnType<typeof setInterval> | null>(null)
 
   useEffect(() => {
@@ -48,6 +52,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     // cleanup on unmount
     if (revealTimer.current) clearInterval(revealTimer.current)
     streamRef.current?.getTracks().forEach((t) => t.stop())
+    abortRef.current?.abort()
   }, [])
 
   const buildContext = useCallback(() => {
@@ -77,6 +82,26 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     }
   }, [data, members])
 
+  /** progressive reveal for non-streamed JSON replies (cached answers, fallbacks) */
+  const reveal = useCallback((full: string) => {
+    setMessages((m) => [...m, { role: 'assistant', content: '' }])
+    let i = 0
+    const step = Math.max(2, Math.round(full.length / 60))
+    if (revealTimer.current) clearInterval(revealTimer.current)
+    revealTimer.current = setInterval(() => {
+      i = Math.min(full.length, i + step)
+      setMessages((m) => {
+        const copy = [...m]
+        copy[copy.length - 1] = { role: 'assistant', content: full.slice(0, i) }
+        return copy
+      })
+      if (i >= full.length) {
+        if (revealTimer.current) clearInterval(revealTimer.current)
+        setBusy(false)
+      }
+    }, 14)
+  }, [])
+
   const send = useCallback(async (raw: string) => {
     const content = raw.trim()
     if (!content || busy) return
@@ -84,44 +109,100 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     setMessages(next)
     setInput('')
     setBusy(true)
+    setDegraded(false)
+
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
+
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: next.slice(-14), context: buildContext() }),
+        signal: ctrl.signal,
       })
-      const json = await res.json()
-      if (!res.ok || !json.reply) throw new Error(json.error ?? 'Assistant unavailable')
-      setDegraded(Boolean(json.degraded))
-      const full = json.reply as string
 
-      // progressive reveal for a streaming feel
-      setMessages((m) => [...m, { role: 'assistant', content: '' }])
-      let i = 0
-      const step = Math.max(2, Math.round(full.length / 90))
-      if (revealTimer.current) clearInterval(revealTimer.current)
-      revealTimer.current = setInterval(() => {
-        i = Math.min(full.length, i + step)
-        setMessages((m) => {
-          const copy = [...m]
-          copy[copy.length - 1] = { role: 'assistant', content: full.slice(0, i) }
-          return copy
-        })
-        if (i >= full.length) {
-          if (revealTimer.current) clearInterval(revealTimer.current)
-          setBusy(false)
+      // error paths (rate limit, bad request, provider outage surfaced as JSON)
+      if (!res.ok) {
+        const j = (await res.json().catch(() => null)) as { error?: string } | null
+        throw new Error(j?.error ?? 'Assistant unavailable')
+      }
+
+      const ctype = res.headers.get('content-type') ?? ''
+
+      if (ctype.includes('text/event-stream') && res.body) {
+        // real token streaming from Gemini / OpenAI-compatible providers
+        setMessages((m) => [...m, { role: 'assistant', content: '' }])
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buf = ''
+        let full = ''
+        let done = false
+        for (;;) {
+          const { done: rdDone, value } = await reader.read()
+          if (rdDone) break
+          buf += decoder.decode(value, { stream: true })
+          const frames = buf.split('\n\n')
+          buf = frames.pop() ?? ''
+          for (const frame of frames) {
+            const line = frame.trim()
+            if (!line.startsWith('data:')) continue
+            let ev: { type?: string; text?: string; degraded?: boolean; provider?: string; model?: string; live?: boolean }
+            try {
+              ev = JSON.parse(line.slice(5))
+            } catch { continue }
+            if (ev.type === 'meta') {
+              setMeta({ provider: ev.provider, model: ev.model, live: ev.live })
+            } else if (ev.type === 'delta' && typeof ev.text === 'string') {
+              full += ev.text
+              const snapshot = full
+              setMessages((m) => {
+                const copy = [...m]
+                copy[copy.length - 1] = { role: 'assistant', content: snapshot }
+                return copy
+              })
+            } else if (ev.type === 'done') {
+              setDegraded(Boolean(ev.degraded))
+              done = true
+            }
+          }
         }
-      }, 16)
-    } catch {
+        if (!done && !full.trim()) throw new Error('Empty reply')
+        if (!full.trim()) throw new Error('Empty reply')
+        setBusy(false)
+      } else {
+        // JSON reply (cached instant answer or compatibility path)
+        const json = (await res.json()) as { reply?: string; degraded?: boolean; cached?: boolean }
+        if (!json.reply) throw new Error('Assistant unavailable')
+        setDegraded(Boolean(json.degraded))
+        if (json.cached) setMeta((m) => ({ ...(m ?? {}), live: m?.live ?? false }))
+        reveal(json.reply)
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') {
+        setBusy(false)
+        return
+      }
+      const msg = e instanceof Error ? e.message : 'Assistant unavailable'
+      toast.error(msg, { duration: 6000 })
       setMessages((m) => [
         ...m,
         { role: 'assistant', content: 'I could not reach my briefing room just now — please try again in a moment.' },
       ])
       setBusy(false)
+    } finally {
+      abortRef.current = null
     }
-  }, [messages, busy, buildContext])
+  }, [messages, busy, buildContext, reveal])
+
+  const stop = useCallback(() => {
+    abortRef.current?.abort()
+    if (revealTimer.current) clearInterval(revealTimer.current)
+    setBusy(false)
+  }, [])
 
   const reset = () => {
+    stop()
     setMessages([])
     setInput('')
     setDegraded(false)
@@ -186,8 +267,10 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
 
   /* ---------------- render ---------------- */
 
+  const providerChip = meta?.live && meta.model ? meta.model : degraded ? null : null
+
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={(o) => { if (!o) stop(); onOpenChange(o) }}>
       <SheetContent className="w-full sm:max-w-md p-0 flex flex-col gap-0 glass-strong">
         <SheetHeader className="border-b px-4 py-3 space-y-0">
           <SheetTitle className="flex items-center gap-2 text-base">
@@ -195,6 +278,11 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
               <Bot className="h-4 w-4 text-primary" />
             </span>
             Ask AERO
+            {providerChip && (
+              <Badge variant="outline" className="ml-1 text-[10px] font-normal text-muted-foreground capitalize" title="Live AI model answering">
+                {meta?.provider === 'gemini' ? 'Gemini' : meta?.provider} · {providerChip}
+              </Badge>
+            )}
             {degraded && <span className="ml-auto text-[10px] text-muted-foreground">offline mode</span>}
           </SheetTitle>
           <SheetDescription className="text-xs">
@@ -230,18 +318,30 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {messages.map((m, i) => (
-                <div
-                  key={i}
-                  className={
-                    m.role === 'user'
-                      ? 'ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-primary px-3.5 py-2.5 text-sm text-primary-foreground whitespace-pre-wrap'
-                      : 'mr-auto max-w-[90%] rounded-2xl rounded-bl-sm bg-muted px-3.5 py-2.5 text-sm whitespace-pre-wrap leading-relaxed'
-                  }
-                >
-                  {m.content || (busy && i === messages.length - 1 ? '…' : m.content)}
-                </div>
-              ))}
+              {messages.map((m, i) => {
+                const isLast = i === messages.length - 1
+                const thinking = m.role === 'assistant' && isLast && busy && !m.content
+                return (
+                  <div
+                    key={i}
+                    className={
+                      m.role === 'user'
+                        ? 'ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-primary px-3.5 py-2.5 text-sm text-primary-foreground whitespace-pre-wrap'
+                        : 'mr-auto max-w-[90%] rounded-2xl rounded-bl-sm bg-muted px-3.5 py-2.5 text-sm whitespace-pre-wrap leading-relaxed break-words min-w-0'
+                    }
+                  >
+                    {thinking ? (
+                      <span className="flex items-center gap-1.5 py-0.5" aria-label="AERO is thinking">
+                        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" />
+                        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" style={{ animationDelay: '0.2s' }} />
+                        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" style={{ animationDelay: '0.4s' }} />
+                      </span>
+                    ) : (
+                      m.content
+                    )}
+                  </div>
+                )
+              })}
               <div ref={bottomRef} />
             </div>
           )}
@@ -267,16 +367,22 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
               maxLength={500}
               aria-label="Message"
             />
-            <Button
-              type="button"
-              size="icon"
-              variant={recording ? 'destructive' : 'outline'}
-              disabled={busy || transcribing}
-              onClick={() => (recording ? stopRecording() : startRecording())}
-              aria-label={recording ? 'Stop recording' : 'Record voice question'}
-            >
-              {transcribing ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : recording ? <MicOff className="h-4 w-4" aria-hidden /> : <Mic className="h-4 w-4" aria-hidden />}
-            </Button>
+            {busy ? (
+              <Button type="button" size="icon" variant="outline" onClick={stop} aria-label="Stop generating">
+                <CircleStop className="h-4 w-4" aria-hidden />
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="icon"
+                variant={recording ? 'destructive' : 'outline'}
+                disabled={transcribing}
+                onClick={() => (recording ? stopRecording() : startRecording())}
+                aria-label={recording ? 'Stop recording' : 'Record voice question'}
+              >
+                {transcribing ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : recording ? <MicOff className="h-4 w-4" aria-hidden /> : <Mic className="h-4 w-4" aria-hidden />}
+              </Button>
+            )}
             <Button type="submit" size="icon" disabled={busy || transcribing || !input.trim()} aria-label="Send message">
               <Send className="h-4 w-4" aria-hidden />
             </Button>

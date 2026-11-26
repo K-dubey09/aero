@@ -286,7 +286,7 @@ export async function buildAirQuality(params: URLSearchParams) {
     // refresh the label so a renamed/custom location still reads correctly;
     // unnamed GPS points reuse the cached reverse-geocoded locality name
     const data = JSON.parse(JSON.stringify(cached)) as {
-      city?: { name?: string; region?: string }
+      city?: { id?: string; name?: string; region?: string; lat?: number; lon?: number; isCustom?: boolean; nearestKm?: number | null }
     } & Record<string, unknown>
     const cachedCity = data.city ?? {}
     data.city = {

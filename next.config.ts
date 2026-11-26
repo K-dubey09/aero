@@ -5,10 +5,6 @@ const nextConfig: NextConfig = {
   typescript: {
     ignoreBuildErrors: true,
   },
-  eslint: {
-    // linting should never block a deployment; run `npm run lint` locally
-    ignoreDuringBuilds: true,
-  },
   reactStrictMode: false,
   // keep Prisma (and its engine binaries) out of the bundle and handled by
   // output file tracing so standalone builds work on any platform

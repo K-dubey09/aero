@@ -10,6 +10,31 @@ exact GPS coordinates.
 
 ---
 
+## What's new in v2.4 — Gemini, cached AI, rate limits
+
+- **Native Google Gemini support** — put a `GEMINI_API_KEY` (free from
+  [Google AI Studio](https://aistudio.google.com/apikey)) in your platform env vars and
+  AERO runs on Gemini's native Generative Language API — chat, briefings, insights and
+  even **voice transcription** (multimodal audio understanding, no Whisper needed).
+  Model auto-falls-back (gemini-2.5-flash → 2.0-flash) so a retired model name never
+  breaks the app. OpenAI-compatible keys keep working exactly as before.
+- **Real AI streaming in chat** — `/api/chat` now speaks SSE: AERO's answer appears
+  token-by-token from Gemini (or any streaming OpenAI-compatible provider), with a stop
+  button, live model chip ("Gemini · gemini-2.5-flash") and a typing indicator.
+- **Cached AI suggestions everywhere** — new `/api/ai-insights` powers an
+  **AI situation analysis** (Insights tab), a personalised **AI health advisor** (Health
+  tab, names your family members) and an **AI ranking verdict** (Compare tab). Every
+  answer is cached **30 min** per location + AQI band (stale-while-error up to 12 h), the
+  client memoises across tab switches, and identical first chat turns are cached 15 min —
+  so a whole neighbourhood browsing doesn't burn the API quota.
+- **Rate limits on every AI endpoint** — sliding-window limiter per account (guests by
+  IP): chat 12/5 min, briefing 24/5 min, insights 30/5 min, voice 10/5 min. Clean 429s
+  with `Retry-After` headers and friendly messages.
+- **Mobile overflow fixed** — the Android-Chrome font-boosting that blew up the Compare
+  ranking on phones is disabled globally (`text-size-adjust: 100%`), the page can no
+  longer scroll sideways, and the ranking rows were rebuilt with flexible truncating
+  columns that fit 320 px screens.
+
 ## What's new in v2.3
 
 - **Accounts & privacy** — sign-in (email + password, scrypt-hashed, signed HttpOnly
@@ -58,13 +83,17 @@ Next.js 16 (App Router, TS, Tailwind 4, shadcn/ui, framer-motion, recharts)
 ├── src/lib/analytics.ts          WHO / cigarettes / dispersion / planner / patterns / anomalies
 ├── src/lib/health.ts             family risk engine v2 (radar + exposure budgets)
 ├── src/lib/air-data-core.ts      direct Open-Meteo integration + cache (deploy-anywhere data path)
-├── src/lib/ai-provider.ts        portable AI layer: z-ai sandbox SDK, else any OpenAI-compatible API
+├── src/lib/ai-provider.ts        portable AI layer: native Gemini API, any OpenAI-compatible API, z-ai sandbox
+├── src/lib/gemini.ts             pure Gemini helpers (message mapping, SSE parsing, JSON salvage)
+├── src/lib/ai-cache.ts           TTL cache + single-flight + stale-while-error for every AI result
+├── src/lib/rate-limit.ts         sliding-window rate limiter (per account / per IP)
 ├── src/app/api/air-quality       fetches + enriches with analytics
 ├── src/app/api/compare           48-city batch snapshot (1 upstream call)
 ├── src/app/api/geocode           locality search (India-first ranking)
-├── src/app/api/chat              AERO chat (AI, grounded, Hinglish-aware)
+├── src/app/api/chat              AERO chat — real SSE token streaming, grounded, Hinglish-aware, cached first turns
 ├── src/app/api/briefing          cached AI daily briefing (1 h TTL per location)
-├── src/app/api/asr               voice-to-text (AI)
+├── src/app/api/ai-insights       cached AI suggestions: situation / health / compare modes
+├── src/app/api/asr               voice-to-text (Gemini audio understanding or Whisper)
 ├── src/app/api/family            Prisma CRUD (SQLite)
 └── mini-services/air-service     OPTIONAL bun service (:3031) — sandbox fallback only
     ├── /air-quality?city=|lat=,lon=    7 pollutants, weather, 288 h series, 12-day daily
@@ -107,8 +136,9 @@ The repo is deployment-agnostic. What changed to make that true:
 
 - **Data path**: Open-Meteo is now called in-process (`src/lib/air-data-core.ts`); the
   bun mini-service is only a sandbox fallback, so no subprocesses are needed on hosts.
-- **AI path**: `z-ai-web-dev-sdk` is used when available (z.ai sandbox); anywhere else
-  the app uses any OpenAI-compatible endpoint configured via `AI_API_KEY`.
+- **AI path**: native Google Gemini when `GEMINI_API_KEY` is set; else any
+  OpenAI-compatible endpoint via `AI_API_KEY`; the `z-ai-web-dev-sdk` is only used inside
+  the z.ai sandbox. All AI results are cached and rate-limited (see v2.4 above).
 - **Runtime**: `npm start` runs the Next.js standalone server with plain Node and
   honours `PORT` / `HOSTNAME` (Render, Railway, Fly, Heroku, K8s all set `PORT`).
 - **Database**: `db.ts` resolves SQLite automatically (`db/custom.db`); no `.env`
@@ -145,9 +175,10 @@ provider — the rest of the app needs no database at all.
 ### API keys without leaking them
 
 The air-data APIs this app uses (Open-Meteo) are **free and keyless**. The only secret
-you may need is the AI key (`AI_API_KEY`), and it is read **exclusively inside server
-API routes** (`/api/chat`, `/api/briefing`, `/api/asr`) — it is never shipped to the
-browser. Rules that keep it that way:
+you may need is one AI key (`GEMINI_API_KEY` — recommended — or any OpenAI-compatible
+`AI_API_KEY`), and it is read **exclusively inside server API routes**
+(`/api/chat`, `/api/briefing`, `/api/ai-insights`, `/api/asr`) — it is never shipped to
+the browser. Rules that keep it that way:
 
 1. **Never commit `.env` files.** `.gitignore` already excludes `.env*` (except
    `.env.example`, which contains no real values). For local development use:
@@ -156,7 +187,7 @@ browser. Rules that keep it that way:
    ```
    Verify git cannot see it: `git check-ignore .env.local` must print the file name.
 2. **Set secrets in the platform, not in the repo** — Vercel: *Project → Settings →
-   Environment Variables → add `AI_API_KEY` → Save → Redeploy*. Render/Railway have
+   Environment Variables → add `GEMINI_API_KEY` → Save → Redeploy*. Render/Railway have
    the same dashboard concept. This is the only place a production key should live.
 3. **Never prefix secrets with `NEXT_PUBLIC_`** — anything with that prefix is embedded
    into the browser bundle and visible to everyone. This app needs no `NEXT_PUBLIC_`
@@ -174,6 +205,9 @@ browser. Rules that keep it that way:
 | --- | --- | --- |
 | `AUTH_SECRET` | recommended | Random string (32+ chars) — keys session cookies + field encryption. Set it in Vercel/Render dashboards; rotating it invalidates sessions and encrypted data (by design). Falls back to `NEXTAUTH_SECRET`, then a dev default with a console warning |
 | `DATABASE_URL` | no | SQLite `file:` URL; defaults to `<project>/db/custom.db`. On serverless the app auto-uses `/tmp` (writable). Broken paths are detected and ignored with a warning |
+| `GEMINI_API_KEY` | no | **recommended** — native Google Gemini key ([AI Studio](https://aistudio.google.com/apikey), free tier) → AI chat, briefing, insights, voice. Alias `GOOGLE_API_KEY` |
+| `GEMINI_MODEL` | no | Gemini model (default `gemini-2.5-flash`; auto-falls-back to `gemini-2.0-flash`) |
+| `AI_PROVIDER` | no | force a provider: `gemini` \| `openai` \| `zai` (otherwise auto-detected in the order above) |
 | `AI_API_KEY` | no | any OpenAI-compatible key → enables AI chat, briefing, voice (alias `OPENAI_API_KEY`) |
 | `AI_BASE_URL` | no | provider base URL (default `https://api.openai.com/v1`; alias `OPENAI_BASE_URL`) |
 | `AI_MODEL` | no | chat model (default `gpt-4o-mini`; alias `OPENAI_MODEL`) |
@@ -181,7 +215,7 @@ browser. Rules that keep it that way:
 | `AIR_SERVICE_URL` | no | proxy air data to an externally hosted mini-service |
 | `PORT` / `HOSTNAME` | no | standalone server binding (auto-set by most platforms) |
 
-Without `AI_API_KEY` the app stays fully usable: AERO chat and the daily briefing
+Without any AI key the app stays fully usable: AERO chat and the daily briefing
 fall back to deterministic, AQI-based guidance, and voice input returns a clear
 "not configured" message. Air data itself needs **no keys at all** — Open-Meteo is
 free and keyless. Sign-in works out of the box (SQLite + signed cookies); set
@@ -191,12 +225,17 @@ yours alone.
 ### Tests
 
 ```bash
-npm test    # 33 unit tests: auth crypto, sessions, CPCB engine, analytics, health
+npm test    # 51 unit tests: auth crypto, sessions, CPCB engine, analytics, health,
+            # rate limiter, AI cache, Gemini message mapping & SSE parsing
 ```
 
 The suite covers password hashing, session tamper/expiry rejection, AES-GCM field
 encryption roundtrips, CPCB breakpoint math, city coverage (Ghaziabad stays
-Ghaziabad), WHO exceedance and the family risk engine.
+Ghaziabad), WHO exceedance, the family risk engine, the AI rate limiter
+(limit → block → window slide, per-account vs per-IP keying), the AI cache
+(TTL hits, single-flight dedupe, stale-while-error, bounded eviction) and the
+Gemini layer (system-instruction mapping, role merging, SSE frame parsing,
+JSON salvage).
 
 ## Data & scale honesty
 

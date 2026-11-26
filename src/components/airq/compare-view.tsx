@@ -4,10 +4,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { CITIES } from '@/lib/aqi'
 import type { AirQualityData, CompareRow } from '@/lib/airq-types'
+import AiInsightCard from './ai-insight-card'
 import { AlertTriangle, ArrowDown, ArrowUp, Crown, RefreshCw, Swords, Trophy } from 'lucide-react'
 
 export default function CompareView({ data }: { data: AirQualityData }) {
@@ -51,36 +51,54 @@ export default function CompareView({ data }: { data: AirQualityData }) {
   const dirtiest = sorted.length ? sorted[0] : null
   const myRank = rows ? [...rows].sort((a, b) => b.aqi - a.aqi).findIndex((r) => r.id === data.city.id) + 1 : 0
 
+  // AI compare insight — re-memoised only when the ranking meaningfully changes
+  const compareBody = useMemo(() => {
+    if (!rows || !rows.length) return null
+    return {
+      location: `${data.city.name}${data.city.region ? `, ${data.city.region}` : ''}`,
+      aqi: data.aqi,
+      category: data.category.label,
+      trend: `${data.trend.direction} (${data.trend.deltaPct}% vs past 6h)`,
+      compare: {
+        rank: myRank || undefined,
+        total: rows.length,
+        myAqi: data.aqi,
+        dirtiest: dirtiest && dirtiest.id !== data.city.id ? { name: dirtiest.name, aqi: dirtiest.aqi } : undefined,
+        cleanest: cleanest ? { name: cleanest.name, aqi: cleanest.aqi } : undefined,
+      },
+    }
+  }, [rows, data.city.id, data.city.name, data.city.region, data.aqi, data.category.label, data.trend, myRank, dirtiest, cleanest])
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 14 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
-      className="flex flex-col gap-4"
+      className="flex flex-col gap-4 min-w-0"
     >
       {/* summary cards */}
       <div className="grid gap-4 sm:grid-cols-3">
-        <div className="glass rounded-2xl p-4">
+        <div className="glass rounded-2xl p-4 min-w-0">
           <p className="text-xs text-muted-foreground flex items-center gap-1.5"><Crown className="h-3.5 w-3.5 text-amber-400" aria-hidden /> Most polluted right now</p>
           {dirtiest ? (
-            <p className="mt-1.5 text-lg font-semibold">
-              {dirtiest.name} <span className="mono text-destructive">{dirtiest.aqi}</span>
-              <span className="ml-1.5 text-xs text-muted-foreground">{dirtiest.category.label}</span>
+            <p className="mt-1.5 text-base sm:text-lg font-semibold flex items-baseline gap-2 min-w-0">
+              <span className="truncate">{dirtiest.name}</span>
+              <span className="mono text-destructive shrink-0">{dirtiest.aqi}</span>
             </p>
           ) : <Skeleton className="mt-2 h-6 w-32" />}
         </div>
-        <div className="glass rounded-2xl p-4">
+        <div className="glass rounded-2xl p-4 min-w-0">
           <p className="text-xs text-muted-foreground flex items-center gap-1.5"><Trophy className="h-3.5 w-3.5 text-primary" aria-hidden /> Cleanest right now</p>
           {cleanest ? (
-            <p className="mt-1.5 text-lg font-semibold">
-              {cleanest.name} <span className="mono text-primary">{cleanest.aqi}</span>
-              <span className="ml-1.5 text-xs text-muted-foreground">{cleanest.category.label}</span>
+            <p className="mt-1.5 text-base sm:text-lg font-semibold flex items-baseline gap-2 min-w-0">
+              <span className="truncate">{cleanest.name}</span>
+              <span className="mono text-primary shrink-0">{cleanest.aqi}</span>
             </p>
           ) : <Skeleton className="mt-2 h-6 w-32" />}
         </div>
-        <div className="glass rounded-2xl p-4">
+        <div className="glass rounded-2xl p-4 min-w-0">
           <p className="text-xs text-muted-foreground flex items-center gap-1.5"><Swords className="h-3.5 w-3.5 text-primary" aria-hidden /> Your location vs network</p>
-          <p className="mt-1.5 text-lg font-semibold">
+          <p className="mt-1.5 text-base sm:text-lg font-semibold truncate">
             {myRank ? `#${myRank} of ${rows?.length}` : 'Pinpoint reading'} <span className="mono" style={{ color: data.category.hex }}>{myAqi}</span>
           </p>
           {myRow && (
@@ -91,10 +109,19 @@ export default function CompareView({ data }: { data: AirQualityData }) {
         </div>
       </div>
 
+      {/* AI verdict on the ranking */}
+      <AiInsightCard
+        mode="compare"
+        title="What your rank means today"
+        subtitle="AERO · cached ranking analysis"
+        body={compareBody}
+        accent="56 189 248"
+      />
+
       {/* ranking */}
-      <div className="glass rounded-2xl p-5">
+      <div className="glass rounded-2xl p-4 sm:p-5 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <div>
+          <div className="min-w-0">
             <p className="text-sm font-semibold">City ranking — live CPCB AQI across {CITIES.length} cities</p>
             <p className="text-[11px] text-muted-foreground mt-0.5">One upstream sweep, refreshed every 10 minutes</p>
           </div>
@@ -103,7 +130,7 @@ export default function CompareView({ data }: { data: AirQualityData }) {
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter cities…"
-              className="h-8 w-[150px] sm:w-[200px]"
+              className="h-8 w-[130px] sm:w-[200px]"
               aria-label="Filter cities"
             />
             <button onClick={load} className="text-muted-foreground hover:text-foreground" aria-label="Refresh comparison">
@@ -123,36 +150,44 @@ export default function CompareView({ data }: { data: AirQualityData }) {
             {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-9 w-full" />)}
           </div>
         ) : (
-          <ScrollArea className="max-h-[520px]" data-scroll-slim>
-            <div className="space-y-1 pr-2">
+          /* native scroll — lighter and fully predictable on mobile browsers */
+          <div className="max-h-[540px] overflow-y-auto scroll-slim -mr-2 pr-1" role="list" aria-label="City AQI ranking">
+            <div className="space-y-1">
               {sorted.map((r, idx) => {
                 const isMine = !data.city.isCustom && r.id === data.city.id
                 const delta = isMine ? 0 : r.aqi - myAqi
                 return (
                   <div
                     key={r.id}
-                    className={`flex items-center gap-3 rounded-lg px-3 py-2 transition-colors ${isMine ? 'bg-primary/10 border border-primary/30' : 'hover:bg-accent/50 border border-transparent'}`}
+                    role="listitem"
+                    className={`flex items-center gap-2 sm:gap-3 rounded-lg px-2 sm:px-3 py-2 transition-colors min-w-0 ${isMine ? 'bg-primary/10 border border-primary/30' : 'hover:bg-accent/50 border border-transparent'}`}
                   >
-                    <span className="w-7 text-right text-xs text-muted-foreground mono">{idx + 1}</span>
-                    <div className="w-[130px] sm:w-[170px] shrink-0">
-                      <p className="text-sm font-medium truncate">
+                    <span className="w-6 shrink-0 text-right text-xs text-muted-foreground mono">{idx + 1}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium truncate leading-tight">
                         {r.name}
                         {isMine && <span className="ml-1.5 text-[10px] text-primary font-semibold">YOU</span>}
                       </p>
-                      <p className="text-[10px] text-muted-foreground truncate">{r.region}</p>
+                      <p className="text-[10px] text-muted-foreground truncate leading-tight">{r.region}</p>
                     </div>
-                    <div className="flex-1 h-2 rounded-full bg-muted overflow-hidden" aria-hidden>
+                    <div className="hidden sm:block sm:flex-1 h-2 rounded-full bg-muted overflow-hidden" aria-hidden>
                       <div
                         className="h-full rounded-full transition-all duration-700"
                         style={{ width: `${Math.max(3, (r.aqi / maxAqi) * 100)}%`, background: r.category.hex }}
                       />
                     </div>
-                    <span className="w-10 text-right text-sm font-semibold mono" style={{ color: r.category.hex }}>{r.aqi}</span>
-                    <Badge variant="outline" className="hidden sm:inline-flex w-[92px] justify-center text-[10px] border-0 text-white" style={{ background: r.category.hex }}>
+                    <div className="h-2 w-12 rounded-full bg-muted overflow-hidden sm:hidden" aria-hidden>
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${Math.max(10, (r.aqi / maxAqi) * 100)}%`, background: r.category.hex }}
+                      />
+                    </div>
+                    <span className="w-9 shrink-0 text-right text-sm font-semibold mono" style={{ color: r.category.hex }}>{r.aqi}</span>
+                    <Badge variant="outline" className="hidden sm:inline-flex w-[92px] justify-center text-[10px] border-0 text-white shrink-0" style={{ background: r.category.hex }}>
                       {r.category.label}
                     </Badge>
                     {!isMine && (
-                      <span className="hidden sm:flex w-16 items-center justify-end gap-1 text-[11px] mono text-muted-foreground">
+                      <span className="hidden md:flex w-16 shrink-0 items-center justify-end gap-1 text-[11px] mono text-muted-foreground">
                         {delta > 0 ? <ArrowUp className="h-3 w-3 text-destructive" aria-hidden /> : delta < 0 ? <ArrowDown className="h-3 w-3 text-primary" aria-hidden /> : null}
                         {delta !== 0 ? `${Math.abs(delta)}` : '—'}
                       </span>
@@ -162,7 +197,7 @@ export default function CompareView({ data }: { data: AirQualityData }) {
               })}
               {sorted.length === 0 && <p className="text-sm text-muted-foreground p-3">No cities match “{filter}”.</p>}
             </div>
-          </ScrollArea>
+          </div>
         )}
         <p className="mt-3 text-[11px] text-muted-foreground leading-snug">
           Δ column compares each city with your current location&apos;s AQI ({myAqi}). Higher = dirtier air than yours.

@@ -21,7 +21,7 @@ import HealthView from '@/components/airq/health-view'
 import InsightsView from '@/components/airq/insights-view'
 import { BriefingInput } from '@/components/airq/brief-card'
 import { CITIES } from '@/lib/aqi'
-import { locationKey, locationParams, type AirQualityData, type LocationSel } from '@/lib/airq-types'
+import { locationKey, locationParams, type AirQualityData, type LocationSel, type MemberProfileInput } from '@/lib/airq-types'
 import { assessFamily, type MemberProfile } from '@/lib/health'
 import { fetchSession, fetchSavedPlaces, logout, savePlace, type SavedPlace, type SessionUser } from '@/lib/auth-client'
 import {
@@ -187,14 +187,14 @@ export default function Home() {
   }, [data, alertCfg, loc])
 
   /* ---------- family handlers ---------- */
-  const addMember = async (f: Omit<MemberProfile, 'id'>) => {
+  const addMember = async (f: MemberProfileInput) => {
     const res = await fetch('/api/family', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(f),
     })
     const j = await res.json()
     if (j.member) setMembers((m) => [...m, j.member])
   }
-  const updateMember = async (id: string, f: Omit<MemberProfile, 'id'>) => {
+  const updateMember = async (id: string, f: MemberProfileInput) => {
     const res = await fetch('/api/family', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ...f }),
     })

@@ -118,9 +118,17 @@
   * {
     @apply border-border outline-ring/50;
   }
+  /* Kill Android Chrome "font boosting" — it inflates text blocks on wide
+     scroll containers (the city ranking) until they overlap other content. */
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
   body {
     @apply bg-background text-foreground;
     font-feature-settings: "tnum" 1; /* tabular numerals for telemetry */
+    overflow-x: clip; /* no element may push the page wider than the viewport */
   }
 }
 
