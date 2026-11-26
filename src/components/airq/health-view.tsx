@@ -46,9 +46,10 @@ interface Draft {
   locLabel: string
   locLat: number | null
   locLon: number | null
+  alertThreshold: number | null
 }
 
-const emptyDraft: Draft = { name: '', ageGroup: 'adult', conditions: [], outdoorHours: 2, outdoorHabits: '', locLabel: '', locLat: null, locLon: null }
+const emptyDraft: Draft = { name: '', ageGroup: 'adult', conditions: [], outdoorHours: 2, outdoorHabits: '', locLabel: '', locLat: null, locLon: null, alertThreshold: null }
 
 interface GeoResult { id: string; name: string; region: string; country: string; lat: number; lon: number }
 
@@ -282,6 +283,45 @@ function MemberDialog({
           </div>
 
           <MemberLocationPicker draft={local} setLocal={setLocal} />
+
+          <div>
+            <p className="text-sm font-medium mb-1 flex items-center justify-between">
+              <span>Push alert threshold</span>
+              {local.alertThreshold != null && (
+                <span className="mono text-primary">AQI {local.alertThreshold}</span>
+              )}
+            </p>
+            {local.alertThreshold == null ? (
+              <button
+                type="button"
+                onClick={() => setLocal((d) => ({ ...d, alertThreshold: 200 }))}
+                className="w-full rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground hover:bg-accent transition-colors"
+              >
+                Enable PWA push alerts for this member (set their AQI limit)
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <Slider
+                  value={[local.alertThreshold]}
+                  min={50}
+                  max={500}
+                  step={10}
+                  onValueChange={([v]) => setLocal((d) => ({ ...d, alertThreshold: v }))}
+                  aria-label="Push alert threshold"
+                />
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-muted-foreground">Notify this device when their air crosses the limit</span>
+                  <button
+                    type="button"
+                    onClick={() => setLocal((d) => ({ ...d, alertThreshold: null }))}
+                    className="text-[11px] text-muted-foreground underline hover:text-foreground"
+                  >
+                    Turn off
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         <DialogFooter>
@@ -418,6 +458,7 @@ export default function HealthView({ data, members, user, onOpenSignIn, onAdd, o
       locLabel: m.locLabel ?? '',
       locLat: m.locLat ?? null,
       locLon: m.locLon ?? null,
+      alertThreshold: m.alertThreshold ?? null,
     })
     setDialogOpen(true)
   }
@@ -432,6 +473,7 @@ export default function HealthView({ data, members, user, onOpenSignIn, onAdd, o
       locLabel: d.locLabel,
       locLat: d.locLat,
       locLon: d.locLon,
+      alertThreshold: d.alertThreshold,
     }
     try {
       if (d.id) { await onUpdate(d.id, payload); toast.success(`${payload.name} updated`) }

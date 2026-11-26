@@ -1,30 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { callServiceHealed } from '@/lib/service-proxy'
+import { after } from 'next/server'
+import { getGeocode } from '@/lib/data-store'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
-
-interface GeoResult {
-  id: string
-  name: string
-  region: string
-  country: string
-  lat: number
-  lon: number
-  population: number
-  kind: string
-}
 
 export async function GET(req: NextRequest) {
   const q = (req.nextUrl.searchParams.get('q') ?? '').trim()
   if (!q) return NextResponse.json({ results: [] })
   try {
-    const { body } = await callServiceHealed<{ results?: GeoResult[]; error?: string }>(
-      `/geocode?q=${encodeURIComponent(q)}`,
-      { timeoutMs: 8000 },
-    )
-    if (body.error) return NextResponse.json({ error: body.error }, { status: 502 })
-    return NextResponse.json({ results: body.results ?? [] })
+    // geocoding is cached 24 h in the backend store; stale answers are served
+    // instantly while the refresh happens after the response
+    const { value } = await getGeocode(q, (fn) => after(fn))
+    return NextResponse.json({ results: value.results })
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Location search failed' },

@@ -75,15 +75,23 @@ async function stopAll() {
 const stats = () => fetch(`${MOCK}/__stats`).then((r) => r.json())
 const resetStats = () => fetch(`${MOCK}/__reset`).then((r) => r.json())
 
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 async function appServer(extraEnv) {
   await stopAll()
   startProc('mock', ['node', 'scripts/mock-gemini-server.mjs', String(MOCK_PORT)])
   await waitReady(`${MOCK}/__stats`, 'mock gemini')
   await resetStats()
+  // fresh database per phase — persisted AI answers from earlier runs must
+  // never leak into the next phase's assertions (cache keys are provider-
+  // scoped, so a fresh DB keeps every phase independent)
+  const dbDir = mkdtempSync(join(tmpdir(), 'aero-e2e-'))
   startProc('app', ['node', '.next/standalone/server.js'], {
     PORT: String(APP_PORT),
     HOSTNAME: '127.0.0.1',
-    DATABASE_URL: 'file:/tmp/e2e-aeroguard.db',
+    DATABASE_URL: `file:${join(dbDir, 'e2e.db')}`,
     GEMINI_API_KEY: 'mock-key',
     GEMINI_BASE_URL: BASE_URL,
     ...extraEnv,

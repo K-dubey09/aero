@@ -1,22 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { callServiceHealed } from '@/lib/service-proxy'
+import { after } from 'next/server'
+import { getCompare } from '@/lib/data-store'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-interface CompareRow {
-  id: string; name: string; region: string; lat: number; lon: number
-  aqi: number; category: { label: string; hex: string }
-  dominant: string | null; pm25: number | null; pm10: number | null
-}
-
 export async function GET(req: NextRequest) {
   const ids = req.nextUrl.searchParams.get('ids')
-  const qs = ids ? `?ids=${encodeURIComponent(ids)}` : ''
   try {
-    const { status, body } = await callServiceHealed<{ cities?: CompareRow[]; error?: string }>(`/compare${qs}`)
-    if (body.error) return NextResponse.json({ error: body.error }, { status: 502 })
-    return NextResponse.json({ cities: body.cities ?? [] }, { status })
+    // backend cache first — Open-Meteo is only awaited on a cold grid
+    const { value: cities } = await getCompare(ids, (fn) => after(fn))
+    return NextResponse.json({ cities }, { status: 200 })
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Failed to compare cities' },

@@ -16,19 +16,66 @@ model User {
 }
 
 model FamilyMember {
-  id            String   @id @default(cuid())
-  userId        String   @default("") // owning account — empty only for legacy pre-auth rows
-  name          String // encrypted at rest (AES-256-GCM)
-  ageGroup      String   @default("adult")
-  conditions    String   @default("") // encrypted at rest
-  outdoorHabits String   @default("") // encrypted at rest
-  outdoorHours  Int      @default(2)
-  locLabel      String? // encrypted at rest — member's own location label
-  locLat        Float?
-  locLon        Float?
-  createdAt     DateTime @default(now())
+  id             String   @id @default(cuid())
+  userId         String   @default("") // owning account — empty only for legacy pre-auth rows
+  name           String // encrypted at rest (AES-256-GCM)
+  ageGroup       String   @default("adult")
+  conditions     String   @default("") // encrypted at rest
+  outdoorHabits  String   @default("") // encrypted at rest
+  outdoorHours   Int      @default(2)
+  locLabel       String? // encrypted at rest — member's own location label
+  locLat         Float?
+  locLon         Float?
+  alertThreshold Int? // push alert when AQI at the member's location crosses this
+  createdAt      DateTime @default(now())
 
   @@index([userId])
+}
+
+/// Backend-owned cache of upstream air data — users are always served from
+/// here; upstream Open-Meteo is only touched by background refreshers.
+model DataCache {
+  key       String   @id
+  payload   String // JSON snapshot (air quality, compare grid, geocode results)
+  updatedAt BigInt // epoch millis (SQLite INTEGER is 64-bit)
+}
+
+/// Backend-owned cache of AI outputs (briefings, insights, first-turn chats).
+/// Gemini is hit at most once per TTL per key; everything else reads this table.
+model AiCache {
+  key       String   @id
+  payload   String // JSON: { text, degraded, model, aqiBand }
+  updatedAt BigInt // epoch millis
+}
+
+/// Simple key/value settings table (VAPID push keys, refresher bookkeeping).
+model Setting {
+  key   String @id
+  value String
+}
+
+/// Web Push subscription — one row per installed device.
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt BigInt
+
+  @@index([userId])
+}
+
+/// Ledger of delivered member alerts — powers the 6-hour anti-spam window.
+model AlertLog {
+  id        String   @id @default(cuid())
+  userId    String
+  memberId  String
+  aqi       Int
+  threshold Int
+  sentAt    BigInt
+
+  @@index([memberId, sentAt])
 }
 
 model SavedLocation {

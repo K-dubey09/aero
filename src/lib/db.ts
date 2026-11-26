@@ -125,6 +125,7 @@ export function ensureSchema(): Promise<void> {
         `ALTER TABLE "FamilyMember" ADD COLUMN "locLabel" TEXT`,
         `ALTER TABLE "FamilyMember" ADD COLUMN "locLat" REAL`,
         `ALTER TABLE "FamilyMember" ADD COLUMN "locLon" REAL`,
+        `ALTER TABLE "FamilyMember" ADD COLUMN "alertThreshold" INTEGER`,
       ]) {
         try {
           await db.$executeRawUnsafe(stmt)
@@ -132,6 +133,85 @@ export function ensureSchema(): Promise<void> {
           /* column already exists — expected on upgraded databases */
         }
       }
+
+      // v3.0 — backend-owned caches: the app serves users from THIS database
+      // (never straight from the upstream APIs) so keys cannot be exhausted
+      // by traffic and every refresh happens once, in the background.
+      // NOTE: epoch-millis columns are declared BIGINT (not INTEGER) — Prisma
+      // deserialises columns declared as INTEGER into 32-bit ints, which
+      // overflows on real timestamps.
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "DataCache" (
+           "key"       TEXT     NOT NULL PRIMARY KEY,
+           "payload"   TEXT     NOT NULL,
+           "updatedAt" BIGINT   NOT NULL
+         )`,
+      )
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "AiCache" (
+           "key"       TEXT     NOT NULL PRIMARY KEY,
+           "payload"   TEXT     NOT NULL,
+           "updatedAt" BIGINT   NOT NULL
+         )`,
+      )
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "Setting" (
+           "key"   TEXT NOT NULL PRIMARY KEY,
+           "value" TEXT NOT NULL
+         )`,
+      )
+
+      // web-push subscriptions (one row per device; endpoint is the natural key)
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "PushSubscription" (
+           "id"        TEXT     NOT NULL PRIMARY KEY,
+           "userId"    TEXT     NOT NULL,
+           "endpoint"  TEXT     NOT NULL,
+           "p256dh"    TEXT     NOT NULL,
+           "auth"      TEXT     NOT NULL,
+           "createdAt" BIGINT   NOT NULL
+         )`,
+      )
+      await db.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "PushSubscription_endpoint_key" ON "PushSubscription"("endpoint")`)
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "PushSubscription_userId_idx" ON "PushSubscription"("userId")`)
+
+      // one row per delivered member alert — the 6-hour anti-spam ledger
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "AlertLog" (
+           "id"        TEXT     NOT NULL PRIMARY KEY,
+           "userId"    TEXT     NOT NULL,
+           "memberId"  TEXT     NOT NULL,
+           "aqi"       INTEGER  NOT NULL,
+           "threshold" INTEGER  NOT NULL,
+           "sentAt"    BIGINT   NOT NULL
+         )`,
+      )
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "AlertLog_member_idx" ON "AlertLog"("memberId", "sentAt")`)
+
+      // upgrade: databases created before v3.0.1 hold these tables with
+      // INTEGER-declared epoch columns (overflow on read). All four are pure
+      // caches / ledgers — dropping and recreating loses nothing that matters.
+      for (const table of ['DataCache', 'AiCache', 'PushSubscription', 'AlertLog']) {
+        const meta = (await db.$queryRawUnsafe<Array<{ sql?: string }>>(
+          `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '${table}'`,
+        )) as Array<{ sql?: string }>
+        const ddl = meta[0]?.sql ?? ''
+        if (/\"\s*(updatedAt|createdAt|sentAt)\"\s+INTEGER/i.test(ddl)) {
+          await db.$executeRawUnsafe(`DROP TABLE "${table}"`)
+          await db.$executeRawUnsafe(
+            table === 'DataCache'
+              ? `CREATE TABLE "DataCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" BIGINT NOT NULL)`
+              : table === 'AiCache'
+                ? `CREATE TABLE "AiCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" BIGINT NOT NULL)`
+                : table === 'PushSubscription'
+                  ? `CREATE TABLE "PushSubscription" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "endpoint" TEXT NOT NULL, "p256dh" TEXT NOT NULL, "auth" TEXT NOT NULL, "createdAt" BIGINT NOT NULL)`
+                  : `CREATE TABLE "AlertLog" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "memberId" TEXT NOT NULL, "aqi" INTEGER NOT NULL, "threshold" INTEGER NOT NULL, "sentAt" BIGINT NOT NULL)`,
+          )
+        }
+      }
+      await db.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "PushSubscription_endpoint_key" ON "PushSubscription"("endpoint")`)
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "PushSubscription_userId_idx" ON "PushSubscription"("userId")`)
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "AlertLog_member_idx" ON "AlertLog"("memberId", "sentAt")`)
 
       // privacy: rows created before the auth system have no owner and can
       // never be displayed again — remove them instead of leaving plaintext

@@ -1,12 +1,10 @@
 /**
- * AeroGuard air-data core — direct Open-Meteo integration.
+ * AeroGuard air-data core — the ONLY module that talks to Open-Meteo.
  *
- * This module ports the logic of mini-services/air-service into the Next.js
- * server so the app works on ANY host with normal egress (Docker, Render,
- * Railway, Fly, VPS, Vercel...) without needing a spawned bun subprocess.
- *
- * The bun mini-service is kept as a fallback for sandboxed environments where
- * the Node process cannot reach external APIs (see src/lib/service-proxy.ts).
+ * Routes never call this directly: src/lib/data-store.ts wraps it with the
+ * two-tier kv-cache (memory + SQLite) so users are always served from the
+ * backend's own data and upstream APIs are touched only by scheduled
+ * background refreshes (stale-while-revalidate / cron warm-up).
  *
  * In-memory caching mirrors the mini-service: 10 min for air data, 24 h for
  * geocoding.
@@ -248,7 +246,7 @@ function trendOf(hourly: Array<{ time: string; aqi: number }>, nowIso: string) {
 
 // ------------------------------------------------------------------ /air-quality
 
-function resolveLocation(cityId: string | null, latRaw: string | null, lonRaw: string | null): { lat: number; lon: number; city: CityDef; km: number | null } {
+export function resolveLocation(cityId: string | null, latRaw: string | null, lonRaw: string | null): { lat: number; lon: number; city: CityDef; km: number | null } {
   if (latRaw != null && lonRaw != null) {
     const lat = Number(latRaw)
     const lon = Number(lonRaw)

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { aiChatText, aiProviderInfo, type AiMessage } from '@/lib/ai-provider'
 import { extractJson } from '@/lib/gemini'
 import { cached } from '@/lib/ai-cache'
+import { readAiEntry, writeAiEntry, aiCacheScope } from '@/lib/ai-store'
 import { AI_LIMITS, rateLimit, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 
@@ -235,6 +236,7 @@ export async function POST(req: NextRequest) {
 
   const mode = body.mode
   const key = [
+    aiCacheScope(), // provider+key fingerprint — rotations invalidate cached answers
     'ins',
     mode,
     body.location ?? 'unknown',
@@ -243,10 +245,25 @@ export async function POST(req: NextRequest) {
     new Date().toISOString().slice(0, 13), // hour bucket — day rhythm stays relevant
   ].join(':')
 
+  const TTL = 30 * 60_000
+  const STALE = 12 * 60 * 60_000
+
+  // 1. persistent AI cache — a fresh copy answers with ZERO model calls
+  //    (insight objects are serialised into the envelope's text field)
+  try {
+    const stored = await readAiEntry(key, TTL, STALE)
+    if (stored && stored.source !== 'db-degraded') {
+      const parsed = JSON.parse(stored.text) as InsightResult
+      if (parsed && typeof parsed.headline === 'string') {
+        return NextResponse.json({ ...parsed, cached: true, source: stored.source, ...(stored.model ? { model: stored.model } : {}) })
+      }
+    }
+  } catch { /* malformed persisted copy — recompute below */ }
+
   try {
     const { value, state } = await cached<InsightResult>(key, {
-      ttlMs: 30 * 60_000,
-      staleMs: 12 * 60 * 60_000,
+      ttlMs: TTL,
+      staleMs: STALE,
       fn: async () => {
         const messages: AiMessage[] = [
           { role: 'assistant', content: MODES[mode] },
@@ -281,8 +298,20 @@ export async function POST(req: NextRequest) {
       },
     })
 
+    // 2. persist for every later reader (other instances, cold starts, cron)
+    await writeAiEntry(key, JSON.stringify(value), { model: value.model })
     return NextResponse.json({ ...value, cached: state === 'hit' })
   } catch (err) {
+    // 3. provider failed — a stale persisted copy keeps the card alive
+    try {
+      const stored = await readAiEntry(key, TTL, STALE)
+      if (stored && stored.source !== 'db-degraded') {
+        const parsed = JSON.parse(stored.text) as InsightResult
+        if (parsed && typeof parsed.headline === 'string') {
+          return NextResponse.json({ ...parsed, cached: true, stale: true, source: stored.source, reason: err instanceof Error ? err.message : 'AI provider unavailable' })
+        }
+      }
+    } catch { /* fall through to the deterministic fallback */ }
     // provider failed with no stale copy — deterministic content keeps the card alive,
     // and the surfaced reason makes misconfiguration diagnosable from the UI
     const reason = err instanceof Error ? err.message : 'AI provider unavailable'

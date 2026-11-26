@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { callServiceHealed } from '@/lib/service-proxy'
+import { after } from 'next/server'
+import { getAirQuality } from '@/lib/data-store'
 import {
   whoExceedance, cigarettesPerDay, dispersionScore, planActivities,
   weeklyPattern, anomalies, contribution,
@@ -52,9 +53,11 @@ export async function GET(req: NextRequest) {
   if (![...qs.keys()].length) qs.set('city', 'delhi')
 
   try {
-    const { status, body } = await callServiceHealed<RawPayload | { error: string }>(`/air-quality?${qs}`)
-    if ('error' in body) return NextResponse.json(body, { status })
-    return NextResponse.json({ ...body, analysis: enrich(body) }, { status })
+    // served from the backend cache (memory/SQLite); upstream Open-Meteo is
+    // only awaited on a cold key, and stale copies revalidate in the
+    // background AFTER the response is sent
+    const { value } = await getAirQuality(qs, (fn) => after(fn))
+    return NextResponse.json({ ...value, analysis: enrich(value as RawPayload) }, { status: 200 })
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Failed to load air quality' },

@@ -1,0 +1,143 @@
+/**
+ * Persistent AI output store — the Gemini quota shield.
+ *
+ * AI results (briefings, insights, first-turn chat answers) are written to the
+ * SQLite AiCache table when generated and read back on every later request:
+ *
+ *   fresh entry       → served with ZERO model calls, even after a cold start
+ *   provider failure  → last good copy served stale (flagged), never an error
+ *   degraded (NLP)    → stored too, but only reused while the real provider is
+ *                       still down — a healthy provider recomputes instead
+ *
+ * This is what makes "serve from the backend, not from the source" true for
+ * the AI surface: one Gemini call per key per refresh period, everything else
+ * reads our own database.
+ */
+import { db, ensureSchema } from './db'
+import { aiProviderInfo } from './ai-provider'
+import { quotaStats } from './ai-quota'
+
+export interface AiEnvelope {
+  text: string
+  degraded?: boolean
+  model?: string
+  ts: number
+}
+
+const FAIL_TTL_MS = 5 * 60_000 // failed lookups are re-attempted after this
+
+export async function dbAiGet(key: string, ttlMs: number): Promise<AiEnvelope | null> {
+  try {
+    await ensureSchema()
+    const row = await db.aiCache.findUnique({ where: { key } })
+    if (!row) return null
+    const env = JSON.parse(row.payload) as AiEnvelope
+    if (!env || typeof env.text !== 'string' || !env.text.trim()) return null
+    return { ...env, ts: Number(row.updatedAt) }
+  } catch (err) {
+    console.warn('[ai-store] read failed:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+export async function dbAiGetStale(key: string, staleMs: number): Promise<AiEnvelope | null> {
+  try {
+    await ensureSchema()
+    const row = await db.aiCache.findUnique({ where: { key } })
+    if (!row) return null
+    const env = JSON.parse(row.payload) as AiEnvelope
+    if (!env || typeof env.text !== 'string' || !env.text.trim()) return null
+    if (Date.now() - Number(row.updatedAt) > staleMs) return null
+    return { ...env, ts: Number(row.updatedAt) }
+  } catch (err) {
+    console.warn('[ai-store] stale read failed:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+export async function dbAiPut(key: string, text: string, opts: { degraded?: boolean; model?: string } = {}): Promise<void> {
+  if (!text.trim()) return
+  try {
+    await ensureSchema()
+    const payload = JSON.stringify({ text, degraded: opts.degraded ?? false, model: opts.model ?? '' } satisfies Omit<AiEnvelope, 'ts'>)
+    const now = Date.now()
+    await db.aiCache.upsert({
+      where: { key },
+      create: { key, payload, updatedAt: BigInt(now) },
+      update: { payload, updatedAt: BigInt(now) },
+    })
+  } catch (err) {
+    console.warn('[ai-store] write failed:', err instanceof Error ? err.message : err)
+  }
+}
+
+/** Is the real model layer currently usable? (no config gap, no cooldown) */
+export function providerHealthy(): boolean {
+  const info = aiProviderInfo()
+  if (info.provider === 'none') return false
+  const q = quotaStats()
+  return q.cooldownSec === 0 && q.regionBlockedSec === 0
+}
+
+let scopeCache: string | null = null
+
+/**
+ * Scope prefix for AI cache keys: provider + a one-way FNV fingerprint of the
+ * configured key. Cached answers must correspond to the CURRENT provider
+ * configuration — rotating a key or switching providers invalidates the AI
+ * cache by design (the fingerprint is a hash, never the key itself).
+ */
+export function aiCacheScope(): string {
+  if (scopeCache) return scopeCache
+  const info = aiProviderInfo()
+  let hint = ''
+  if (info.provider !== 'none') {
+    const k =
+      process.env.GEMINI_API_KEY ??
+      process.env.GOOGLE_API_KEY ??
+      process.env.GOOGLE_GENERATIVE_AI_API_KEY ??
+      process.env.AI_API_KEY ??
+      process.env.OPENAI_API_KEY ??
+      ''
+    let h = 0x811c9dc5
+    for (let i = 0; i < k.length; i++) {
+      h ^= k.charCodeAt(i)
+      h = Math.imul(h, 0x01000193)
+    }
+    hint = (h >>> 0).toString(36).slice(0, 8)
+  }
+  scopeCache = `${info.provider}:${hint}`
+  return scopeCache
+}
+
+/**
+ * Read path for persisted AI answers.
+ *  - fresh copy → serve it
+ *  - degraded copy while the provider is healthy → ignore (recompute)
+ *  - degraded copy while the provider is down → serve it (better than nothing)
+ */
+export async function readAiEntry(
+  key: string,
+  ttlMs: number,
+  staleMs: number,
+): Promise<{ text: string; model?: string; source: 'db-fresh' | 'db-stale' | 'db-degraded' } | null> {
+  const fresh = await dbAiGet(key, ttlMs)
+  const usable = fresh ?? (await dbAiGetStale(key, staleMs))
+  if (!usable) return null
+
+  const degraded = usable.degraded === true
+  if (degraded && providerHealthy()) return null
+
+  return {
+    text: usable.text,
+    model: usable.model || undefined,
+    source: degraded ? 'db-degraded' : fresh ? 'db-fresh' : 'db-stale',
+  }
+}
+
+/** Write path — fresh model output lands here; failures remember the reason briefly. */
+export async function writeAiEntry(key: string, text: string, opts: { degraded?: boolean; model?: string } = {}): Promise<void> {
+  await dbAiPut(key, text, opts)
+}
+
+export { FAIL_TTL_MS }

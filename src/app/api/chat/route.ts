@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 import { aiChatStream, aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
 import { getCached, putCached } from '@/lib/ai-cache'
+import { readAiEntry, writeAiEntry, aiCacheScope } from '@/lib/ai-store'
 import { AI_LIMITS, rateLimit, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 import { nlpReply, type NlpContext } from '@/lib/nlp-chat'
@@ -163,6 +164,7 @@ export async function POST(req: NextRequest) {
   // full answer has been streamed; the cache write happens after the stream
   const chatCacheKey = firstTurn
     ? [
+        aiCacheScope(), // provider+key fingerprint
         'chat',
         ctx.location ?? 'unknown',
         Math.round((ctx.aqi ?? 0) / 25),
@@ -175,6 +177,15 @@ export async function POST(req: NextRequest) {
     if (hit && hit.trim()) {
       return Response.json({ reply: hit, cached: true })
     }
+    // persistent store — identical first-turn questions answered by any
+    // instance (or a previous deployment) are served from our database
+    try {
+      const stored = await readAiEntry(chatCacheKey, 15 * 60_000, 24 * 60 * 60_000)
+      if (stored && stored.source !== 'db-degraded' && stored.text.trim()) {
+        putCached(chatCacheKey, stored.text) // promote to memory for the next hit
+        return Response.json({ reply: stored.text, cached: true })
+      }
+    } catch { /* malformed persisted copy — stream below */ }
   }
 
   // ---- SSE stream ----
@@ -192,8 +203,12 @@ export async function POST(req: NextRequest) {
       // answers instantly instead.
       const info = aiProviderInfo()
       if (info.provider === 'none') {
+        const reply = smartFallback(messages, ctx)
+        if (chatCacheKey && reply.trim()) {
+          void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
+        }
         send({ type: 'meta', provider: 'none', model: 'AERO Lite (NLP)', live: false })
-        send({ type: 'delta', text: smartFallback(messages, ctx) })
+        send({ type: 'delta', text: reply })
         send({ type: 'done', degraded: true, engine: 'nlp', reason: 'no AI provider configured — NLP copilot answering (set GEMINI_API_KEY to upgrade)' })
         controller.close()
         return
@@ -211,8 +226,12 @@ export async function POST(req: NextRequest) {
           send({ type: 'delta', text: clean })
         }
         if (streamed === 0) throw new Error('Empty stream')
-        // remember the finished answer — identical first-turn questions get it instantly
-        if (chatCacheKey && full.trim()) putCached(chatCacheKey, full.trim())
+        // remember the finished answer — identical first-turn questions get it
+        // instantly from memory on this instance and from SQLite everywhere else
+        if (chatCacheKey && full.trim()) {
+          putCached(chatCacheKey, full.trim())
+          void writeAiEntry(chatCacheKey, full.trim()).catch(() => undefined)
+        }
         send({ type: 'done', degraded: false })
       } catch (err) {
         // provider failure — the NLP copilot keeps the chat useful, and the real
@@ -220,7 +239,11 @@ export async function POST(req: NextRequest) {
         const reason = err instanceof Error ? err.message : 'AI provider unavailable'
         console.error('[chat] AI degraded:', reason)
         if (streamed === 0) {
-          send({ type: 'delta', text: smartFallback(messages, ctx) })
+          const reply = smartFallback(messages, ctx)
+          if (chatCacheKey && reply.trim()) {
+            void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
+          }
+          send({ type: 'delta', text: reply })
         } else {
           send({ type: 'delta', text: '\n\n(Connection dipped mid-answer — check the dashboard for the latest numbers.)' })
         }

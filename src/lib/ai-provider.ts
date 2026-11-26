@@ -71,11 +71,16 @@ const GEMINI_PREFERRED_DEFAULT = 'gemini-flash-latest'
 /**
  * Static tail of the candidate chain (used when ListModels is unreachable).
  * `gemini-flash-latest` is Google's maintained alias that always resolves to
- * the newest Flash release — a new generation (3.x and beyond) is picked up
- * with zero code change. The rest are pinned fallbacks.
+ * the newest Flash release — a new generation is picked up with zero code
+ * change. The 3.x entries are tried empirically before the known 2.x pins;
+ * a name Google has not shipped yet simply 404s and the chain moves on.
+ * GEMINI_MODEL pins any model explicitly and wins over this whole list.
  */
 const GEMINI_STATIC_CHAIN = [
   'gemini-flash-latest',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3-flash',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.0-flash',
@@ -166,7 +171,7 @@ async function geminiCandidates(key: string): Promise<string[]> {
   const chain = [...new Set([stickyModel, pinned, ...discovered, ...GEMINI_STATIC_CHAIN])].filter(
     (m): m is string => Boolean(m),
   )
-  return chain.slice(0, 6)
+  return chain.slice(0, 8)
 }
 
 /**

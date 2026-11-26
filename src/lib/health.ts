@@ -23,6 +23,8 @@ export interface MemberProfile {
   locLabel?: string
   locLat?: number | null
   locLon?: number | null
+  /** PWA push alert fires when AQI at their location crosses this (50-500; null = off) */
+  alertThreshold?: number | null
 }
 
 /** Payload accepted by the family API / add+edit dialogs (conditions may arrive as a list). */

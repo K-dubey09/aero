@@ -35,6 +35,14 @@ function parseOutdoorHours(raw: unknown): number {
   return Math.max(0, Math.min(8, Math.round(n)))
 }
 
+/** Member-specific AQI alert threshold: 50-500, or null to disable alerts. */
+function parseAlertThreshold(raw: unknown): number | null {
+  if (raw === null || raw === '' || raw === undefined) return null
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return null
+  return Math.max(50, Math.min(500, Math.round(n)))
+}
+
 function parseMemberLocation(raw: { locLabel?: unknown; locLat?: unknown; locLon?: unknown }):
   { locLabel: string; locLat: number | null; locLon: number | null } | null {
   const lat = Number(raw.locLat)
@@ -77,6 +85,7 @@ export async function GET(req: NextRequest) {
       locLabel: m.locLabel ? decryptField(m.locLabel) : '',
       locLat: m.locLat,
       locLon: m.locLon,
+      alertThreshold: m.alertThreshold ?? null,
     }))
     return NextResponse.json({ members })
   } catch (e) {
@@ -111,6 +120,7 @@ export async function POST(req: NextRequest) {
         locLabel: loc.locLabel ? encryptField(loc.locLabel) : null,
         locLat: loc.locLat,
         locLon: loc.locLon,
+        alertThreshold: parseAlertThreshold(body.alertThreshold),
       },
     })
     return NextResponse.json(
@@ -125,6 +135,7 @@ export async function POST(req: NextRequest) {
           locLabel: loc.locLabel,
           locLat: loc.locLat,
           locLon: loc.locLon,
+          alertThreshold: member.alertThreshold ?? null,
         },
       },
       { status: 201 },
@@ -163,6 +174,7 @@ export async function PUT(req: NextRequest) {
       data.locLat = loc.locLat
       data.locLon = loc.locLon
     }
+    if (body.alertThreshold !== undefined) data.alertThreshold = parseAlertThreshold(body.alertThreshold)
     await db.familyMember.update({ where: { id: body.id }, data })
     return NextResponse.json({ ok: true })
   } catch (e) {

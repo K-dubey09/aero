@@ -1,0 +1,12 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/prefetch",
+      "schedule": "30 0 * * *"
+    },
+    {
+      "path": "/api/cron/prefetch",
+      "schedule": "0 12 * * *"
+    }
+  ]
+}
