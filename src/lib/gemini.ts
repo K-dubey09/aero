@@ -2,10 +2,12 @@
  * Pure helpers for the native Google Gemini (Generative Language) API.
  *
  * Kept dependency-free and side-effect-free so they are unit-testable:
- *  - toGeminiContents()  maps OpenAI-style chat messages to Gemini contents
- *  - parseGeminiSse()    parses `streamGenerateContent?alt=sse` chunks
- *  - extractGeminiText() pulls text out of a generateContent response
- *  - extractJson()       salvages a JSON object from a model reply
+ *  - toGeminiContents()      maps OpenAI-style chat messages to Gemini contents
+ *  - parseGeminiSse()        parses `streamGenerateContent?alt=sse` chunks
+ *  - extractGeminiText()     pulls text out of a generateContent response
+ *  - extractJson()           salvages a JSON object from a model reply
+ *  - rankGeminiModels()      orders discovered models, best chat pick first
+ *  - geminiThinkingConfig()  per-generation thinking configuration
  */
 
 export interface AiMessage { role: string; content: string }
@@ -99,6 +101,51 @@ export function parseGeminiSse(buffer: string): { payloads: unknown[]; rest: str
     }
   }
   return { payloads, rest }
+}
+
+/**
+ * thinkingConfig for a model — or null when the model predates thinking.
+ *
+ * Gemini 2.5 family: `thinkingBudget` (0 disables thinking → fastest answers).
+ * Gemini 3+ family: `thinkingBudget` is deprecated there (requests mixing both
+ * fields are rejected), `thinkingLevel` is the supported control.
+ * Unversioned aliases (gemini-flash-latest) get the modern field — the caller
+ * retries once without any thinkingConfig if a model rejects it.
+ */
+export function geminiThinkingConfig(model: string): Record<string, unknown> | null {
+  const m = model.match(/gemini-(\d+)(?:\.(\d+))?/i)
+  if (!m) return { thinkingLevel: 'low' }
+  const major = Number(m[1])
+  const minor = Number(m[2] ?? 0)
+  if (major >= 3) return { thinkingLevel: 'low' }
+  if (major === 2 && minor >= 5) return { thinkingBudget: 0 }
+  return null
+}
+
+/**
+ * Rank discovered Gemini model names, best text-chat pick first.
+ *
+ * Keeps only text-capable chat models (the Flash family dominates — fast and
+ * cheap enough for a free-tier assistant), drops embedding / speech / image /
+ * live variants, and orders by generation (newest first) with small bonuses
+ * for maintained aliases and stable releases.
+ */
+export function rankGeminiModels(names: string[]): string[] {
+  const nonText = /embedding|aqa|imagen|image|tts|audio|live|veo|lyria|robotics|computer-use|native/i
+  const usable = names.filter((n) => /^gemini-/i.test(n) && !nonText.test(n))
+  const score = (n: string): number => {
+    const v = n.match(/gemini-(\d+)(?:\.(\d+))?/i)
+    const major = v ? Number(v[1]) : 0
+    const minor = v ? Number(v[2] ?? 0) : 0
+    let s = major * 1000 + minor * 10
+    if (/flash/i.test(n)) s += 5000 // flash family always outranks older/larger text models
+    if (/latest/i.test(n)) s += 8 // maintained alias tracks the recommended model
+    if (/lite/i.test(n)) s -= 15 // full flash > lite for quality-sensitive advice
+    if (/preview|exp/i.test(n)) s -= 3 // stable slightly preferred at equal generation
+    if (/thinking/i.test(n)) s -= 40 // thinking variants are slower and pricier
+    return s
+  }
+  return [...new Set(usable)].sort((a, b) => score(b) - score(a) || a.localeCompare(b))
 }
 
 /** Best-effort JSON extraction from a model reply (handles fences and prose). */

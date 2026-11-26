@@ -1,6 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { toGeminiContents, extractGeminiText, parseGeminiSse, extractJson } from '../../src/lib/gemini'
+import {
+  toGeminiContents,
+  extractGeminiText,
+  parseGeminiSse,
+  extractJson,
+  rankGeminiModels,
+  geminiThinkingConfig,
+} from '../../src/lib/gemini'
 
 test('toGeminiContents maps leading assistant turns into the system instruction', () => {
   const { system, contents } = toGeminiContents([
@@ -84,4 +91,50 @@ test('extractJson survives fences and prose wrapping', () => {
   assert.deepEqual(extractJson<{ x: number }>('```json\n{"x":2}\n```'), { x: 2 })
   assert.deepEqual(extractJson<{ x: number }>('Sure! {"x":3} hope that helps'), { x: 3 })
   assert.equal(extractJson('no json here'), null)
+})
+
+test('rankGeminiModels prefers the newest flash generation', () => {
+  const ranked = rankGeminiModels([
+    'gemini-2.0-flash',
+    'gemini-2.5-flash',
+    'gemini-3.6-flash',
+    'gemini-3.6-flash-preview',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-pro',
+    'gemini-flash-latest',
+    'text-embedding-004',
+    'gemini-2.5-flash-preview-tts',
+    'gemini-2.5-flash-native-audio',
+    'gemini-2.5-flash-image',
+    'gemini-2.5-flash-thinking',
+  ])
+  assert.equal(ranked[0], 'gemini-3.6-flash')
+  // stable release beats its preview twin
+  assert.ok(ranked.indexOf('gemini-3.6-flash-preview') > ranked.indexOf('gemini-3.6-flash'))
+  // full flash beats lite
+  assert.ok(ranked.indexOf('gemini-2.5-flash-lite') > ranked.indexOf('gemini-2.5-flash'))
+  // thinking variant deprioritised (slower / pricier)
+  assert.ok(ranked.indexOf('gemini-2.5-flash-thinking') > ranked.indexOf('gemini-2.5-flash'))
+  // flash family beats a newer non-flash text model
+  assert.ok(ranked.indexOf('gemini-2.5-pro') > ranked.indexOf('gemini-2.0-flash'))
+  // non-text endpoints (embedding / tts / audio / image) are dropped
+  assert.ok(!ranked.includes('text-embedding-004'))
+  assert.ok(!ranked.includes('gemini-2.5-flash-preview-tts'))
+  assert.ok(!ranked.includes('gemini-2.5-flash-native-audio'))
+  assert.ok(!ranked.includes('gemini-2.5-flash-image'))
+})
+
+test('rankGeminiModels dedupes and keeps unknown future generations rankable', () => {
+  assert.deepEqual(rankGeminiModels(['gemini-2.0-flash', 'gemini-2.0-flash']), ['gemini-2.0-flash'])
+  // a hypothetical future flash (e.g. 3.8) must outrank everything known
+  const ranked = rankGeminiModels(['gemini-2.5-flash', 'gemini-3.8-flash'])
+  assert.equal(ranked[0], 'gemini-3.8-flash')
+})
+
+test('geminiThinkingConfig switches style by generation', () => {
+  assert.deepEqual(geminiThinkingConfig('gemini-2.5-flash'), { thinkingBudget: 0 })
+  assert.deepEqual(geminiThinkingConfig('gemini-3-flash-preview'), { thinkingLevel: 'low' })
+  assert.deepEqual(geminiThinkingConfig('gemini-3.6-flash'), { thinkingLevel: 'low' })
+  assert.deepEqual(geminiThinkingConfig('gemini-flash-latest'), { thinkingLevel: 'low' })
+  assert.equal(geminiThinkingConfig('gemini-2.0-flash'), null)
 })

@@ -2,38 +2,35 @@
  * Portable AI layer for AeroGuard.
  *
  * Resolution order for text generation (first configured provider wins):
- *   1. AI_PROVIDER=gemini|openai|zai  — explicit override
- *   2. GEMINI_API_KEY  — native Google Gemini (Generative Language API),
- *      model from GEMINI_MODEL / AI_MODEL (default gemini-2.5-flash)
+ *   1. AI_PROVIDER=gemini|openai — explicit override
+ *   2. GEMINI_API_KEY (aliases GOOGLE_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY)
+ *      — native Google Gemini Generative Language API. The best Flash model
+ *      available on the key is negotiated automatically at runtime
+ *      (ListModels, ranked, cached, sticky winner) — a fresh key works with
+ *      zero configuration and new model releases need no code change.
+ *      GEMINI_MODEL pins a model explicitly.
  *   3. AI_API_KEY / OPENAI_API_KEY — any OpenAI-compatible endpoint
  *      (OpenAI, Groq, OpenRouter, Together, DeepSeek, Ollama, Azure v1…)
- *   4. z-ai-web-dev-sdk — inside the z.ai sandbox only
- *   5. throws — callers fall back to their deterministic templates
+ *   4. throws — callers fall back to their deterministic templates
  *
- * Streaming: aiChatStream() yields deltas for chat; providers without native
- * streaming (z-ai) yield one full-shot delta.
- *
- * The z-ai SDK is imported dynamically so a missing/broken sandbox config can
- * never crash route modules at import time on other hosts. API keys are only
- * ever sent as request headers — never logged, never echoed in errors.
+ * Streaming: aiChatStream() yields deltas for chat on both providers.
+ * API keys are only ever sent as request headers — never logged, never
+ * echoed in errors.
  */
-import { toGeminiContents, extractGeminiText, parseGeminiSse, type AiMessage } from './gemini'
+import {
+  toGeminiContents,
+  extractGeminiText,
+  parseGeminiSse,
+  geminiThinkingConfig,
+  rankGeminiModels,
+  type AiMessage,
+} from './gemini'
 
 export type { AiMessage }
 
-/** Ephemeral serverless hosts: the z-ai SDK needs its sandbox runtime, skip it there. */
-const IS_SERVERLESS =
-  process.env.VERCEL === '1' ||
-  process.env.AWS_LAMBDA_FUNCTION_NAME != null ||
-  process.env.NETLIFY === 'true' ||
-  process.env.CF_PAGES === '1'
-
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta'
-const GEMINI_DEFAULT_MODEL = 'gemini-2.5-flash'
-/** tried in order when a model name is unavailable on the caller's key */
-const GEMINI_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest']
 
-export type ProviderKind = 'gemini' | 'openai' | 'zai' | 'none'
+export type ProviderKind = 'gemini' | 'openai' | 'none'
 
 export interface ProviderInfo {
   provider: ProviderKind
@@ -50,11 +47,26 @@ function geminiKey(): string | null {
   )
 }
 
-function geminiModel(): string {
-  const explicit = process.env.GEMINI_MODEL
-  if (explicit) return explicit
+/** Overridable so tests and restricted networks can point at a compatible endpoint. */
+function geminiBase(): string {
+  return (process.env.GEMINI_BASE_URL ?? GEMINI_BASE).replace(/\/+$/, '')
+}
+
+/** true when the model name was pinned by config (wins over auto-negotiation) */
+function explicitGeminiModel(): string | null {
+  const pinned = process.env.GEMINI_MODEL
+  if (pinned) return pinned
   if (process.env.AI_MODEL && /^gemini/i.test(process.env.AI_MODEL)) return process.env.AI_MODEL
-  return GEMINI_DEFAULT_MODEL
+  return null
+}
+
+/** Preferred display model before any negotiation has happened. */
+const GEMINI_PREFERRED_DEFAULT = 'gemini-2.5-flash'
+/** Static tail of the candidate chain (used when ListModels is unreachable). */
+const GEMINI_STATIC_CHAIN = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash']
+
+function geminiModel(): string {
+  return explicitGeminiModel() ?? GEMINI_PREFERRED_DEFAULT
 }
 
 function openAiCompatConfig(): { key: string; base: string; model: string } | null {
@@ -73,55 +85,11 @@ export function aiProviderInfo(): ProviderInfo {
     const c = openAiCompatConfig()
     if (c) return { provider: 'openai', model: c.model, live: true }
   }
-  if (forced === 'zai' && !IS_SERVERLESS) return { provider: 'zai', model: 'z-ai', live: true }
 
   if (geminiKey()) return { provider: 'gemini', model: geminiModel(), live: true }
   const oa = openAiCompatConfig()
   if (oa) return { provider: 'openai', model: oa.model, live: true }
-  if (!IS_SERVERLESS) return { provider: 'zai', model: 'z-ai', live: true }
   return { provider: 'none', model: '', live: false }
-}
-
-const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
-  Promise.race([
-    p,
-    new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out after ${ms}ms`)), ms)),
-  ])
-
-/* ------------------------------------------------------------------ z-ai sandbox */
-
-interface ChatCompletionLike {
-  choices?: Array<{ message?: { content?: string } }>
-}
-interface AsrResponseLike {
-  text?: string
-}
-interface AiSdkLike {
-  chat: {
-    completions: {
-      create: (args: { messages: AiMessage[]; thinking?: { type: string } }) => Promise<ChatCompletionLike>
-    }
-  }
-  audio: {
-    asr: {
-      create: (args: { file_base64: string }) => Promise<AsrResponseLike>
-    }
-  }
-}
-type ZaiConstructor = { create: () => Promise<AiSdkLike> }
-
-async function tryZaiCreate(): Promise<AiSdkLike | null> {
-  if (IS_SERVERLESS) return null
-  try {
-    const mod = await import('z-ai-web-dev-sdk')
-    const ZAI = (mod as { default?: ZaiConstructor }).default
-    if (!ZAI) return null
-    // hard 4s cap: on non-sandbox hosts the SDK can hang probing for its
-    // gateway config, which used to stall chat/briefing for the full request
-    return await withTimeout(ZAI.create(), 4000)
-  } catch {
-    return null
-  }
 }
 
 /* ------------------------------------------------------------------ Gemini */
@@ -133,8 +101,65 @@ const GEMINI_SAFETY = [
   'HARM_CATEGORY_DANGEROUS_CONTENT',
 ].map((category) => ({ category, threshold: 'BLOCK_ONLY_HIGH' }))
 
-function isThinkingModel(model: string): boolean {
-  return /gemini-(2\.5|3)/i.test(model)
+/**
+ * Model negotiation:
+ *  - pinned (GEMINI_MODEL / AI_MODEL) always first
+ *  - then the ListModels discovery result (ranked best-first, 30-min cache)
+ *  - then the static chain
+ * The first model that answers becomes "sticky" for the process lifetime, so
+ * after warm-up every call goes straight to a known-good model and retired
+ * model names cost nothing.
+ */
+const DISCOVERY_TTL_MS = 30 * 60_000
+const DISCOVERY_FAIL_TTL_MS = 5 * 60_000
+let discovery: { models: string[]; at: number } | null = null
+let stickyModel: string | null = null
+
+async function discoverGeminiModels(key: string): Promise<string[]> {
+  if (discovery) {
+    const ttl = discovery.models.length ? DISCOVERY_TTL_MS : DISCOVERY_FAIL_TTL_MS
+    if (Date.now() - discovery.at < ttl) return discovery.models
+  }
+  try {
+    const res = await fetch(`${geminiBase()}/models?pageSize=1000`, {
+      headers: { 'x-goog-api-key': key },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) throw new Error(`ListModels failed (${res.status})`)
+    const json = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>
+    }
+    const names = (json.models ?? [])
+      .filter((m) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
+      .map((m) => (m.name ?? '').replace(/^models\//, ''))
+    discovery = { models: rankGeminiModels(names), at: Date.now() }
+  } catch {
+    // unreachable endpoint — cache the failure briefly so we don't hammer it
+    discovery = { models: [], at: Date.now() }
+  }
+  return discovery.models
+}
+
+async function geminiCandidates(key: string): Promise<string[]> {
+  const pinned = explicitGeminiModel()
+  const discovered = pinned ? [] : await discoverGeminiModels(key)
+  const chain = [...new Set([stickyModel, pinned, ...discovered, ...GEMINI_STATIC_CHAIN])].filter(
+    (m): m is string => Boolean(m),
+  )
+  return chain.slice(0, 6)
+}
+
+/**
+ * The model the next call will most likely use (sticky → pinned → best
+ * discovered → preferred default). Used for the UI model chip; returns ''
+ * when Gemini is not configured.
+ */
+export async function resolvedGeminiModel(): Promise<string> {
+  const key = geminiKey()
+  if (!key) return ''
+  if (stickyModel) return stickyModel
+  const candidates = await geminiCandidates(key)
+  return candidates[0] ?? geminiModel()
 }
 
 interface GeminiOpts {
@@ -143,13 +168,20 @@ interface GeminiOpts {
   json?: boolean
 }
 
-function geminiBody(model: string, system: string | null, contents: ReturnType<typeof toGeminiContents>['contents'], opts: GeminiOpts) {
+function geminiBody(
+  model: string,
+  system: string | null,
+  contents: ReturnType<typeof toGeminiContents>['contents'],
+  opts: GeminiOpts,
+  withThinking: boolean,
+) {
   const generationConfig: Record<string, unknown> = {
     temperature: opts.temperature ?? 0.7,
     maxOutputTokens: opts.maxTokens ?? 1024,
   }
   if (opts.json) generationConfig.responseMimeType = 'application/json'
-  if (isThinkingModel(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 }
+  const thinking = withThinking ? geminiThinkingConfig(model) : null
+  if (thinking) generationConfig.thinkingConfig = thinking
   const body: Record<string, unknown> = { contents, generationConfig, safetySettings: GEMINI_SAFETY }
   if (system) body.systemInstruction = { parts: [{ text: system }] }
   return body
@@ -159,7 +191,7 @@ class GeminiModelUnavailableError extends Error {}
 
 /** One REST call; throws GeminiModelUnavailableError when the model name is bad. */
 async function geminiFetch(model: string, action: string, body: unknown, key: string, signal: AbortSignal): Promise<unknown> {
-  const res = await fetch(`${GEMINI_BASE}/models/${encodeURIComponent(model)}:${action}`, {
+  const res = await fetch(`${geminiBase()}/models/${encodeURIComponent(model)}:${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify(body),
@@ -167,7 +199,7 @@ async function geminiFetch(model: string, action: string, body: unknown, key: st
   })
   if (!res.ok) {
     const detail = (await res.text().catch(() => '')).slice(0, 300)
-    if (res.status === 404 || /not\s+found|not\s+supported|is not available/i.test(detail)) {
+    if (isModelUnavailable(res.status, detail)) {
       throw new GeminiModelUnavailableError(detail)
     }
     throw new Error(`Gemini error ${res.status}${detail ? `: ${detail}` : ''}`)
@@ -175,9 +207,18 @@ async function geminiFetch(model: string, action: string, body: unknown, key: st
   return res.json()
 }
 
+function isModelUnavailable(status: number, detail: string): boolean {
+  return status === 404 || /not\s+found|not\s+supported|is not available|not accessible/i.test(detail)
+}
+
+function isThinkingRejection(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /thinking|thinkingBudget|thinkingLevel|thinking_level/i.test(msg)
+}
+
 /**
- * Gemini call with automatic model fallback. Retries once without
- * thinkingConfig when a non-thinking model rejects that field.
+ * Gemini call with automatic model fallback and a thinking-config retry.
+ * Candidate order: sticky → pinned → discovered → static chain.
  */
 async function geminiCall(
   system: string | null,
@@ -187,18 +228,21 @@ async function geminiCall(
 ): Promise<{ text: string; model: string }> {
   const key = geminiKey()
   if (!key) throw new Error('Gemini key missing')
-  const preferred = geminiModel()
-  const candidates = [preferred, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== preferred)]
+  const candidates = await geminiCandidates(key)
 
   let lastErr: Error | null = null
   for (const model of candidates) {
-    for (const withThinking of [true, false]) {
-      const body = geminiBody(model, system, contents, opts)
-      if (!withThinking) delete (body.generationConfig as Record<string, unknown>).thinkingConfig
+    const thinking = geminiThinkingConfig(model)
+    const variants = thinking ? [true, false] : [false]
+    for (const withThinking of variants) {
+      const body = geminiBody(model, system, contents, opts, withThinking)
       try {
         const json = await geminiFetch(model, 'generateContent', body, key, AbortSignal.timeout(timeoutMs))
         const text = extractGeminiText(json)
-        if (text.trim()) return { text, model }
+        if (text.trim()) {
+          stickyModel = model
+          return { text, model }
+        }
         throw new Error('Empty completion from Gemini')
       } catch (err) {
         if (err instanceof GeminiModelUnavailableError) {
@@ -206,7 +250,7 @@ async function geminiCall(
           break // next candidate model
         }
         // a thinkingConfig rejection is worth one clean retry without it
-        if (withThinking && isThinkingModel(model) && /thinking/i.test(err instanceof Error ? err.message : '')) {
+        if (withThinking && isThinkingRejection(err)) {
           lastErr = err instanceof Error ? err : new Error(String(err))
           continue
         }
@@ -225,59 +269,74 @@ async function* geminiStream(
 ): AsyncGenerator<string> {
   const key = geminiKey()
   if (!key) throw new Error('Gemini key missing')
-  const preferred = geminiModel()
-  const candidates = [preferred, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== preferred)]
+  const candidates = await geminiCandidates(key)
 
   let lastErr: Error | null = null
   for (const model of candidates) {
-    try {
-      const res = await fetch(`${GEMINI_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify(geminiBody(model, system, contents, opts)),
-        signal: AbortSignal.timeout(55_000),
-      })
-      if (!res.ok) {
-        const detail = (await res.text().catch(() => '')).slice(0, 300)
-        if (res.status === 404 || /not\s+found|not\s+supported/i.test(detail)) throw new GeminiModelUnavailableError(detail)
-        throw new Error(`Gemini stream error ${res.status}${detail ? `: ${detail}` : ''}`)
-      }
-      if (!res.body) throw new Error('Gemini stream returned no body')
+    const thinking = geminiThinkingConfig(model)
+    const variants = thinking ? [true, false] : [false]
+    for (const withThinking of variants) {
+      try {
+        const res = await fetch(
+          `${geminiBase()}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+            body: JSON.stringify(geminiBody(model, system, contents, opts, withThinking)),
+            signal: AbortSignal.timeout(55_000),
+          },
+        )
+        if (!res.ok) {
+          const detail = (await res.text().catch(() => '')).slice(0, 300)
+          if (isModelUnavailable(res.status, detail)) throw new GeminiModelUnavailableError(detail)
+          throw new Error(`Gemini stream error ${res.status}${detail ? `: ${detail}` : ''}`)
+        }
+        if (!res.body) throw new Error('Gemini stream returned no body')
 
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let any = false
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const { payloads, rest } = parseGeminiSse(buffer)
-        buffer = rest
-        for (const p of payloads) {
-          const text = extractGeminiText(p)
-          if (text) {
-            any = true
-            yield text
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let any = false
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const { payloads, rest } = parseGeminiSse(buffer)
+          buffer = rest
+          for (const p of payloads) {
+            const text = extractGeminiText(p)
+            if (text) {
+              any = true
+              yield text
+            }
           }
         }
+        const tail = extractGeminiText(parseGeminiSse(buffer + '\n\n').payloads[0] ?? [])
+        if (tail) yield tail
+        if (!any) throw new Error('Empty Gemini stream')
+        stickyModel = model
+        return
+      } catch (err) {
+        if (err instanceof GeminiModelUnavailableError) {
+          lastErr = err
+          break // next candidate model
+        }
+        if (withThinking && isThinkingRejection(err)) {
+          lastErr = err instanceof Error ? err : new Error(String(err))
+          continue // same model, no thinking config
+        }
+        throw err
       }
-      const tail = extractGeminiText(parseGeminiSse(buffer + '\n\n').payloads[0] ?? [])
-      if (tail) yield tail
-      if (!any) throw new Error('Empty Gemini stream')
-      return
-    } catch (err) {
-      if (err instanceof GeminiModelUnavailableError) {
-        lastErr = err
-        continue // try next model
-      }
-      throw err
     }
   }
   throw lastErr ?? new Error('No usable Gemini model for streaming')
 }
 
 /* ------------------------------------------------------------------ OpenAI-compatible */
+
+interface ChatCompletionLike {
+  choices?: Array<{ message?: { content?: string } }>
+}
 
 async function openAiText(cfg: { key: string; base: string; model: string }, messages: AiMessage[], timeoutMs: number): Promise<string> {
   const res = await fetch(`${cfg.base}/chat/completions`, {
@@ -346,7 +405,7 @@ export interface AiTextOpts {
   onMeta?: (meta: { provider: ProviderKind; model: string }) => void
 }
 
-/** Text completion: configured provider first (gemini/openai), z-ai sandbox as fallback. */
+/** Text completion: native Gemini first, then any OpenAI-compatible endpoint. */
 export async function aiChatText(messages: AiMessage[], opts: AiTextOpts = {}): Promise<string> {
   const info = aiProviderInfo()
 
@@ -363,23 +422,6 @@ export async function aiChatText(messages: AiMessage[], opts: AiTextOpts = {}): 
     return text
   }
 
-  // z-ai sandbox fallback (json mode allowed — unparseable replies are
-  // salvaged by extractJson, and callers keep a deterministic fallback)
-  if (!IS_SERVERLESS) {
-    const zai = await tryZaiCreate()
-    if (zai) {
-      const completion = await zai.chat.completions.create({
-        messages,
-        thinking: { type: 'disabled' },
-      })
-      const text = completion.choices?.[0]?.message?.content
-      if (typeof text === 'string' && text.trim()) {
-        opts.onMeta?.({ provider: 'zai', model: 'z-ai' })
-        return text
-      }
-    }
-  }
-
   throw new Error(
     'No AI provider available. Set GEMINI_API_KEY (Google AI Studio) or AI_API_KEY (+ optional AI_BASE_URL / AI_MODEL) for any OpenAI-compatible API.',
   )
@@ -391,7 +433,7 @@ export async function* aiChatStream(messages: AiMessage[], opts: AiTextOpts = {}
 
   if (info.provider === 'gemini') {
     const { system, contents } = toGeminiContents(messages)
-    opts.onMeta?.({ provider: 'gemini', model: geminiModel() })
+    opts.onMeta?.({ provider: 'gemini', model: await resolvedGeminiModel() })
     yield* geminiStream(system, contents, opts)
     return
   }
@@ -402,23 +444,6 @@ export async function* aiChatStream(messages: AiMessage[], opts: AiTextOpts = {}
     return
   }
 
-  // z-ai sandbox: single-shot, surfaced as one delta
-  if (!IS_SERVERLESS) {
-    const zai = await tryZaiCreate()
-    if (zai) {
-      const completion = await zai.chat.completions.create({
-        messages,
-        thinking: { type: 'disabled' },
-      })
-      const text = completion.choices?.[0]?.message?.content
-      if (typeof text === 'string' && text.trim()) {
-        opts.onMeta?.({ provider: 'zai', model: 'z-ai' })
-        yield text
-        return
-      }
-    }
-  }
-
   throw new Error(
     'No AI provider available. Set GEMINI_API_KEY (Google AI Studio) or AI_API_KEY (+ optional AI_BASE_URL / AI_MODEL) for any OpenAI-compatible API.',
   )
@@ -426,7 +451,7 @@ export async function* aiChatStream(messages: AiMessage[], opts: AiTextOpts = {}
 
 /* ------------------------------------------------------------------ ASR */
 
-/** Speech-to-text: Gemini audio understanding, then OpenAI-compatible ASR, then z-ai sandbox. */
+/** Speech-to-text: Gemini audio understanding, then OpenAI-compatible ASR. */
 export async function aiTranscribe(fileBase64: string, mime = 'audio/webm'): Promise<string> {
   // 1. Gemini multimodal transcription
   if (geminiKey()) {
@@ -446,7 +471,7 @@ export async function aiTranscribe(fileBase64: string, mime = 'audio/webm'): Pro
     )
     const clean = text.trim()
     if (clean) return clean
-    // empty result — fall through to the other providers
+    // empty result — fall through to the other provider
   }
 
   // 2. OpenAI-compatible /audio/transcriptions
@@ -472,16 +497,6 @@ export async function aiTranscribe(fileBase64: string, mime = 'audio/webm'): Pro
     const text = (json.text ?? '').trim()
     if (text) return text
     throw new Error('Empty transcription from AI provider')
-  }
-
-  // 3. z-ai sandbox
-  if (!IS_SERVERLESS) {
-    const zai = await tryZaiCreate()
-    if (zai) {
-      const res = await zai.audio.asr.create({ file_base64: fileBase64 })
-      const text = (res?.text ?? '').trim()
-      if (text) return text
-    }
   }
 
   throw new Error(

@@ -12,9 +12,10 @@ import {
  *   1. AIR_SERVICE_URL  — proxy to an externally hosted air-service (optional)
  *   2. Direct fetch     — Open-Meteo called in-process. Works on any normal
  *                         host (Vercel, Docker, Render, Railway, Fly, VPS...)
- *   3. Local bun service — legacy fallback for sandboxed hosts where the
- *                         Node process has no egress (e.g. z.ai sandbox):
- *                         boots mini-services/air-service on localhost:3031
+ *   3. Local bun service — legacy fallback for restricted-network hosts
+ *                         where the Node process has no egress (corporate
+ *                         proxies, offline dev boxes): boots
+ *                         mini-services/air-service on localhost:3031
  *
  * Serverless platforms (Vercel / Netlify / Lambda) NEVER enter the spawn
  * fallback: there is no bun, no writable filesystem and no persistent

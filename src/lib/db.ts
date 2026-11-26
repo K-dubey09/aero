@@ -1,5 +1,5 @@
 import path from 'path'
-import { existsSync } from 'fs'
+import { existsSync, mkdirSync } from 'fs'
 import { PrismaClient } from '@prisma/client'
 
 /**
@@ -44,8 +44,13 @@ function resolveDatabaseUrl(): string {
   for (const c of candidates) {
     if (existsSync(c)) return `file:${c}`
   }
-  // nothing bundled — use the cwd copy; SQLite creates the file when the dir exists
-  return `file:${path.join(process.cwd(), 'db', 'custom.db')}`
+  // nothing bundled — use the cwd copy and make sure its directory exists
+  // (fresh clones ship an empty db/ — SQLite creates the file but never the dir)
+  const dir = path.join(process.cwd(), 'db')
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch { /* read-only fs — the serverless path above already handled it */ }
+  return `file:${path.join(dir, 'custom.db')}`
 }
 
 const globalForPrisma = globalThis as unknown as {

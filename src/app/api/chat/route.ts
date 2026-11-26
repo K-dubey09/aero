@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server'
-import { aiChatStream, aiProviderInfo } from '@/lib/ai-provider'
+import { aiChatStream, aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
 import { getCached, putCached } from '@/lib/ai-cache'
 import { AI_LIMITS, rateLimit, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
@@ -164,7 +164,9 @@ export async function POST(req: NextRequest) {
       let full = ''
       try {
         const info = aiProviderInfo()
-        send({ type: 'meta', provider: info.provider, model: info.model, live: info.live })
+        // resolve the negotiated model so the chip shows what really answers
+        const model = info.provider === 'gemini' ? (await resolvedGeminiModel()) || info.model : info.model
+        send({ type: 'meta', provider: info.provider, model, live: info.live })
         for await (const delta of aiChatStream(messages, { temperature: 0.7, maxTokens: 700 })) {
           const clean = stripMarkdown(delta)
           if (!clean) continue

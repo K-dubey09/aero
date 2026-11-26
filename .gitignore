@@ -43,7 +43,6 @@ yarn-error.log*
 next-env.d.ts
 local-*
 .claude
-.z-ai-config
 *.log
 dev.log
 dev.out.log
@@ -53,3 +52,11 @@ prompt
 server.log
 # Skills directory
 /skills/
+
+# local databases & build artifacts that must never be tracked
+/db/*.db
+/db/*.db-journal
+/download/
+/upload/
+/*.tar
+/*.tar.gz
