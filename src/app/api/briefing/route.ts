@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { AI_LIMITS, rateLimit, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
+import { AI_LIMITS, rateLimitGlobal, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 import { resolveBriefing, type BriefingInput } from '@/lib/briefing-engine'
 
@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
   // rate limit per account (or IP for guests) — cached answers bypass this
   // because a hit never reaches the model layer
   const session = getSessionUser(req)
-  const gate = rateLimit(subjectKey(req, session?.uid, 'briefing'), AI_LIMITS.briefing)
+  const gate = await rateLimitGlobal(subjectKey(req, session?.uid, 'briefing'), AI_LIMITS.briefing)
   if (!gate.ok) {
     return NextResponse.json(
       { error: `Rate limit reached — try again in ~${gate.retryAfterSec}s.` },

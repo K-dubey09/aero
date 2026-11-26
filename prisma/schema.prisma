@@ -75,7 +75,23 @@ model AlertLog {
   threshold Int
   sentAt    BigInt
 
+  kind      String   @default("threshold") // threshold | predictive | digest
+
   @@index([memberId, sentAt])
+}
+
+
+/// Alert delivery channels beyond the browser (browser-closed fallback):
+/// Telegram bot chats and WhatsApp Cloud API numbers. "target" holds
+/// AES-256-GCM ciphertext produced by src/lib/crypto.ts.
+model AlertChannel {
+  id        String   @id @default(cuid())
+  userId    String
+  kind      String // "telegram" | "whatsapp"
+  target    String // encrypted chat id / phone number
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }
 
 model SavedLocation {

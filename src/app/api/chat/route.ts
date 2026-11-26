@@ -1,8 +1,8 @@
 import { NextRequest } from 'next/server'
 import { aiChatStream, aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
-import { getCached, putCached } from '@/lib/ai-cache'
+import { getCached, putCached, subtleTtlMs } from '@/lib/ai-cache'
 import { readAiEntry, writeAiEntry, aiCacheScope } from '@/lib/ai-store'
-import { AI_LIMITS, rateLimit, subjectKey } from '@/lib/rate-limit'
+import { AI_LIMITS, rateLimitGlobal, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 import { nlpReply, type NlpContext } from '@/lib/nlp-chat'
 
@@ -126,7 +126,7 @@ export async function POST(req: NextRequest) {
 
   // ---- rate limit: per account, or per IP for guests ----
   const session = getSessionUser(req)
-  const gate = rateLimit(subjectKey(req, session?.uid, 'chat'), AI_LIMITS.chat)
+  const gate = await rateLimitGlobal(subjectKey(req, session?.uid, 'chat'), AI_LIMITS.chat)
   if (!gate.ok) {
     return Response.json(
       {
@@ -173,14 +173,15 @@ export async function POST(req: NextRequest) {
     : null
 
   if (chatCacheKey) {
-    const hit = getCached<string>(chatCacheKey, 15 * 60_000)
+    const chatTtl = subtleTtlMs(chatCacheKey, 90 * 60_000, 30 * 60_000) // answers live 1.5-2 h (subtle)
+    const hit = getCached<string>(chatCacheKey, chatTtl)
     if (hit && hit.trim()) {
       return Response.json({ reply: hit, cached: true })
     }
     // persistent store — identical first-turn questions answered by any
     // instance (or a previous deployment) are served from our database
     try {
-      const stored = await readAiEntry(chatCacheKey, 15 * 60_000, 24 * 60 * 60_000)
+      const stored = await readAiEntry(chatCacheKey, chatTtl, 36 * 60 * 60_000)
       if (stored && stored.source !== 'db-degraded' && stored.text.trim()) {
         putCached(chatCacheKey, stored.text) // promote to memory for the next hit
         return Response.json({ reply: stored.text, cached: true })

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { aiTranscribe } from '@/lib/ai-provider'
-import { AI_LIMITS, rateLimit, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
+import { AI_LIMITS, rateLimitGlobal, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
   }
 
   const session = getSessionUser(req)
-  const gate = rateLimit(subjectKey(req, session?.uid, 'asr'), AI_LIMITS.asr)
+  const gate = await rateLimitGlobal(subjectKey(req, session?.uid, 'asr'), AI_LIMITS.asr)
   if (!gate.ok) {
     return NextResponse.json(
       { error: `Voice input rate limit reached — try again in ~${gate.retryAfterSec}s.` },

@@ -1,0 +1,71 @@
+name: Ops scheduler
+
+# The backend database refreshes itself on a 10-15 minute heartbeat so users
+# are ALWAYS served from our own store (never from the upstream APIs — that is
+# how the free quotas stay intact). Vercel Hobby crons cannot run every 15
+# minutes, so this workflow hits the refresh endpoint instead. It also drives
+# the Sunday weekly digest and the twice-daily pre-peak cache warm-up.
+#
+# Required configuration (repo Settings → Secrets and variables → Actions):
+#   Variable APP_URL     — the deployment base URL, e.g. https://<app>.vercel.app
+#   Secret   CRON_SECRET — the same value as the CRON_SECRET environment
+#                          variable configured in Vercel
+# Without APP_URL the jobs no-op cleanly (safe on forks).
+
+on:
+  schedule:
+    # background AQI refresh — every 15 minutes, around the clock
+    - cron: "*/15 * * * *"
+    # per-member weekly digest — Sunday 03:30 UTC (09:00 IST)
+    - cron: "30 3 * * 0"
+    # pre-peak cache warm-up (morning + evening pollution peaks)
+    - cron: "0 1 * * *"
+    - cron: "30 10 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ops-scheduler
+  cancel-in-progress: false
+
+jobs:
+  refresh-aqi:
+    name: Background AQI refresh (every 15 min)
+    runs-on: ubuntu-latest
+    if: ${{ vars.APP_URL != '' }}
+    steps:
+      - name: Call the backend refresh endpoint
+        run: |
+          code=$(curl -sS -o /tmp/refresh.json -w "%{http_code}" -m 90 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "${{ vars.APP_URL }}/api/cron/refresh-aqi")
+          echo "HTTP $code"; head -c 600 /tmp/refresh.json; echo
+          if [ "$code" != "200" ]; then echo "::warning::refresh endpoint returned $code"; fi
+
+  weekly-digest:
+    name: Weekly digest (Sunday 09:00 IST)
+    runs-on: ubuntu-latest
+    if: ${{ vars.APP_URL != '' && github.event.schedule == '30 3 * * 0' }}
+    steps:
+      - name: Call the weekly digest endpoint
+        run: |
+          code=$(curl -sS -o /tmp/digest.json -w "%{http_code}" -m 90 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "${{ vars.APP_URL }}/api/cron/weekly-digest")
+          echo "HTTP $code"; head -c 600 /tmp/digest.json; echo
+          if [ "$code" != "200" ]; then echo "::warning::digest endpoint returned $code"; fi
+
+  prewarm:
+    name: Pre-peak cache warm-up
+    runs-on: ubuntu-latest
+    if: ${{ vars.APP_URL != '' && (github.event.schedule == '0 1 * * *' || github.event.schedule == '30 10 * * *') }}
+    steps:
+      - name: Call the prefetch endpoint
+        run: |
+          code=$(curl -sS -o /tmp/prefetch.json -w "%{http_code}" -m 90 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "${{ vars.APP_URL }}/api/cron/prefetch")
+          echo "HTTP $code"; head -c 600 /tmp/prefetch.json; echo
+          if [ "$code" != "200" ]; then echo "::warning::prefetch endpoint returned $code"; fi

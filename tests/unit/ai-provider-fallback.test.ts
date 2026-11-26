@@ -210,10 +210,10 @@ test('geo-blocked key surfaces a clear region message', async () => {
 test('uses the static chain when discovery is unreachable', async () => {
   const { result, calls } = await runCase([
     (url) => (isList(url) ? jsonRes(500, { error: { message: 'discovery down' } }) : jsonRes(500, { error: { message: 'unexpected' } })),
-    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-flash-latest')) : jsonRes(500, { error: { message: 'discovery down' } })),
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-3.8-flash')) : jsonRes(500, { error: { message: 'discovery down' } })),
   ])
-  assert.match(result!, /gemini-flash-latest says hi/)
-  assert.ok(calls.some((c) => c === genUrl('gemini-flash-latest')), 'static chain head attempted')
+  assert.match(result!, /gemini-3.8-flash says hi/)
+  assert.ok(calls.some((c) => c === genUrl('gemini-3.8-flash')), 'static chain head attempted')
 })
 
 test('all-quota exhaustion produces an actionable message', async () => {

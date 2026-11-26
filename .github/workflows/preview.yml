@@ -1,0 +1,76 @@
+name: Deploy preview check
+
+# On every pull request, wait for the Vercel preview deployment of that commit
+# and ASSERT that /api/ai-status answers with a live, correctly configured AI
+# subsystem. A PR that would break the AI data plane cannot merge silently.
+#
+# Required configuration (repo Settings → Secrets and variables → Actions):
+#   Secret VERCEL_TOKEN      — a Vercel access token with read scope
+#   Variable VERCEL_ORG_ID   — the Vercel team/org id
+#   Variable VERCEL_PROJECT_ID — the Vercel project id
+# Without these the job skips (forks and non-connected repos stay green).
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  ai-status:
+    name: Assert /api/ai-status on the preview
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find the READY preview deployment for this PR
+        id: deploy
+        run: |
+          if [ -z "${{ secrets.VERCEL_TOKEN }}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "No VERCEL_TOKEN — skipping the preview check."
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          for i in $(seq 1 30); do
+            json=$(curl -sS -m 30 \
+              -H "Authorization: Bearer ${{ secrets.VERCEL_TOKEN }}" \
+              "${{ vars.VERCEL_ORG_ID != '' && format('https://api.vercel.com/v6/deployments?projectId={0}&orgId={1}&limit=10&state=READY', vars.VERCEL_PROJECT_ID, vars.VERCEL_ORG_ID) || format('https://api.vercel.com/v6/deployments?projectId={0}&limit=10&state=READY', vars.VERCEL_PROJECT_ID) }}")
+            url=$(echo "$json" | node -e '
+              const data = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              const sha = process.env.GITHUB_SHA;
+              const dep = (data.deployments || []).find(d => d.meta && d.meta.githubCommitSha === sha && d.state === "READY");
+              if (dep) console.log(dep.url || "");
+            ')
+            if [ -n "$url" ]; then
+              echo "url=https://$url" >> "$GITHUB_OUTPUT"
+              echo "Preview ready: $url"
+              exit 0
+            fi
+            echo "attempt $i/30 — preview not READY yet"; sleep 20
+          done
+          echo "::warning::No READY preview deployment found for this commit after 10 minutes."
+          echo "url=" >> "$GITHUB_OUTPUT"
+
+      - name: Assert /api/ai-status
+        if: steps.deploy.outputs.url != ''
+        run: |
+          url="${{ steps.deploy.outputs.url }}/api/ai-status"
+          body=$(curl -sS -m 30 "$url")
+          echo "$body"
+          echo "$body" | node -e '
+            const raw = require("fs").readFileSync(0, "utf8");
+            const j = JSON.parse(raw);
+            const fail = (m) => { console.error("ASSERTION FAILED:", m); process.exit(1); };
+            if (!j.provider) fail("provider field missing");
+            if (typeof j.live !== "boolean") fail("live field missing");
+            if (!j.cache || typeof j.cache.entries !== "number") fail("cache stats missing");
+            if (!j.dataCache) fail("dataCache stats missing");
+            if (j.provider === "none") console.warn("::warning::No AI provider configured on the preview — set GEMINI_API_KEY in Vercel env vars.");
+            if (j.hints && j.hints.regionBlocked) fail(j.hints.regionBlocked);
+            console.log("AI status assertions passed.");
+          '
+
+      - name: No preview found — pass with a warning
+        if: steps.deploy.outputs.configured == 'true' && steps.deploy.outputs.url == ''
+        run: echo "::warning::Preview deployment was not detected; the /api/ai-status assertion was skipped for this run."

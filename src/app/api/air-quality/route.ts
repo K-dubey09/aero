@@ -52,12 +52,43 @@ export async function GET(req: NextRequest) {
   }
   if (![...qs.keys()].length) qs.set('city', 'delhi')
 
+  // Refresh semantics (the two dashboard buttons):
+  //   refresh=1    → the frontend re-asks the BACKEND; the store answers from
+  //                  its cache and revalidates itself in the background
+  //   refresh=hard → the backend also re-pulls the upstream source, updates
+  //                  its own database, then answers with the fresh snapshot
+  const mode = sp.get('refresh') ?? ''
+  const hard = mode === 'hard'
+  const soft = mode === '1' || mode === 'soft'
+
   try {
-    // served from the backend cache (memory/SQLite); upstream Open-Meteo is
+    if (hard) {
+      try {
+        // user pressed Hard Refresh — fetch upstream now, store, answer fresh
+        const { value, updatedAt } = await getAirQuality(qs, (fn) => after(fn), { hard: true })
+        return NextResponse.json(
+          { ...value, analysis: enrich(value as RawPayload), refreshed: 'hard' },
+          { status: 200, headers: { 'X-Aero-Refreshed': 'hard', 'X-Aero-Updated-At': String(updatedAt) } },
+        )
+      } catch {
+        // upstream blip — the backend store still answers (never a dead end)
+        const { value } = await getAirQuality(qs, (fn) => after(fn))
+        return NextResponse.json(
+          { ...value, analysis: enrich(value as RawPayload), refreshed: 'hard-fallback', refreshNote: 'Live fetch failed — serving the last stored snapshot while the background refresh retries.' },
+          { status: 200, headers: { 'X-Aero-Refreshed': 'hard-fallback' } },
+        )
+      }
+    }
+
+    // served from the backend cache (memory/database); upstream Open-Meteo is
     // only awaited on a cold key, and stale copies revalidate in the
     // background AFTER the response is sent
-    const { value } = await getAirQuality(qs, (fn) => after(fn))
-    return NextResponse.json({ ...value, analysis: enrich(value as RawPayload) }, { status: 200 })
+    const { value } = await getAirQuality(qs, (fn) => after(fn), soft ? { refresh: true } : {})
+    const headers: Record<string, string> = { ...(soft ? { 'X-Aero-Refreshed': 'soft' } : {}) }
+    return NextResponse.json(
+      { ...value, analysis: enrich(value as RawPayload), ...(soft ? { refreshed: 'soft' } : {}) },
+      { status: 200, headers },
+    )
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Failed to load air quality' },

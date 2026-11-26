@@ -1,6 +1,7 @@
 import path from 'path'
 import { existsSync, mkdirSync } from 'fs'
 import { PrismaClient } from '@prisma/client'
+import { PrismaLibSQL } from '@prisma/adapter-libsql'
 
 /**
  * Resolves the SQLite location without requiring a correct .env file:
@@ -58,11 +59,32 @@ const globalForPrisma = globalThis as unknown as {
   schemaReady: Promise<void> | undefined
 }
 
-export const db =
-  globalForPrisma.prisma ??
-  new PrismaClient({
-    datasourceUrl: resolveDatabaseUrl(),
-  })
+/** A remote libSQL/Turso endpoint (permanent storage) instead of a local file. */
+function isRemoteLibsql(url: string): boolean {
+  return /^libsql:/i.test(url) || /^https?:\/\//i.test(url)
+}
+
+function createPrismaClient(): PrismaClient {
+  const url = resolveDatabaseUrl()
+  if (isRemoteLibsql(url)) {
+    // Hosted Turso (libSQL) — family data and the backend caches survive
+    // cold starts, new instances and redeploys. The auth token may arrive
+    // either as DATABASE_AUTH_TOKEN or appended to the URL (?authToken=…).
+    let authToken = process.env.DATABASE_AUTH_TOKEN || undefined
+    let cleanUrl = url
+    const q = url.indexOf('?')
+    if (q !== -1) {
+      cleanUrl = url.slice(0, q)
+      if (!authToken) {
+        authToken = new URLSearchParams(url.slice(q + 1)).get('authToken') || undefined
+      }
+    }
+    return new PrismaClient({ adapter: new PrismaLibSQL({ url: cleanUrl, authToken }) })
+  }
+  return new PrismaClient({ datasourceUrl: url })
+}
+
+export const db = globalForPrisma.prisma ?? createPrismaClient()
 
 if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = db
 
@@ -175,7 +197,8 @@ export function ensureSchema(): Promise<void> {
       await db.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "PushSubscription_endpoint_key" ON "PushSubscription"("endpoint")`)
       await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "PushSubscription_userId_idx" ON "PushSubscription"("userId")`)
 
-      // one row per delivered member alert — the 6-hour anti-spam ledger
+      // one row per delivered member alert — the anti-spam ledger
+      // kind: threshold | predictive | digest (which alert pipeline produced it)
       await db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "AlertLog" (
            "id"        TEXT     NOT NULL PRIMARY KEY,
@@ -183,10 +206,32 @@ export function ensureSchema(): Promise<void> {
            "memberId"  TEXT     NOT NULL,
            "aqi"       INTEGER  NOT NULL,
            "threshold" INTEGER  NOT NULL,
+           "kind"      TEXT     NOT NULL DEFAULT 'threshold',
            "sentAt"    BIGINT   NOT NULL
          )`,
       )
       await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "AlertLog_member_idx" ON "AlertLog"("memberId", "sentAt")`)
+
+      // v3.2 — alert delivery channels beyond the browser (browser-closed
+      // fallback): Telegram bot chats and WhatsApp Cloud API numbers.
+      // "target" stores AES-256-GCM ciphertext (chat id / phone number).
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "AlertChannel" (
+           "id"        TEXT     NOT NULL PRIMARY KEY,
+           "userId"    TEXT     NOT NULL,
+           "kind"      TEXT     NOT NULL,
+           "target"    TEXT     NOT NULL,
+           "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+         )`,
+      )
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "AlertChannel_userId_idx" ON "AlertChannel"("userId")`)
+
+      // upgrade: AlertLog rows created before v3.2 have no "kind" column
+      try {
+        await db.$executeRawUnsafe(`ALTER TABLE "AlertLog" ADD COLUMN "kind" TEXT NOT NULL DEFAULT 'threshold'`)
+      } catch {
+        /* column already exists — expected on upgraded databases */
+      }
 
       // upgrade: databases created before v3.0.1 hold these tables with
       // INTEGER-declared epoch columns (overflow on read). All four are pure
@@ -205,7 +250,7 @@ export function ensureSchema(): Promise<void> {
                 ? `CREATE TABLE "AiCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" BIGINT NOT NULL)`
                 : table === 'PushSubscription'
                   ? `CREATE TABLE "PushSubscription" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "endpoint" TEXT NOT NULL, "p256dh" TEXT NOT NULL, "auth" TEXT NOT NULL, "createdAt" BIGINT NOT NULL)`
-                  : `CREATE TABLE "AlertLog" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "memberId" TEXT NOT NULL, "aqi" INTEGER NOT NULL, "threshold" INTEGER NOT NULL, "sentAt" BIGINT NOT NULL)`,
+                  : `CREATE TABLE "AlertLog" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "memberId" TEXT NOT NULL, "aqi" INTEGER NOT NULL, "threshold" INTEGER NOT NULL, "kind" TEXT NOT NULL DEFAULT 'threshold', "sentAt" BIGINT NOT NULL)`,
           )
         }
       }

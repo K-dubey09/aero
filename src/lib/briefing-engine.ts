@@ -11,7 +11,7 @@
  */
 import { aiChatText } from './ai-provider'
 import { readAiEntry, writeAiEntry, providerHealthy, aiCacheScope } from './ai-store'
-import { cached } from './ai-cache'
+import { cached, subtleTtlMs, aiTimeBucket } from './ai-cache'
 
 export interface BriefingInput {
   location: string
@@ -31,8 +31,15 @@ export interface BriefingInput {
   members?: string
 }
 
-const TTL_MS = 60 * 60 * 1000 // one model call per hour per key
-const STALE_MS = 24 * 60 * 60 * 1000
+/**
+ * AI refresh period: every answer lives 2.5-3 h (base + subtle per-key jitter
+ * so expiries never align into a quota spike). One model call per place per
+ * period; everything in between — including cold starts on other instances —
+ * reads the persistent store.
+ */
+const TTL_BASE_MS = 150 * 60_000 // 2.5 h
+const TTL_JITTER_MS = 30 * 60_000 // +0-30 min, deterministic per key
+const STALE_MS = 48 * 60 * 60 * 1000 // failure safety net: yesterday's answer
 
 const SYSTEM = `You are AERO, the briefing officer of AeroGuard — an air-quality command center for India.
 
@@ -81,7 +88,7 @@ export function briefingCacheKey(input: Pick<BriefingInput, 'location' | 'aqi' |
     input.location,
     Math.round(input.aqi / 25),
     input.trend,
-    new Date().toISOString().slice(0, 13),
+    aiTimeBucket(), // 3-hour AI refresh period
   ].join(':')
 }
 
@@ -121,17 +128,18 @@ export interface BriefingResult {
 export async function resolveBriefing(input: BriefingInput): Promise<BriefingResult> {
   // scoped by provider+key so a key rotation invalidates cached answers
   const key = `${aiCacheScope()}:${briefingCacheKey(input)}`
+  const ttlMs = subtleTtlMs(key, TTL_BASE_MS, TTL_JITTER_MS)
 
   // 1. persistent cache — fresh copies answer instantly, zero model calls
-  const stored = await readAiEntry(key, TTL_MS, STALE_MS)
+  const stored = await readAiEntry(key, ttlMs, STALE_MS)
   if (stored && stored.source !== 'db-degraded') {
     return { briefing: stored.text, degraded: false, cached: true, source: stored.source, model: stored.model }
   }
 
-  // 2. one model call per key per hour (memory cache dedupes concurrent loads)
+  // 2. one model call per key per refresh period (memory cache dedupes concurrent loads)
   try {
     const { value, state } = await cached<{ text: string; model?: string }>(key, {
-      ttlMs: TTL_MS,
+      ttlMs,
       staleMs: STALE_MS,
       max: 200,
       fn: async () => {

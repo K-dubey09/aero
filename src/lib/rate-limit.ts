@@ -1,13 +1,15 @@
 /**
- * Lightweight in-memory rate limiter (sliding window) for the AI endpoints.
+ * Two-tier rate limiter for the AI endpoints.
  *
- * Scope: per serverless instance / process — good enough to stop a runaway
- * client or a scripted hammer from burning through the AI quota. Signed-in
+ * Tier 1 — in-memory sliding window (per instance, zero infrastructure):
+ * stops a runaway client instantly and short-circuits the network tier.
+ *
+ * Tier 2 — Upstash Redis fixed window (opt-in): when UPSTASH_REDIS_REST_URL
+ * + UPSTASH_REDIS_REST_TOKEN are set, the same budget is enforced globally
+ * across every serverless instance (one INCR + one EXPIRE call per allowed
+ * request — ~2 commands inside the free tier's daily allowance). Signed-in
  * users are keyed by their account id, guests by IP, so a shared office NAT
  * can't lock everyone out once someone signs in.
- *
- * For a global cross-instance limit, front the deployment with Vercel
- * WAF / Upstash Redis — this layer intentionally needs zero infrastructure.
  */
 
 interface LimitConfig {
@@ -96,4 +98,67 @@ export function rateLimitHeaders(r: RateLimitResult): Record<string, string> {
     'X-RateLimit-Remaining': String(r.remaining),
     ...(r.ok ? {} : { 'Retry-After': String(r.retryAfterSec) }),
   }
+}
+
+/* ------------------------------------------------------- global Redis tier */
+
+/** Upstash REST credentials — set both for a deployment-wide shared limit. */
+function upstashConfig(): { url: string; token: string } | null {
+  const url = process.env.UPSTASH_REDIS_REST_URL
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN
+  return url && token ? { url: url.replace(/\/+$/, ''), token } : null
+}
+
+async function upstashPipeline(commands: unknown[][]): Promise<Array<{ result?: unknown; error?: string }> | null> {
+  const cfg = upstashConfig()
+  if (!cfg) return null
+  try {
+    const res = await fetch(`${cfg.url}/pipeline`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(commands),
+      signal: AbortSignal.timeout(2500), // the limiter must never stall a request
+    })
+    if (!res.ok) return null
+    return (await res.json()) as Array<{ result?: unknown; error?: string }>
+  } catch {
+    return null // Redis unavailable — fail open to the in-memory tier
+  }
+}
+
+/**
+ * Full two-tier check: in-memory first (instant reject), then the global
+ * Upstash window when configured. A Redis hiccup fails OPEN — protection
+ * must never become an outage; the per-instance tier still guards.
+ */
+export async function rateLimitGlobal(subject: string, config: LimitConfig): Promise<RateLimitResult> {
+  // tier 1 — this instance's sliding window
+  const local = rateLimit(subject, config)
+  if (!local.ok) return local
+
+  // tier 2 — deployment-wide fixed window (opt-in via env)
+  const cfg = upstashConfig()
+  if (!cfg) return local
+
+  const windowIndex = Math.floor(Date.now() / config.windowMs)
+  const redisKey = `aero:rl:${subject}:${windowIndex}`
+  const windowEndMs = (windowIndex + 1) * config.windowMs
+
+  const replies = await upstashPipeline([
+    ['INCR', redisKey],
+    ['EXPIRE', redisKey, Math.ceil(config.windowMs / 1000)],
+  ])
+  if (!replies) return local // Redis unreachable — in-memory verdict stands
+
+  const count = Number(replies[0]?.result ?? 1)
+  const remaining = Math.max(0, config.limit - count)
+  if (count > config.limit) {
+    return {
+      ok: false,
+      limit: config.limit,
+      remaining: 0,
+      retryAfterSec: Math.max(1, Math.ceil((windowEndMs - Date.now()) / 1000)),
+    }
+  }
+  return { ok: true, limit: config.limit, remaining, retryAfterSec: 0 }
 }

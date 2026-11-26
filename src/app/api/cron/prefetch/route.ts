@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db, ensureSchema } from '@/lib/db'
 import { getAirQuality, getCompare, airKeyFromParams } from '@/lib/data-store'
 import { resolveBriefing } from '@/lib/briefing-engine'
+import { resolveInsight } from '@/lib/insight-engine'
 import { evaluateAlerts } from '@/lib/alerts'
 import { CITIES, categoryFor } from '@/lib/aqi'
 import { quotaStats } from '@/lib/ai-quota'
@@ -27,6 +28,8 @@ export const maxDuration = 60
 
 const BRIEFING_CITY_COUNT = 8
 const MAX_MEMBER_LOCATIONS = 20
+/** Compare-page AI verdicts pre-warmed per run (top polluted cities first). */
+const COMPARE_VERDICT_COUNT = 6
 
 function authorized(req: NextRequest): boolean {
   const secret = process.env.CRON_SECRET
@@ -202,6 +205,45 @@ export async function GET(req: NextRequest) {
       } catch { /* one city's briefing failing must not break the run */ }
     }
 
+    // ---- 2b. COMPARE-PAGE VERDICTS (pre-warmed from cron) ------------------
+    // The city ranking's cached AI verdict used to be generated on first visit
+    // only; now the cron bakes the verdicts for the most-visited (worst) cities
+    // BEFORE peak hours, so the compare page opens with its analysis ready.
+    const verdictNotes: string[] = []
+    let verdicts = 0
+    if (ranked.length >= 2 && Date.now() - t0 < BRIEFING_DEADLINE_MS) {
+      const dirtiest = { name: ranked[0].place || ranked[0].label, aqi: ranked[0].aqi }
+      const cleanest = { name: ranked[ranked.length - 1].place || ranked[ranked.length - 1].label, aqi: ranked[ranked.length - 1].aqi }
+      for (let i = 0; i < Math.min(COMPARE_VERDICT_COUNT, ranked.length); i++) {
+        if (Date.now() - t0 > BRIEFING_DEADLINE_MS) {
+          verdictNotes.push('time budget reached — remaining verdicts left for the next run')
+          break
+        }
+        const r = ranked[i]
+        try {
+          const air = await readCachedAir(r.params)
+          if (!air) continue
+          const result = await resolveInsight({
+            mode: 'compare',
+            location: air.city?.name || r.label,
+            aqi: r.aqi,
+            category: air.category?.label,
+            dominant: air.dominant?.full ?? air.dominant?.name ?? 'PM2.5',
+            trend: `${air.trend?.direction ?? 'stable'} (${air.trend?.deltaPct != null && air.trend.deltaPct > 0 ? '+' : ''}${air.trend?.deltaPct ?? 0}% next 6h)`,
+            bestWindow: air.bestWindow?.pretty ?? null,
+            compare: {
+              rank: i + 1,
+              total: ranked.length,
+              myAqi: r.aqi,
+              dirtiest,
+              cleanest,
+            },
+          })
+          if (!result.degraded) verdicts++
+        } catch { /* one verdict failing must not break the run */ }
+      }
+    }
+
     // ---- 3. family alerts ---------------------------------------------------
     const briefDoneAt = Date.now() - t0
     const alerts = await evaluateAlerts()
@@ -216,6 +258,8 @@ export async function GET(req: NextRequest) {
         dataFailed: failed.length,
         briefingsGenerated: briefings,
         briefingNotes,
+        compareVerdictsGenerated: verdicts,
+        verdictNotes,
         alerts,
         quota: quotaStats(),
         worst: ranked.slice(0, 5).map((r) => ({

@@ -30,7 +30,7 @@ import {
 } from '@/lib/airq-client'
 import {
   AlertTriangle, Bot, Compass, Gauge, HeartPulse, LineChart, Moon, RefreshCw,
-  Share2, Sparkles, Sun, TriangleAlert, Users,
+  Share2, Sparkles, Sun, TriangleAlert, Users, Zap,
 } from 'lucide-react'
 
 type View = 'dashboard' | 'forecast' | 'compare' | 'health' | 'insights'
@@ -151,6 +151,57 @@ export default function Home() {
     const t = setInterval(() => load(loc, true), REFRESH_MS)
     return () => clearInterval(t)
   }, [loc, load])
+
+  /* ---------- refresh / hard refresh (both buttons, both work) ---------- */
+  const [hardBusy, setHardBusy] = useState(false)
+
+  /** Refresh — re-ask the BACKEND; the store answers from its cache and
+   *  revalidates itself in the background. Never touches the upstream APIs. */
+  const softRefresh = useCallback(async () => {
+    const key = locationKey(loc)
+    loadRef.current = key
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await fetchCapped(`/api/air-quality?${locationParams(loc)}&refresh=1`)
+      const json = await res.json()
+      if (loadRef.current !== key) return
+      if (!res.ok || json.error) throw new Error(json.error ?? 'Refresh failed')
+      setData(json as AirQualityData)
+      toast.success('Served from the backend store — background refresh scheduled')
+    } catch (e) {
+      if (loadRef.current !== key) return
+      toast.error(e instanceof Error ? e.message : 'Refresh failed')
+    } finally {
+      if (loadRef.current === key) setLoading(false)
+    }
+  }, [loc])
+
+  /** Hard Refresh — the BACKEND re-pulls the source, updates its own database
+   *  for this location, then the frontend shows the freshly stored snapshot. */
+  const hardRefresh = useCallback(async () => {
+    const key = locationKey(loc)
+    loadRef.current = key
+    setHardBusy(true)
+    setError(null)
+    try {
+      const res = await fetchCapped(`/api/air-quality?${locationParams(loc)}&refresh=hard`, 30_000)
+      const json = await res.json()
+      if (loadRef.current !== key) return
+      if (!res.ok || json.error) throw new Error(json.error ?? 'Hard refresh failed')
+      setData(json as AirQualityData)
+      if (json.refreshed === 'hard-fallback') {
+        toast.warning(json.refreshNote ?? 'Live fetch failed — serving the stored snapshot while the backend retries')
+      } else {
+        toast.success('Live data pulled from the source and stored in the backend')
+      }
+    } catch (e) {
+      if (loadRef.current !== key) return
+      toast.error(e instanceof Error ? e.message : 'Hard refresh failed')
+    } finally {
+      if (loadRef.current === key) setHardBusy(false)
+    }
+  }, [loc])
 
   const changeLocation = (l: LocationSel) => {
     setLoc(l)
@@ -284,10 +335,32 @@ export default function Home() {
           </div>
           <div className="flex items-center gap-2">
             <LocationPicker value={loc} onChange={changeLocation} savedPlaces={savedPlaces} />
-            <AlertsMenu config={alertCfg} onChange={onAlertCfgChange} currentAqi={data?.aqi ?? null} locationName={data?.city.name ?? loc.name} />
+            <AlertsMenu config={alertCfg} onChange={onAlertCfgChange} currentAqi={data?.aqi ?? null} locationName={data?.city.name ?? loc.name} user={Boolean(user)} />
             <UserMenu user={user} onOpenSignIn={() => setAuthOpen(true)} onSignOut={onSignOut} />
             <Button variant="outline" size="icon" className="h-9 w-9" onClick={() => setShareOpen(true)} aria-label="Share AQI card" disabled={!data}>
               <Share2 className="h-4 w-4" aria-hidden />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-9 w-9"
+              onClick={softRefresh}
+              aria-label="Refresh from the backend store"
+              title="Refresh — re-ask the backend store (upstream untouched)"
+              disabled={!data}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-9 w-9"
+              onClick={hardRefresh}
+              aria-label="Hard refresh — pull live data from the source"
+              title="Hard Refresh — the backend re-fetches the source, updates its database, then serves it"
+              disabled={!data || hardBusy}
+            >
+              <Zap className={`h-4 w-4 ${hardBusy ? 'animate-pulse' : ''}`} aria-hidden />
             </Button>
             <Button
               variant="outline"
@@ -403,14 +476,22 @@ export default function Home() {
               <span className="h-1.5 w-1.5 rounded-full bg-primary breathe" aria-hidden />
               live · {data.city.isCustom ? 'pinpoint grid' : 'city grid'} · updated {timeAgo(data.updatedAt, now)}
             </span>
-            <span>auto-refresh every 10 min</span>
+            <span>backend auto-refresh every 10-15 min</span>
             <span>{CITIES.length} monitored cities + unlimited pinpoint locations</span>
             <button
               className="ml-auto flex items-center gap-1 hover:text-foreground"
-              onClick={() => load(loc)}
+              onClick={softRefresh}
               aria-label="Refresh now"
             >
-              <RefreshCw className="h-3 w-3" aria-hidden /> refresh now
+              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} aria-hidden /> refresh
+            </button>
+            <button
+              className="flex items-center gap-1 hover:text-foreground"
+              onClick={hardRefresh}
+              aria-label="Hard refresh"
+              disabled={hardBusy}
+            >
+              <Zap className={`h-3 w-3 ${hardBusy ? 'animate-pulse' : ''}`} aria-hidden /> hard refresh
             </button>
           </p>
         )}

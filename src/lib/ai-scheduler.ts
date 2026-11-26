@@ -196,7 +196,7 @@ export interface UseAiContentOpts<T> {
   clientTtlMs?: number
   /** extra gate — e.g. only when scrolled into view */
   enabled?: boolean
-  select?: (json: unknown) => T
+  select?: (json: unknown) => T | null | undefined
 }
 
 export interface UseAiContentResult<T> {

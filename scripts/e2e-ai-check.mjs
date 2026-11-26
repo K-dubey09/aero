@@ -237,10 +237,10 @@ async function phase2() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(INSIGHT_BODY),
   }).then((r) => r.json())
-  ok('insights still answered despite retired pin', !i1.degraded && i1.model === 'gemini-flash-latest', i1.model)
+  ok('insights still answered despite retired pin', !i1.degraded && i1.model === 'gemini-3.8-flash', i1.model)
   const s = await stats()
   ok('retired model was actually probed', (s.generate['gemini-1.0-pro'] ?? 0) >= 1, JSON.stringify(s.generate))
-  ok('next candidate answered after the skip', (s.generate['gemini-flash-latest'] ?? 0) >= 1, JSON.stringify(s.generate))
+  ok('next candidate answered after the skip', (s.generate['gemini-3.8-flash'] ?? 0) >= 1, JSON.stringify(s.generate))
 }
 
 async function phase3() {
@@ -251,10 +251,10 @@ async function phase3() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(INSIGHT_BODY),
   }).then((r) => r.json())
-  ok('insights answered after quota skip', !i1.degraded && i1.model === 'gemini-flash-latest', i1.model)
+  ok('insights answered after quota skip', !i1.degraded && i1.model === 'gemini-3.8-flash', i1.model)
   const s = await stats()
   ok('quota model was actually probed', (s.generate['gemini-9.8-flash'] ?? 0) >= 1, JSON.stringify(s.generate))
-  ok('next candidate answered after the skip', (s.generate['gemini-flash-latest'] ?? 0) >= 1, JSON.stringify(s.generate))
+  ok('next candidate answered after the skip', (s.generate['gemini-3.8-flash'] ?? 0) >= 1, JSON.stringify(s.generate))
 }
 
 async function phase4() {

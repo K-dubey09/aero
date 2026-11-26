@@ -106,7 +106,7 @@ test('kvServe serves stale and schedules a revalidation when the TTL expired', a
   __resetKvCache()
   bindKvStore(db)
 
-  const scheduled: Array<() => Promise<void> | void> = []
+  const scheduled: Array<() => Promise<unknown> | void> = []
   const { value, meta } = await kvServe('k3', { ...opts, schedule: (fn) => scheduled.push(fn) })
   assert.equal(value, 'fresh-1')
   assert.equal(meta.state, 'stale')

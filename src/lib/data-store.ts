@@ -13,7 +13,7 @@
  * fetch per place per refresh period, regardless of how many users ask.
  */
 import { db, ensureSchema } from './db'
-import { bindKvStore, kvServe, type KvStore } from './kv-cache'
+import { bindKvStore, kvServe, kvRefresh, type KvStore } from './kv-cache'
 import { buildAirQuality, buildCompare, buildGeocode, resolveLocation } from './air-data-core'
 import type { CompareRow, GeoResult } from './air-data-core'
 
@@ -59,7 +59,7 @@ const STALE_AIR = 6 * 60 * 60 * 1000
 const STALE_COMPARE = 6 * 60 * 60 * 1000
 const STALE_GEO = 7 * 24 * 60 * 60 * 1000
 
-export type AfterFn = (fn: () => Promise<void> | void) => void
+export type AfterFn = (fn: () => Promise<unknown> | void) => void
 
 /* ------------------------------------------------------------- public API */
 
@@ -71,22 +71,75 @@ export function airCacheKey(lat: number, lon: number): string {
 /** Resolves the place + cache key the same way the route does. */
 export function airKeyFromParams(params: URLSearchParams): { key: string; lat: number; lon: number } {
   const { lat, lon } = resolveLocation(params.get('city'), params.get('lat'), params.get('lon'))
-  return { key: airCacheKey(lat, lon), lat, lon }
+  return { key: airCacheKey(lat, lon), lat: lat, lon: lon }
 }
 
+/* --------------------------------------------------- user-driven refreshing */
+
+/** Minimum gap between two HARD upstream fetches of the same place. */
+const HARD_REFRESH_MIN_GAP_MS = 30_000
+const lastHardRefresh = new Map<string, number>()
+
+export interface AirQualityRead {
+  value: Awaited<ReturnType<typeof buildAirQuality>>
+  revalidating: boolean
+  state: 'hit' | 'compute' | 'stale'
+  updatedAt: number
+}
+
+/**
+ * The one read path for air quality:
+ *
+ *   default        → serve the backend cache; stale copies revalidate in the
+ *                    background after the response (stale-while-revalidate)
+ *   opts.refresh=1 → serve the cache NOW and schedule a background refresh
+ *                    even when fresh (the frontend's Refresh button — the
+ *                    user re-asks the backend, never the upstream directly)
+ *   opts.hard=true → the ONLY mode that awaits a fresh upstream fetch, then
+ *                    stores it in the backend DB before answering (the
+ *                    frontend's Hard Refresh button). Rate-guarded to one
+ *                    fetch per place per 30 s.
+ */
 export async function getAirQuality(
   params: URLSearchParams,
   after?: AfterFn,
-): Promise<{ value: Awaited<ReturnType<typeof buildAirQuality>>; revalidating: boolean; state: 'hit' | 'compute' | 'stale'; updatedAt: number }> {
+  opts: { hard?: boolean; refresh?: boolean } = {},
+): Promise<AirQualityRead> {
   bindOnce()
   const { key } = airKeyFromParams(params)
-  const { value, meta } = await kvServe(key, {
+  const serveOpts = {
     ttlMs: TTL_AIR,
     staleMs: STALE_AIR,
     fetcher: () => buildAirQuality(params),
     schedule: after,
-  })
-  return { value, revalidating: meta.revalidating, state: meta.state, updatedAt: meta.updatedAt }
+  }
+
+  if (opts.hard) {
+    const last = lastHardRefresh.get(key) ?? 0
+    if (Date.now() - last < HARD_REFRESH_MIN_GAP_MS) {
+      // too soon after the previous hard pull — answer from the store instead
+      const { value, meta } = await kvServe(key, serveOpts)
+      return { value: value, revalidating: meta.revalidating, state: meta.state, updatedAt: meta.updatedAt }
+    }
+    lastHardRefresh.set(key, Date.now())
+    const value = await kvRefresh(key, serveOpts) // fetch → store in DB → answer
+    return { value: value, revalidating: false, state: 'compute', updatedAt: Date.now() }
+  }
+
+  if (opts.refresh && !after) {
+    // no after() available (e.g. cron contexts): do a floating SWR refresh
+    const { value, meta } = await kvServe(key, serveOpts)
+    if (!meta.revalidating) void kvRefresh(key, serveOpts).catch(() => undefined)
+    return { value: value, revalidating: true, state: meta.state, updatedAt: meta.updatedAt }
+  }
+
+  const { value, meta } = await kvServe(key, serveOpts)
+  if (opts.refresh && !meta.revalidating) {
+    // explicit Refresh button on a fresh copy — schedule the revalidation anyway
+    void kvRefresh(key, serveOpts).catch(() => undefined)
+    return { value: value, revalidating: true, state: meta.state, updatedAt: meta.updatedAt }
+  }
+  return { value: value, revalidating: meta.revalidating, state: meta.state, updatedAt: meta.updatedAt }
 }
 
 export async function getCompare(

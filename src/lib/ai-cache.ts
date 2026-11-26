@@ -14,6 +14,34 @@
 const store = new Map<string, { value: unknown; ts: number }>()
 const inflight = new Map<string, Promise<unknown>>()
 
+/* ------------------------------------------------------------ subtle TTLs */
+
+/**
+ * Deterministic, per-key TTL jitter — the "subtle" expiry spread.
+ *
+ * AI answers for many places would otherwise expire in the same minute and
+ * all re-generate together (quota spike). Hashing the key into a small
+ * offset staggers expiries while keeping them stable for the same key, so
+ * cron warm-ups and user reads agree on freshness.
+ */
+export function subtleTtlMs(key: string, baseMs: number, jitterMs: number, now = Date.now()): number {
+  let h = 2166136261
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return baseMs + ((h >>> 0) % Math.max(1, jitterMs))
+}
+
+/**
+ * A stable 3-hour time bucket — pairs with the 2-3 h subtle TTLs so a cache
+ * key covers one "AI refresh period". Coarse enough that a place's answers
+ * are reused for hours, fine enough that morning/evening air differ.
+ */
+export function aiTimeBucket(now = Date.now(), periodMs = 3 * 60 * 60_000): string {
+  return String(Math.floor(now / periodMs))
+}
+
 export interface CachedRead<T> {
   value: T
   /** hit = served from cache · compute = freshly generated · stale = served stale after an error */

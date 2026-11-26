@@ -14,6 +14,53 @@ generated once and reused until the underlying data changes.
 
 ---
 
+## What's new in v3.2 — Turso permanence, hard refresh, predictive alerts, digests
+
+- **Hosted Turso database (libSQL)** — on Vercel, SQLite `/tmp` is ephemeral;
+  set `DATABASE_URL` (`libsql://…`) + `DATABASE_AUTH_TOKEN` and family data plus
+  all backend caches become **permanent** across redeploys and cold starts. The
+  Prisma datasource stays `sqlite` — a driver adapter (`@prisma/adapter-libsql`)
+  transparently talks to Turso, so no other code changes. Local `file:` URLs keep
+  working unchanged; Turso's free tier covers this app comfortably.
+- **Background AQI heartbeat every 10-15 minutes** (`/api/cron/refresh-aqi`) —
+  a scheduled job refreshes recently served places + the whole city network +
+  member locations into the backend database, so users are **always served from
+  our own store** and upstream APIs see one polite fetch per place per period
+  (GitHub Actions `ops.yml` runs it every 15 min; long-running hosts already had
+  the in-process refresher).
+- **Refresh + Hard Refresh buttons** (both in the header and the freshness strip) —
+  *Refresh* re-asks the backend (instant, upstream untouched, background
+  revalidation); *Hard Refresh* makes the backend re-pull the source, update its
+  own database for that location, then serve the fresh snapshot (rate-guarded,
+  1 fetch / place / 30 s, with a graceful stored-snapshot fallback).
+- **Trend-based predictive alerts** — the stored hourly forecast is scanned for
+  the first hour a member's personal limit would be crossed: "AQI 210 will cross
+  your 200 limit in ~2 h", at most once per member per 12 h (separate ledger kind
+  in `AlertLog`). Threshold alerts keep their 6-hour anti-spam window.
+- **Per-member weekly digest (Sunday)** — `/api/cron/weekly-digest` (vercel.json
+  Sunday 09:00 IST + ops.yml backup) sends every located member an exposure
+  summary of their week: average AQI, worst and cleanest day, days in Poor-or-
+  worse air, days above their own limit. Idempotent per ISO week.
+- **Compare-page verdicts pre-warmed by cron** — the prefetch now bakes the
+  cached AI ranking verdicts for the most polluted cities BEFORE peak hours, so
+  the compare page opens with its analysis already generated.
+- **AI answers cached 2.5-3 h with subtle jitter** — briefing + insight keys use
+  a 3-hour time bucket and a deterministic per-key jitter (150-180 min), so
+  expiries never align into a quota spike and a place costs one model call per
+  AI refresh period. Chat first-turn answers live 1.5-2 h.
+- **Upstash Redis global rate limiter (opt-in)** — set `UPSTASH_REDIS_REST_URL` +
+  `UPSTASH_REDIS_REST_TOKEN` and the AI budgets are enforced across every
+  serverless instance (2 Redis commands per request; the in-memory tier stays as
+  the instant first line and covers deployments without Redis).
+- **Alert fallback channels: Telegram / WhatsApp** — when no subscribed browser
+  device can be reached, alerts fall back to a Telegram bot chat or WhatsApp
+  Cloud API number (deployment-wide via env, per-account targets saved encrypted
+  from the alerts menu). Both adapters are free-tier friendly and no-op silently
+  when not configured.
+- **CI/CD hardened** — `ci.yml` fix (PR trigger), new `preview.yml` waits for the
+  Vercel preview on every PR and **asserts `/api/ai-status`**, new `ops.yml`
+  schedules the 15-minute AQI refresh, Sunday digest and pre-peak warm-ups.
+
 ## What's new in v3.0 — backend-owned data, cron prefetch, push alerts, CI
 
 - **Backend cache architecture** (`src/lib/kv-cache.ts` + `src/lib/data-store.ts`) —
@@ -45,10 +92,11 @@ generated once and reused until the underlying data changes.
   re-fetches recently served locations every 5 minutes and stores the snapshots in
   the database. On serverless, stale-while-revalidate reads + the cron prefetch do
   the same job.
-- **Empirical Flash model chain** — the candidate chain tries Google's maintained
-  `gemini-flash-latest` alias first, then the 3.x Flash range, then the known 2.x
-  pins; any name Google has not shipped simply 404s and the chain moves on. New
-  releases are picked up with zero code change.
+- **Empirical Flash model chain** — the candidate chain tries the current Flash
+  generation `gemini-3.8-flash` first (the API itself steers new keys to it),
+  then Google's maintained `gemini-flash-latest` alias, then the rest of the 3.x
+  and 2.x Flash range; any name Google has not shipped simply 404s and the chain
+  moves on. New releases are picked up with zero code change.
 - **Language-aware NLP copilot** — the built-in fallback engine detects English /
   Hinglish / Devanagari and answers in the user's style, grounded in the live AQI
   block. Chat, briefings and insights all degrade to it on zero quota.
@@ -199,10 +247,20 @@ docker run -p 3000:3000 aeroguard-ai
 4. Click **Deploy**. The cron jobs in `vercel.json` are picked up automatically
    (Hobby plan cron frequency is capped by Vercel; the warm-up is harmless whenever it runs).
 
-**Note on serverless storage:** Vercel functions have a read-only filesystem, so the
-SQLite file lives in `/tmp` per warm instance — family data resets on recycle. For
-permanent storage set `DATABASE_URL` to a hosted Postgres-compatible DB and swap the
-Prisma datasource provider; everything else needs no changes.
+**Note on serverless storage:** Vercel functions have a read-only filesystem, so
+the SQLite file lives in `/tmp` per warm instance — family data resets on recycle.
+**Recommended fix (v3.2): keep Turso.** Create a free database at
+[turso.tech](https://turso.tech) (`turso db create aeroguard --location ncr`), then
+set in Vercel:
+
+```bash
+DATABASE_URL="libsql://aeroguard-<org>.turso.io"
+DATABASE_AUTH_TOKEN="<turso db tokens create aeroguard>"
+```
+
+Family data + every backend cache (air snapshots, AI answers, push subscriptions)
+become permanent — the schema, migrations and all SQL are identical (the libSQL
+driver adapter handles the wire). No other setting changes.
 
 ### API keys without leaking them
 
@@ -229,8 +287,9 @@ shipped to the browser. Rules that keep it that way:
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `AUTH_SECRET` | recommended | Random string (32+ chars) — keys session cookies + field encryption. Falls back to `NEXTAUTH_SECRET`, then a dev default with a console warning |
-| `DATABASE_URL` | no | SQLite `file:` URL; defaults to `<project>/db/custom.db`. On serverless the app auto-uses `/tmp`. Broken paths are detected and ignored with a warning |
+| `AUTH_SECRET` | recommended | Random string (32+ chars) — keys session cookies + AES-256-GCM field encryption (family names, conditions, emails, channels). Generate: `openssl rand -base64 48` |
+| `DATABASE_URL` | no | Local: SQLite `file:` URL (defaults to `<project>/db/custom.db`). Hosted: `libsql://…` Turso URL → permanent storage (see the serverless note above) |
+| `DATABASE_AUTH_TOKEN` | no | Turso auth token for the `libsql://` DATABASE_URL (or embed it as `?authToken=…`) |
 | `GEMINI_API_KEY` | no | **recommended** — native Google Gemini key ([AI Studio](https://aistudio.google.com/apikey), free tier) → AI chat, briefing, insights, voice. Aliases `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` |
 | `GEMINI_MODEL` | no | pin one Gemini model; otherwise the best Flash model is **auto-negotiated** from the key (ListModels, 30-min cache, sticky winner) |
 | `GEMINI_BASE_URL` | no | advanced — custom Gemini-compatible endpoint base; useful as a relay when the host region is geo-blocked |
@@ -240,7 +299,10 @@ shipped to the browser. Rules that keep it that way:
 | `AI_BASE_URL` | no | provider base URL (default `https://api.openai.com/v1`) |
 | `AI_MODEL` | no | chat model (default `gpt-4o-mini`) |
 | `AI_ASR_MODEL` | no | speech-to-text model (default `whisper-1`) |
-| `CRON_SECRET` | no | when set, `/api/cron/prefetch` requires `Authorization: Bearer <secret>` (Vercel Cron sends exactly this) |
+| `CRON_SECRET` | no | when set, every `/api/cron/*` endpoint requires `Authorization: Bearer <secret>` (Vercel Cron sends exactly this; the ops GitHub Action reuses it) |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | no | opt-in **global** rate limiter across all instances (Upstash REST, free tier works) — without it the limiter is per-instance in-memory |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | no | deployment-wide Telegram fallback for alerts when no browser device is reachable |
+| `WHATSAPP_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_RECIPIENT` | no | WhatsApp Cloud API fallback (Meta free tier); per-account recipients can also be saved encrypted from the alerts menu |
 | `ALERT_CONTACT` | no | contact URI included in Web Push VAPID headers (`mailto:` or `https:`) |
 | `PORT` / `HOSTNAME` | no | standalone server binding (auto-set by most platforms) |
 
@@ -269,28 +331,55 @@ GEMINI_API_KEY=your-key node scripts/verify-gemini.mjs
 | `quota is exhausted on every candidate model` | Free-tier RPM limits hit | The app already skips to the next model and cools down; cached answers keep flowing meanwhile |
 | Answers show `offline rules` chip | Provider error or no key | Check the chip's tooltip for the surfaced reason |
 
-### Push alerts & cron (PWA)
+### Push alerts, refresh & cron (PWA)
 
 1. **Enable on a device**: sign in → bell icon (top bar) → *Device push alerts* → on.
    The browser asks for notification permission and registers the device.
 2. **Set member limits**: Health tab → edit a member → *Push alert threshold* →
    pick 50–500 AQI for their own location.
-3. **Delivery**: the cron prefetch and the background refresher evaluate every
-   member against the cached air data; a crossing sends a Web Push to all of the
-   account's devices (6-hour anti-spam window per member). Dead subscriptions are
-   pruned automatically.
-4. **Test**: bell icon → *Send test notification*.
-5. **Cron schedule** (`vercel.json`, UTC): `30 0 * * *` = 06:00 IST and
-   `0 12 * * *` = 17:30 IST — before the morning and evening pollution peaks.
+3. **Delivery**: the 15-minute AQI heartbeat, the cron prefetch and the in-process
+   refresher all evaluate every member against the cached air data. A crossing
+   sends a Web Push to all of the account's devices (6-hour anti-spam window per
+   member); a **forecast crossing within 6 h** fires a predictive alert (12-hour
+   window). If no device can be reached, the Telegram/WhatsApp fallback fires.
+4. **Backup channel**: bell icon → *Backup channel* → save a Telegram chat id or
+   WhatsApp number (encrypted per account). Deployment-wide credentials come from
+   the env vars above.
+5. **Weekly digest**: every Sunday 09:00 IST each member receives their exposure
+   summary (avg AQI, worst/cleanest day, days above their limit).
+6. **Refresh buttons**: *Refresh* re-asks the backend store (upstream untouched);
+   *Hard Refresh* makes the backend re-pull the source and update its own
+   database before answering.
+7. **Cron schedule** (`vercel.json`, UTC): `30 0 * * *` = 06:00 IST and
+   `0 12 * * *` = 17:30 IST warm-ups; `30 3 * * 0` = Sunday 09:00 IST digest.
+   The 15-minute AQI heartbeat runs from GitHub Actions (`ops.yml`) because Hobby
+   plan Vercel crons cannot run sub-daily.
+
+### Scheduled jobs & CI configuration
+
+One-time setup on GitHub (repo Settings → Secrets and variables → Actions):
+
+- **Variable** `APP_URL` — your deployment base URL (`https://<app>.vercel.app`)
+- **Secret** `CRON_SECRET` — same value as the Vercel environment variable
+- Optional (preview PR check): **Secret** `VERCEL_TOKEN`, **Variables**
+  `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`
+
+With those set: `ops.yml` refreshes the AQI database every 15 minutes, warms the
+pre-peak cache twice daily, runs the Sunday digest, and `preview.yml` asserts
+`/api/ai-status` on every PR's Vercel preview. Without them the workflows skip
+cleanly (forks stay green). `ci.yml` always runs the unit suite, the production
+build and the E2E harness.
 
 ### Tests
 
 ```bash
 npm test            # unit tests: auth crypto, sessions, CPCB engine, analytics,
-                    # health, rate limiter, AI cache, two-tier kv-cache (SWR),
-                    # alert threshold engine, briefing engine, Gemini mapping &
-                    # SSE parsing, model ranking, thinking config, provider
-                    # selection, quota governor, NLP copilot, client scheduler
+                    # health, rate limiter (memory + Upstash global tier), AI cache
+                    # (subtle TTLs, 3-hour buckets), two-tier kv-cache (SWR), alert
+                    # threshold + predictive crossing engine, weekly digest,
+                    # fallback channels, briefing engine, Gemini mapping & SSE
+                    # parsing, model ranking, thinking config, provider selection,
+                    # quota governor, NLP copilot, client scheduler
 npm run build       # production build (standalone output)
 npm run e2e         # boots a mock Gemini API + the production build and
                     # verifies the whole AI pipeline end-to-end: model
@@ -299,7 +388,9 @@ npm run e2e         # boots a mock Gemini API + the production build and
 ```
 
 CI (`.github/workflows/ci.yml`) runs `npm test`, `npm run build` and `npm run e2e`
-on every push and pull request.
+on every push and pull request; `preview.yml` asserts `/api/ai-status` on every
+PR's Vercel preview; `ops.yml` schedules the background AQI refresh, pre-peak
+warm-ups and the Sunday digest.
 
 ## Data & scale honesty
 

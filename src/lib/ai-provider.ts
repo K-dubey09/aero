@@ -67,18 +67,18 @@ function explicitGeminiModel(): string | null {
 }
 
 /** Preferred display model before any negotiation has happened. */
-const GEMINI_PREFERRED_DEFAULT = 'gemini-flash-latest'
+const GEMINI_PREFERRED_DEFAULT = 'gemini-3.8-flash'
 /**
  * Static tail of the candidate chain (used when ListModels is unreachable).
- * `gemini-flash-latest` is Google's maintained alias that always resolves to
- * the newest Flash release — a new generation is picked up with zero code
- * change. The 3.x entries are tried empirically before the known 2.x pins;
- * a name Google has not shipped yet simply 404s and the chain moves on.
+ * `gemini-3.8-flash` is the current Flash generation the API itself steers
+ * new users to; `gemini-flash-latest` is Google's maintained alias that always
+ * resolves to the newest Flash release. The chain is walked empirically —
+ * a name Google has not shipped (yet) simply 404s and the chain moves on.
  * GEMINI_MODEL pins any model explicitly and wins over this whole list.
  */
 const GEMINI_STATIC_CHAIN = [
-  'gemini-flash-latest',
   'gemini-3.8-flash',
+  'gemini-flash-latest',
   'gemini-3.5-flash',
   'gemini-3-flash',
   'gemini-2.5-flash',

@@ -90,11 +90,11 @@ interface ServeOpts<T> {
   staleMs?: number
   fetcher: () => Promise<T>
   /** run a callback after the response is sent (e.g. next/server `after`) */
-  schedule?: (fn: () => Promise<void> | void) => void
+  schedule?: (fn: () => Promise<unknown> | void) => void
 }
 
 const memory = memoryStore()
-const inflight = new Map<string, Promise<void>>()
+const inflight = new Map<string, Promise<unknown>>()
 /** keys served recently — the long-running refresher keeps these warm */
 const hotKeys = new Map<string, number>()
 const MAX_HOT_KEYS = 120
