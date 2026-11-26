@@ -13,10 +13,12 @@ export const maxDuration = 60
  * database current so users are ALWAYS served from our store (upstream APIs
  * are touched exactly once per place per period, by this job — not by users).
  *
- * Cadence: GitHub Actions schedules this endpoint every 15 minutes
- * (.github/workflows/ops.yml); on long-running hosts the in-process refresher
- * already covers it. For every refreshed snapshot the family alert engines
- * (threshold + predictive) run on the fresh data.
+ * Cadence: the built-in scheduler (see src/lib/scheduler.ts) runs this job
+ * every 12 minutes, driven by an external pinger hitting /health or
+ * /api/cron/tick — no GitHub Actions minutes needed. vercel.json + the
+ * manual ops fire-drill (Actions tab) remain as backups. For every refreshed
+ * snapshot the family alert engines (threshold + predictive) run on the
+ * fresh data.
  *
  * Security: `Authorization: Bearer $CRON_SECRET` — required when the env var
  * is set.

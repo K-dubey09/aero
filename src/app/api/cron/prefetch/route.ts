@@ -13,8 +13,9 @@ export const maxDuration = 60
 /**
  * Cron prefetch — the pre-peak cache warmer.
  *
- * Scheduled twice a day (before the morning and evening pollution peaks, see
- * vercel.json) it:
+ * Scheduled once a day by vercel.json (06:00 IST, before the morning peak;
+ * the evening window is covered by the built-in scheduler's peak windows —
+ * see src/lib/scheduler.ts) it:
  *   1. refreshes the backend air snapshot for every monitored city + every
  *      family member's own location (openers are served instantly from DB)
  *   2. pre-generates AI briefings for the worst cities + member locations so

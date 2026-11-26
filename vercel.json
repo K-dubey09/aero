@@ -5,10 +5,6 @@
       "schedule": "30 0 * * *"
     },
     {
-      "path": "/api/cron/prefetch",
-      "schedule": "0 12 * * *"
-    },
-    {
       "path": "/api/cron/weekly-digest",
       "schedule": "30 3 * * 0"
     }

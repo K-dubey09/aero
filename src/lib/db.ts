@@ -4,18 +4,45 @@ import { PrismaClient } from '@prisma/client'
 import { PrismaLibSQL } from '@prisma/adapter-libsql'
 
 /**
- * Resolves the SQLite location without requiring a correct .env file:
+ * Resolves the database location without requiring a correct .env file:
  * - honours DATABASE_URL when set AND its directory actually exists (guards
  *   against broken inherited environments pointing at missing paths — in that
  *   case it warns and auto-resolves instead of crashing every request)
+ * - falls back to the Vercel x Turso integration variable names
+ *   (TURSO_DATABASE_URL / TURSO_AUTH_TOKEN) and the older libSQL ones
+ *   (LIBSQL_URL / LIBSQL_AUTH_TOKEN) — the app picks a hosted database up
+ *   with ZERO configuration the moment the integration is connected
  * - serverless platforms (Vercel / Netlify / Lambda): only /tmp is writable
  *   and the repo's db/custom.db is not bundled into the lambda, so point the
  *   client at a writable temp file instead. Data lives for the warm instance
- *   (see ensureSchema) — set a hosted DATABASE_URL for permanence.
+ *   (see ensureSchema) — set a hosted database URL for permanence.
  * - otherwise locates the bundled db file across every plausible base
  *   directory, because the cwd differs between `next dev`, `next start`, the
  *   standalone server and its worker processes.
  */
+
+/**
+ * Every accepted spelling of the database URL, in priority order.
+ * DATABASE_URL is the classic Prisma name; TURSO_* / LIBSQL_* are what the
+ * hosting integrations inject automatically.
+ */
+export function databaseUrlCandidates(): string[] {
+  return [
+    process.env.DATABASE_URL,
+    process.env.TURSO_DATABASE_URL,
+    process.env.LIBSQL_URL,
+  ].filter((u): u is string => Boolean(u && u.trim()))
+}
+
+/** Same for the auth token that unlocks a hosted libSQL/Turso database. */
+function authTokenCandidates(): string[] {
+  return [
+    process.env.DATABASE_AUTH_TOKEN,
+    process.env.TURSO_AUTH_TOKEN,
+    process.env.LIBSQL_AUTH_TOKEN,
+  ].filter((t): t is string => Boolean(t && t.trim()))
+}
+
 const IS_SERVERLESS =
   process.env.VERCEL === '1' ||
   process.env.AWS_LAMBDA_FUNCTION_NAME != null ||
@@ -23,13 +50,13 @@ const IS_SERVERLESS =
   process.env.CF_PAGES === '1'
 
 function resolveDatabaseUrl(): string {
-  const explicit = process.env.DATABASE_URL
+  const explicit = databaseUrlCandidates()[0]
   if (explicit) {
-    if (!explicit.startsWith('file:')) return explicit // postgres/mysql/etc. pass through
+    if (!explicit.startsWith('file:')) return explicit // libsql:/postgres/mysql/etc. pass through
     const filePath = explicit.slice(5)
     if (existsSync(path.dirname(filePath))) return explicit
     console.warn(
-      `[db] DATABASE_URL points into a missing directory ("${explicit}") — ` +
+      `[db] database URL points into a missing directory ("${explicit}") — ` +
       'ignoring it and auto-resolving the SQLite location instead.',
     )
   }
@@ -69,8 +96,9 @@ function createPrismaClient(): PrismaClient {
   if (isRemoteLibsql(url)) {
     // Hosted Turso (libSQL) — family data and the backend caches survive
     // cold starts, new instances and redeploys. The auth token may arrive
-    // either as DATABASE_AUTH_TOKEN or appended to the URL (?authToken=…).
-    let authToken = process.env.DATABASE_AUTH_TOKEN || undefined
+    // as DATABASE_AUTH_TOKEN, as the Turso integration's TURSO_AUTH_TOKEN,
+    // the legacy LIBSQL_AUTH_TOKEN, or appended to the URL (?authToken=…).
+    let authToken = authTokenCandidates()[0] || undefined
     let cleanUrl = url
     const q = url.indexOf('?')
     if (q !== -1) {

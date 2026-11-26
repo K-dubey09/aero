@@ -11,6 +11,8 @@
  *   Phase 3 (pinned 429)    quota-limited model skipped → next candidate answers
  *   Phase 4 (invalid key)   fail-fast with a clear surfaced reason (1 call,
  *                           not 12) and no chain burning
+ *   Phase 5 (ops plane)     /health status · scheduler tick auth · IST job
+ *                           gating · claim-then-run (no double execution)
  *
  * Requires a production build first:  npm run build
  * Run:                                node scripts/e2e-ai-check.mjs
@@ -279,6 +281,81 @@ async function phase4() {
   ok('chat degrades with surfaced reason', c1.status === 200 && done?.degraded === true && /API key/i.test(done?.reason ?? ''), done?.reason?.slice(0, 80))
 }
 
+/* ---------------- phase 5: ops plane ---------------- */
+
+const CRON_SECRET = 'e2e-cron-secret'
+const JOB_IDS = ['aqi-refresh', 'ai-briefings', 'ai-verdicts', 'weekly-digest']
+
+async function phase5() {
+  console.log('\n\x1b[1mPhase 5 — ops plane: /health, scheduler tick auth + IST job gating\x1b[0m')
+  await appServer({ CRON_SECRET })
+
+  // NOTE: the explicit ticks run BEFORE the /health assertions on purpose —
+  // /health kicks a background tick via after(), and this ordering guarantees
+  // those assertions can never race an in-flight scheduler tick.
+
+  // ---- tick auth --------------------------------------------------------
+  const anon = await fetch(`${APP}/api/cron/tick`)
+  ok('tick rejects anonymous pings when CRON_SECRET is set', anon.status === 401, `HTTP ${anon.status}`)
+  const wrong = await fetch(`${APP}/api/cron/tick?key=not-the-secret`)
+  ok('tick rejects a wrong ?key=', wrong.status === 401, `HTTP ${wrong.status}`)
+
+  // ---- first tick: jobs are gated, at most aqi-refresh is due -----------
+  // (briefings/verdicts honour the IST peak windows, the digest the Sunday
+  // calendar — whatever the wall clock says, the report must be coherent)
+  const t1 = await fetch(`${APP}/api/cron/tick`, {
+    headers: { Authorization: `Bearer ${CRON_SECRET}` },
+    signal: AbortSignal.timeout(90_000),
+  })
+  ok('tick accepts the bearer secret', t1.status === 200, `HTTP ${t1.status}`)
+  const r1 = await t1.json()
+  ok('tick report is ok with ran + skipped arrays', r1.ok === true && Array.isArray(r1.ran) && Array.isArray(r1.skipped))
+  const seen = [...r1.ran.map((j) => j.id), ...r1.skipped.map((s) => s.id)]
+  ok('every built-in job appears exactly once per tick',
+    JOB_IDS.every((id) => seen.filter((s) => s === id).length === 1), seen.join(', '))
+  const aqi1 = r1.ran.find((j) => j.id === 'aqi-refresh')
+  if (aqi1) {
+    ok('aqi-refresh ran ok (upstream failures tolerated)', aqi1.ok === true, JSON.stringify(aqi1.summary?.alerts ?? ''))
+  } else {
+    const skip = r1.skipped.find((s) => s.id === 'aqi-refresh')
+    ok('aqi-refresh skip reason is coherent', /cooldown|already|deadline/.test(skip?.reason ?? ''), skip?.reason)
+  }
+  const digestRan = r1.ran.find((j) => j.id === 'weekly-digest')
+  const digestSkip = r1.skipped.find((s) => s.id === 'weekly-digest')
+  ok('weekly-digest is calendar-gated (or ran ok on a Sunday)',
+    digestRan ? digestRan.ok === true : /calendar|already|deadline/.test(digestSkip?.reason ?? ''),
+    digestSkip?.reason ?? 'ran')
+
+  // ---- second tick: claim-then-run means aqi-refresh cannot re-run ------
+  const t2 = await fetch(`${APP}/api/cron/tick`, {
+    headers: { Authorization: `Bearer ${CRON_SECRET}` },
+    signal: AbortSignal.timeout(90_000),
+  })
+  const r2 = await t2.json()
+  const aqiSkipped = r2.skipped.find((s) => s.id === 'aqi-refresh')
+  const notRerun = r2.ran.every((j) => j.id !== 'aqi-refresh')
+  ok('double tick never double-runs aqi-refresh (cooldown or in-flight)',
+    notRerun && (aqiSkipped ? /cooldown|already|deadline/.test(aqiSkipped.reason) : r2.skipped.some((s) => s.id === '*')),
+    aqiSkipped?.reason ?? r2.skipped.find((s) => s.id === '*')?.reason)
+
+  // ---- headerless pinger variant ---------------------------------------
+  const viaQuery = await fetch(`${APP}/api/cron/tick?key=${CRON_SECRET}`)
+  ok('tick accepts ?key= for headerless pingers', viaQuery.status === 200, `HTTP ${viaQuery.status}`)
+
+  // ---- /health (public) — safe to call last ------------------------------
+  const hRes = await fetch(`${APP}/health`, { signal: AbortSignal.timeout(30_000) })
+  ok('/health answers 200 while the DB is up', hRes.status === 200, `HTTP ${hRes.status}`)
+  const h = await hRes.json()
+  ok('/health reports a healthy service', h.ok === true && h.service === 'aeroguard', `${h.service}`)
+  ok('/health reports the database as ok', h.db === 'ok', h.db)
+  ok('/health stamps IST time (UTC+05:30)', h.time?.timezone === 'UTC+05:30' && / IST$/.test(h.time?.ist ?? ''), h.time?.ist)
+  ok('/health carries the AI provider state', h.ai?.provider === 'gemini', `${h.ai?.provider}`)
+  ok('/health lists the full built-in job catalogue',
+    Array.isArray(h.scheduler?.jobs)
+    && JOB_IDS.every((id) => h.scheduler.jobs.some((j) => j.id === id)),
+    h.scheduler?.jobs?.map((j) => j.id).join(', '))
+}
+
 /* ---------------- main ---------------- */
 
 async function main() {
@@ -288,6 +365,7 @@ async function main() {
     await phase2()
     await phase3()
     await phase4()
+    await phase5()
   } finally {
     await stopAll()
   }

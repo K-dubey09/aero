@@ -1,6 +1,6 @@
 # AeroGuard AI — Air Quality Command Center
 
-**Hack2skill PromptWars · Main Challenge 06: Urban Air Quality Assistant · v3.3**
+**Hack2skill PromptWars · Main Challenge 06: Urban Air Quality Assistant · v3.4**
 
 AeroGuard AI is a mission-control style air-quality copilot for India. It turns live
 atmospheric model data (Open-Meteo CAMS) into CPCB-scale AQI, advanced analytics,
@@ -13,6 +13,39 @@ upstream APIs, upstream keys are never exhausted by traffic, and AI output is
 generated once and reused until the underlying data changes.
 
 ---
+
+## What's new in v3.4 — zero-minutes ops: built-in IST scheduler, /health, Turso-integration aliases
+
+- **The scheduler lives inside the app now** (`src/lib/scheduler.ts`) — every
+  background job is gated by Indian wall-clock (UTC+05:30) and the calendar:
+  `aqi-refresh` every 12 min (recent places + a rotating 15-city slice + member
+  locations + threshold/predictive alert evaluation), `ai-briefings` and
+  `ai-verdicts` only inside the pollution-peak windows **05:30-10:30 &
+  16:00-21:30 IST** (≥2.5 h apart, ≤3 fresh Gemini generations per run —
+  staggered, never a burst), and the `weekly-digest` on **Sunday ≥ 09:00 IST**
+  (idempotent per ISO week). Jobs claim-then-run through the database, so
+  parallel pings and parallel instances can never double-execute anything.
+- **One ping drives everything** — point any free cron/uptime bot at
+  **`/health`** (public: DB + AI + per-job schedule report, throttled tick via
+  `after()`) or **`/api/cron/tick`** (authenticated with
+  `Authorization: Bearer $CRON_SECRET`, or `?key=$CRON_SECRET` for headerless
+  pingers, full per-job report). **No GitHub Actions minutes are spent on
+  operations anymore** — `ops.yml` is now a manual fire-drill only.
+- **GitHub Actions minutes reclaimed** — the scheduled 15-minute `ops.yml`
+  workflow is gone; CI (`ci.yml`) and the PR preview assertion (`preview.yml`)
+  stay. `vercel.json` keeps two UTC-scheduled backup crons (Hobby-safe):
+  `00:30 UTC` = 06:00 IST pre-morning-peak prefetch and `03:30 UTC Sunday` =
+  09:00 IST digest.
+- **Vercel × Turso integration aliases** — connected the Turso integration in
+  the Vercel dashboard and the app picks it up with zero config: it honours
+  `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` (what the integration injects), the
+  classic `DATABASE_URL` / `DATABASE_AUTH_TOKEN`, and the legacy
+  `LIBSQL_URL` / `LIBSQL_AUTH_TOKEN` — in that priority order. No
+  `DATABASE_URL` needed on Vercel anymore.
+- **Scheduler unit tests** — the IST clock conversion, peak windows, city-slice
+  rotation, cooldown gating and the Sunday calendar are pure functions covered
+  by `tests/unit/scheduler.test.ts`; the E2E harness gained an ops-plane phase
+  that boots the production build and asserts `/health` + tick auth + gating.
 
 ## What's new in v3.2 — Turso permanence, hard refresh, predictive alerts, digests
 
@@ -193,7 +226,10 @@ Next.js 16 (App Router, TS, Tailwind 4, shadcn/ui, framer-motion, recharts)
 ├── src/lib/push-client.ts        browser push plumbing (SW registration, subscribe/unsubscribe)
 ├── src/lib/refresher.ts          staggered background refresh loop for long-running hosts
 ├── src/lib/rate-limit.ts         sliding-window rate limiter (per account / per IP)
-├── src/lib/db.ts                 Prisma + SQLite bootstrap (users, family, caches, alerts)
+├── src/lib/scheduler.ts          BUILT-IN ops scheduler: IST windows + calendar gating,
+│                                 claim-then-run job state (driven by one external ping)
+├── src/lib/db.ts                 Prisma bootstrap (users, family, caches, alerts)
+│                                 honours DATABASE_URL / TURSO_* / LIBSQL_* aliases
 ├── src/app/api/air-quality       served from the backend cache, enriched with analytics
 ├── src/app/api/compare           served from the backend cache (1 upstream call per grid)
 ├── src/app/api/geocode           locality search, cached 24 h
@@ -203,10 +239,14 @@ Next.js 16 (App Router, TS, Tailwind 4, shadcn/ui, framer-motion, recharts)
 ├── src/app/api/ai-insights       situation / health / compare analyses — persistent cache
 ├── src/app/api/asr               voice-to-text (Gemini audio understanding or Whisper)
 ├── src/app/api/alerts            Web Push subscriptions (GET key / POST / DELETE) + /test
+├── src/app/health                PUBLIC ops status: DB + AI + scheduler jobs; each
+│                                 ping triggers one throttled scheduler tick
+├── src/app/api/cron/tick         authenticated scheduler tick (Bearer $CRON_SECRET
+│                                 or ?key=) — runs only the jobs currently due
 ├── src/app/api/cron/prefetch     cache warmer: cities + member locations + briefings + alerts
 ├── src/app/api/family            Prisma CRUD with per-member alertThreshold
 ├── public/sw.js                  service worker: push events → system notifications
-└── vercel.json                   cron schedule (06:00 & 17:30 IST, expressed in UTC)
+└── vercel.json                   backup crons (06:00 IST daily + Sunday 09:00 IST, in UTC)
 ```
 
 **The data path.** Routes call `data-store`, never Open-Meteo. `data-store` reads
@@ -254,7 +294,12 @@ docker run -p 3000:3000 aeroguard-ai
    - optional: `AUTH_SECRET` (32+ random chars), `CRON_SECRET` (long random string —
      Vercel sends it as a Bearer token to the cron endpoints), `AI_API_KEY` if you
      prefer an OpenAI-compatible provider
-   - ⚠️ do **not** add `DATABASE_URL` unless you switch to a hosted DB
+   - for a permanent database, the EASIEST path is the Turso **integration**:
+     Vercel dashboard → *Storage* → *Turso* → connect it to this project. It
+     injects `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` itself and the app starts
+     using the hosted database with ZERO extra variables (classic
+     `DATABASE_URL` / `DATABASE_AUTH_TOKEN` also work — all alias sets are
+     honoured)
 3. **Check the Functions Region** (Project → *Settings → Functions*) — keep it on a
    **United States** region (default: Washington, D.C. `iad1`). Google's Gemini API
    rejects requests from some host regions with *"User location is not supported for
@@ -264,13 +309,15 @@ docker run -p 3000:3000 aeroguard-ai
 
 **Note on serverless storage:** Vercel functions have a read-only filesystem, so
 the SQLite file lives in `/tmp` per warm instance — family data resets on recycle.
-**Recommended fix (v3.2): keep Turso.** Create a free database at
-[turso.tech](https://turso.tech) (`turso db create aeroguard --location ncr`), then
-set in Vercel:
+**Recommended fix (v3.2+): keep Turso.** Either connect the Vercel × Turso
+integration (Storage → Turso → Connect — zero variables to set, see above), or
+create a free database manually at [turso.tech](https://turso.tech)
+(`turso db create aeroguard --location ncr`) and set in Vercel:
 
 ```bash
 DATABASE_URL="libsql://aeroguard-<org>.turso.io"
 DATABASE_AUTH_TOKEN="<turso db tokens create aeroguard>"
+# or simply rely on the integration's TURSO_DATABASE_URL / TURSO_AUTH_TOKEN
 ```
 
 Family data + every backend cache (air snapshots, AI answers, push subscriptions)
@@ -303,8 +350,9 @@ shipped to the browser. Rules that keep it that way:
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `AUTH_SECRET` | recommended | Random string (32+ chars) — keys session cookies + AES-256-GCM field encryption (family names, conditions, emails, channels). Generate: `openssl rand -base64 48` |
-| `DATABASE_URL` | no | Local: SQLite `file:` URL (defaults to `<project>/db/custom.db`). Hosted: `libsql://…` Turso URL → permanent storage (see the serverless note above) |
-| `DATABASE_AUTH_TOKEN` | no | Turso auth token for the `libsql://` DATABASE_URL (or embed it as `?authToken=…`) |
+| `DATABASE_URL` | no | Local: SQLite `file:` URL (defaults to `<project>/db/custom.db`). Hosted: `libsql://…` Turso URL → permanent storage. On Vercel the Turso **integration** names work automatically — see the next two rows |
+| `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | no | What the **Vercel × Turso integration** injects (Storage → Turso → Connect). Accepted as-is — with these set, no `DATABASE_URL` is needed |
+| `DATABASE_AUTH_TOKEN` / `LIBSQL_*` | no | Classic manual-setup names (`DATABASE_URL` + `DATABASE_AUTH_TOKEN`) and legacy libSQL aliases — all honoured, priority: `DATABASE_URL` → `TURSO_DATABASE_URL` → `LIBSQL_URL` |
 | `GEMINI_API_KEY` | no | **recommended** — native Google Gemini key ([AI Studio](https://aistudio.google.com/apikey), free tier) → AI chat, briefing, insights, voice. Aliases `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` |
 | `GEMINI_MODEL` | no | pin one Gemini model; otherwise the best Flash model is **auto-negotiated** from the key (ListModels, 30-min cache, sticky winner) |
 | `GEMINI_BASE_URL` | no | advanced — custom Gemini-compatible endpoint base; useful as a relay when the host region is geo-blocked |
@@ -314,7 +362,7 @@ shipped to the browser. Rules that keep it that way:
 | `AI_BASE_URL` | no | provider base URL (default `https://api.openai.com/v1`) |
 | `AI_MODEL` | no | chat model (default `gpt-4o-mini`) |
 | `AI_ASR_MODEL` | no | speech-to-text model (default `whisper-1`) |
-| `CRON_SECRET` | no | when set, every `/api/cron/*` endpoint requires `Authorization: Bearer <secret>` (Vercel Cron sends exactly this; the ops GitHub Action reuses it) |
+| `CRON_SECRET` | no | when set, `/api/cron/tick` + every `/api/cron/*` endpoint requires `Authorization: Bearer <secret>` (Vercel Cron sends exactly this; `?key=<secret>` also accepted for headerless pingers) |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | no | opt-in **global** rate limiter across all instances (Upstash REST, free tier works) — without it the limiter is per-instance in-memory |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | no | deployment-wide Telegram fallback for alerts when no browser device is reachable |
 | `ALERT_CONTACT` | no | contact URI included in Web Push VAPID headers (`mailto:` or `https:`) |
@@ -364,25 +412,66 @@ GEMINI_API_KEY=your-key node scripts/verify-gemini.mjs
 6. **Refresh buttons**: *Refresh* re-asks the backend store (upstream untouched);
    *Hard Refresh* makes the backend re-pull the source and update its own
    database before answering.
-7. **Cron schedule** (`vercel.json`, UTC): `30 0 * * *` = 06:00 IST and
-   `0 12 * * *` = 17:30 IST warm-ups; `30 3 * * 0` = Sunday 09:00 IST digest.
-   The 15-minute AQI heartbeat runs from GitHub Actions (`ops.yml`) because Hobby
-   plan Vercel crons cannot run sub-daily.
+7. **Cron schedule** — everything is built in (`src/lib/scheduler.ts`), scheduled
+   in IST: the AQI heartbeat every 12 min, AI warming inside the 05:30-10:30 &
+   16:00-21:30 IST peak windows, the Sunday 09:00 IST digest. A single external
+   ping (see the next section) drives it; `vercel.json` adds UTC backup crons
+   (`30 0 * * *` = 06:00 IST prefetch, `30 3 * * 0` = Sunday 09:00 IST digest).
 
-### Scheduled jobs & CI configuration
+### Scheduled jobs without GitHub Actions minutes (set up once, 3 minutes)
+
+Every background job is already inside the app, scheduled on IST wall-clock and
+the calendar. The deployment only needs SOMEONE to ping it every few minutes —
+any free monitoring service works. Pick ONE of the two URLs below:
+
+| URL | Auth | What you get |
+| --- | --- | --- |
+| `https://<app>.vercel.app/health` | none (public) | status JSON + background tick (throttled to one per 55 s); `503` = DB down, so it doubles as uptime monitoring |
+| `https://<app>.vercel.app/api/cron/tick` | `Authorization: Bearer $CRON_SECRET` or `?key=$CRON_SECRET` | same jobs, synchronous full per-job report |
+
+**Recommended: cron-job.org** (free, supports custom headers, 1-minute
+precision):
+
+1. Sign up at <https://cron-job.org> (free) → Dashboard → **Create cronjob**.
+2. **URL**: `https://<app>.vercel.app/api/cron/tick`.
+3. **Schedule**: every 5 minutes ("Every 5 minutes" preset) — anything from 1
+   to 15 minutes works; the app decides what is actually due.
+4. **Advanced → Header** (under Request headers): name `Authorization`, value
+   `Bearer <your CRON_SECRET value>`.
+5. Save and enable. Open **History** after a few minutes — you should see
+   `200 OK` responses with the tick report.
+
+**Alternative: UptimeRobot** (free, no custom headers needed): Add New Monitor →
+HTTP(s) → URL `https://<app>.vercel.app/health` → interval 5 minutes. The public
+health route self-throttles, so a headerless pinger is safe. Its uptime alerts
+also email you when the database is unreachable (health returns 503).
+
+The built-in jobs then run on IST time no matter when the pings arrive:
+
+| Job | IST schedule | What it does |
+| --- | --- | --- |
+| `aqi-refresh` | every 12 min | refreshes recent places + rotating city slice + member locations into the backend DB, then evaluates threshold + predictive alerts (Web Push → Telegram fallback) |
+| `ai-briefings` | 05:30-10:30 & 16:00-21:30 IST, ≥2.5 h apart | bakes Gemini briefings for the worst cities before the pollution peaks (≤3 fresh generations per run, governor-paced) |
+| `ai-verdicts` | same windows | pre-warms compare-page AI verdicts (≤2/run) |
+| `weekly-digest` | Sunday ≥ 09:00 IST | per-member weekly exposure digest push (idempotent per ISO week) |
+
+`vercel.json` keeps two UTC-scheduled Vercel Cron BACKUPS (signed with
+`$CRON_SECRET` automatically; Hobby plan allows exactly these two):
+`00:30 UTC` = 06:00 IST daily prefetch · `03:30 UTC Sunday` = 09:00 IST digest.
+
+### CI & manual ops
 
 One-time setup on GitHub (repo Settings → Secrets and variables → Actions):
 
-- **Variable** `APP_URL` — your deployment base URL (`https://<app>.vercel.app`)
-- **Secret** `CRON_SECRET` — same value as the Vercel environment variable
 - Optional (preview PR check): **Secret** `VERCEL_TOKEN`, **Variables**
   `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`
+- Optional (manual fire-drill): **Variable** `APP_URL` + **Secret** `CRON_SECRET`
 
-With those set: `ops.yml` refreshes the AQI database every 15 minutes, warms the
-pre-peak cache twice daily, runs the Sunday digest, and `preview.yml` asserts
-`/api/ai-status` on every PR's Vercel preview. Without them the workflows skip
-cleanly (forks stay green). `ci.yml` always runs the unit suite, the production
-build and the E2E harness.
+`ci.yml` runs the unit suite, the production build and the E2E harness on every
+push and PR; `preview.yml` asserts `/api/ai-status` on every PR's Vercel
+preview; `ops.yml` is a MANUAL fire-drill now (Actions tab → Run workflow →
+choose tick / refresh-aqi / prefetch / weekly-digest) — scheduled minutes are
+never consumed.
 
 ### Tests
 
@@ -393,18 +482,20 @@ npm test            # unit tests: auth crypto, sessions, CPCB engine, analytics,
                     # threshold + predictive crossing engine, weekly digest,
                     # fallback channels, briefing engine, Gemini mapping & SSE
                     # parsing, model ranking, thinking config, provider selection,
-                    # quota governor, NLP copilot, client scheduler
+                    # quota governor, NLP copilot, client scheduler, IST ops
+                    # scheduler (clock conversion, peak windows, job gating)
 npm run build       # production build (standalone output)
 npm run e2e         # boots a mock Gemini API + the production build and
                     # verifies the whole AI pipeline end-to-end: model
                     # negotiation, caching, streaming chat, rate limiting,
-                    # fallback chains and fail-fast diagnostics
+                    # fallback chains, fail-fast diagnostics and the ops
+                    # plane (/health status + tick auth + job gating)
 ```
 
 CI (`.github/workflows/ci.yml`) runs `npm test`, `npm run build` and `npm run e2e`
 on every push and pull request; `preview.yml` asserts `/api/ai-status` on every
-PR's Vercel preview; `ops.yml` schedules the background AQI refresh, pre-peak
-warm-ups and the Sunday digest.
+PR's Vercel preview; `ops.yml` stays available as a manual fire-drill — no
+scheduled minutes.
 
 ## Data & scale honesty
 

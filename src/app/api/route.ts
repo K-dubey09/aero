@@ -8,7 +8,8 @@ export const dynamic = 'force-dynamic'
 /**
  * API index + health snapshot. A one-glance answer to "is the AI layer
  * configured, which model is answering, and what is cached?" — without
- * spending a single model call.
+ * spending a single model call. For the full ops picture (database, built-in
+ * scheduler jobs, IST schedule) see /health.
  */
 export async function GET() {
   const info = aiProviderInfo()
@@ -16,7 +17,7 @@ export async function GET() {
   return NextResponse.json(
     {
       name: 'AeroGuard API',
-      version: '2.5.0',
+      version: '3.4.0',
       status: 'ok',
       ai: {
         provider: info.provider,
@@ -27,6 +28,11 @@ export async function GET() {
       },
       cache: cacheStats(),
       rateLimits: Object.fromEntries(Object.entries(AI_LIMITS).map(([k, v]) => [k, `${v.limit}/5min`])),
+      ops: {
+        health: '/health (public status + self-scheduling tick)',
+        schedulerTick: '/api/cron/tick (Authorization: Bearer $CRON_SECRET or ?key=)',
+        aiStatus: '/api/ai-status',
+      },
     },
     { headers: { 'Cache-Control': 'no-store' } },
   )
