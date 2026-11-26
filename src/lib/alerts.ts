@@ -218,7 +218,7 @@ export interface AlertRunResult {
   sent: number
   /** trend-based predictive alerts delivered ("crossing your limit in ~N h") */
   predicted: number
-  /** messages delivered through Telegram/WhatsApp when the browser was unreachable */
+  /** messages delivered through Telegram when the browser was unreachable */
   channelFallbacks: number
   skippedNoData: number
   details: Array<{ member: string; aqi: number; threshold: number; delivered: number }>
@@ -231,7 +231,7 @@ async function channelsForUser(userId: string): Promise<ChannelTarget[]> {
     if (!rows.length) return []
     const { decryptField } = await import('./crypto')
     return rows
-      .filter((r) => r.kind === 'telegram' || r.kind === 'whatsapp')
+      .filter((r) => r.kind === 'telegram')
       .map((r) => ({ kind: r.kind as ChannelTarget['kind'], target: decryptField(r.target) }))
       .filter((t) => Boolean(t.target))
   } catch {
@@ -246,7 +246,7 @@ interface DispatchOutcome {
 
 /**
  * Deliver one alert: Web Push to every device first; when NO device received
- * it (browser closed / no subscriber), the Telegram/WhatsApp fallback fires.
+ * it (browser closed / no subscriber), the Telegram fallback fires.
  */
 async function dispatchAlert(userId: string, payload: { title: string; body: string; url?: string; tag?: string }): Promise<DispatchOutcome> {
   const delivered = await sendUserPush(userId, payload)
@@ -296,7 +296,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
 
       // read the snapshot from the backend cache ONLY — no upstream calls
       const snap = await db.dataCache.findUnique({ where: { key: airCacheKey(member.locLat!, member.locLon!) } })
-      if (!snap || now - Number(snap.updatedAt) > MAX_SNAPSHOT_AGE_MS) {
+      if (!snap || now - (Date.parse(snap.updatedAt) || 0) > MAX_SNAPSHOT_AGE_MS) {
         result.skippedNoData++
         continue
       }
@@ -327,7 +327,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
           where: { memberId: member.id, kind: 'predictive' },
           orderBy: { sentAt: 'desc' },
         })
-        const lastPredictiveAt = lastPredictive ? Number(lastPredictive.sentAt) : null
+        const lastPredictiveAt = lastPredictive ? (Date.parse(lastPredictive.sentAt) || null) : null
         if (lastPredictiveAt == null || now - lastPredictiveAt >= PREDICTIVE_COOLDOWN_MS) {
           const text = predictiveAlertText(name, crossing, member.alertThreshold!, place)
           const out = await dispatchAlert(member.userId, {
@@ -346,7 +346,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
               aqi: Math.round(crossing.aqi),
               threshold: member.alertThreshold!,
               kind: 'predictive',
-              sentAt: BigInt(now),
+              sentAt: new Date(now).toISOString(),
             },
           })
         }
@@ -357,7 +357,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
         where: { memberId: member.id, kind: 'threshold' },
         orderBy: { sentAt: 'desc' },
       })
-      const lastSentAt = last ? Number(last.sentAt) : null
+      const lastSentAt = last ? (Date.parse(last.sentAt) || null) : null
       if (!shouldAlert(aqi, member.alertThreshold!, lastSentAt, now)) continue
 
       const text = alertText(name, Math.round(aqi), member.alertThreshold!, place)
@@ -378,7 +378,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
           aqi: Math.round(aqi),
           threshold: member.alertThreshold!,
           kind: 'threshold',
-          sentAt: BigInt(now),
+          sentAt: new Date(now).toISOString(),
         },
       })
     }

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import {
   formatChannelMessage,
   telegramEnvConfigured,
-  whatsappEnvConfigured,
   hasChannelTargets,
   deliverToChannels,
   type ChannelTarget,
@@ -12,9 +11,6 @@ import {
 beforeEach(() => {
   delete process.env.TELEGRAM_BOT_TOKEN
   delete process.env.TELEGRAM_CHAT_ID
-  delete process.env.WHATSAPP_TOKEN
-  delete process.env.WHATSAPP_PHONE_NUMBER_ID
-  delete process.env.WHATSAPP_RECIPIENT
 })
 
 test('formatChannelMessage is plain text with a signature', () => {
@@ -29,10 +25,8 @@ test('env gating reports exactly what is configured', () => {
   assert.equal(telegramEnvConfigured(), false, 'token alone is not enough')
   process.env.TELEGRAM_CHAT_ID = 'c'
   assert.equal(telegramEnvConfigured(), true)
-  assert.equal(whatsappEnvConfigured(), false)
-  process.env.WHATSAPP_TOKEN = 't'
-  process.env.WHATSAPP_PHONE_NUMBER_ID = 'p'
-  assert.equal(whatsappEnvConfigured(), true)
+  delete process.env.TELEGRAM_BOT_TOKEN
+  delete process.env.TELEGRAM_CHAT_ID
 })
 
 test('hasChannelTargets mirrors the account channel list', () => {

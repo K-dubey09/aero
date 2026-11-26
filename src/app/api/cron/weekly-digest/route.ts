@@ -9,7 +9,7 @@ export const maxDuration = 60
  *
  * vercel.json schedules this Sunday 09:00 IST (03:30 UTC) and the ops GitHub
  * Action retries it as a backup. Every family member with a location gets one
- * push (plus the Telegram/WhatsApp fallback) summarising the week they had:
+ * push (plus the Telegram fallback) summarising the week they had:
  * average AQI, worst and cleanest day, days above their personal limit.
  *
  * Idempotent per ISO week — double scheduling is harmless.

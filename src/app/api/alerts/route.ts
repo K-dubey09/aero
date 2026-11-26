@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
     await ensureSchema()
     await db.pushSubscription.upsert({
       where: { endpoint },
-      create: { id: randomUUID(), userId: session.uid, endpoint, p256dh, auth, createdAt: BigInt(Date.now()) },
+      create: { id: randomUUID(), userId: session.uid, endpoint, p256dh, auth, createdAt: new Date().toISOString() },
       update: { userId: session.uid, p256dh, auth },
     })
     const devices = await db.pushSubscription.count({ where: { userId: session.uid } })

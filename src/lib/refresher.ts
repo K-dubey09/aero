@@ -23,7 +23,7 @@ const IS_SERVERLESS =
   process.env.NETLIFY === 'true' ||
   process.env.CF_PAGES === '1'
 
-const INTERVAL_MS = 5 * 60_000
+const INTERVAL_MS = 12 * 60_000 // 10-15 minute freshness policy (with the cron heartbeat covering cold instances)
 const MAX_KEYS_PER_TICK = 30
 const STAGGER_MS = 250 // spread refreshes so they never fire as a burst
 

@@ -33,7 +33,7 @@ export async function dbAiGet(key: string, ttlMs: number): Promise<AiEnvelope | 
     if (!row) return null
     const env = JSON.parse(row.payload) as AiEnvelope
     if (!env || typeof env.text !== 'string' || !env.text.trim()) return null
-    return { ...env, ts: Number(row.updatedAt) }
+    return { ...env, ts: Date.parse(row.updatedAt) || 0 }
   } catch (err) {
     console.warn('[ai-store] read failed:', err instanceof Error ? err.message : err)
     return null
@@ -47,8 +47,9 @@ export async function dbAiGetStale(key: string, staleMs: number): Promise<AiEnve
     if (!row) return null
     const env = JSON.parse(row.payload) as AiEnvelope
     if (!env || typeof env.text !== 'string' || !env.text.trim()) return null
-    if (Date.now() - Number(row.updatedAt) > staleMs) return null
-    return { ...env, ts: Number(row.updatedAt) }
+    const ts = Date.parse(row.updatedAt) || 0
+    if (Date.now() - ts > staleMs) return null
+    return { ...env, ts }
   } catch (err) {
     console.warn('[ai-store] stale read failed:', err instanceof Error ? err.message : err)
     return null
@@ -60,11 +61,11 @@ export async function dbAiPut(key: string, text: string, opts: { degraded?: bool
   try {
     await ensureSchema()
     const payload = JSON.stringify({ text, degraded: opts.degraded ?? false, model: opts.model ?? '' } satisfies Omit<AiEnvelope, 'ts'>)
-    const now = Date.now()
+    const updatedAt = new Date().toISOString()
     await db.aiCache.upsert({
       where: { key },
-      create: { key, payload, updatedAt: BigInt(now) },
-      update: { payload, updatedAt: BigInt(now) },
+      create: { key, payload, updatedAt },
+      update: { payload, updatedAt },
     })
   } catch (err) {
     console.warn('[ai-store] write failed:', err instanceof Error ? err.message : err)

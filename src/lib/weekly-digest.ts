@@ -9,7 +9,7 @@
  *   - how many days sat in Poor-or-worse air / above the member's own limit
  *   - a one-line next-week posture derived from the current trend
  *
- * Delivered through Web Push first, then the Telegram/WhatsApp fallback.
+ * Delivered through Web Push first, then the Telegram fallback.
  * The run is idempotent per ISO week (Setting "digest:lastRun") and per
  * member (AlertLog kind='digest', 6-day cooldown).
  *
@@ -98,7 +98,7 @@ async function channelsForUser(userId: string): Promise<ChannelTarget[]> {
     const rows = await db.alertChannel.findMany({ where: { userId } })
     const { decryptField } = await import('./crypto')
     return rows
-      .filter((r) => r.kind === 'telegram' || r.kind === 'whatsapp')
+      .filter((r) => r.kind === 'telegram')
       .map((r) => ({ kind: r.kind as ChannelTarget['kind'], target: decryptField(r.target) }))
       .filter((t) => Boolean(t.target))
   } catch {
@@ -145,7 +145,7 @@ export async function runWeeklyDigest(now = Date.now()): Promise<DigestRunResult
         where: { memberId: row.id, kind: 'digest' },
         orderBy: { sentAt: 'desc' },
       })
-      if (lastDigest && now - Number(lastDigest.sentAt) < 6 * 24 * 60 * 60_000) continue
+      if (lastDigest && now - (Date.parse(lastDigest.sentAt) || 0) < 6 * 24 * 60 * 60_000) continue
 
       const snap = await db.dataCache.findUnique({ where: { key: airCacheKey(row.locLat, row.locLon) } })
       if (!snap) continue
@@ -189,7 +189,7 @@ export async function runWeeklyDigest(now = Date.now()): Promise<DigestRunResult
           aqi: summary.avgAqi,
           threshold: threshold ?? 0,
           kind: 'digest',
-          sentAt: BigInt(now),
+          sentAt: new Date(now).toISOString(),
         },
       })
     }

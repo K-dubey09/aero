@@ -37,7 +37,7 @@ model FamilyMember {
 model DataCache {
   key       String   @id
   payload   String // JSON snapshot (air quality, compare grid, geocode results)
-  updatedAt BigInt // epoch millis (SQLite INTEGER is 64-bit)
+  updatedAt String // ISO timestamp — libSQL/Turso reports numeric columns back as REAL through Hrana, which breaks Prisma's integer deserialisation; ISO text sorts and compares correctly
 }
 
 /// Backend-owned cache of AI outputs (briefings, insights, first-turn chats).
@@ -45,7 +45,7 @@ model DataCache {
 model AiCache {
   key       String   @id
   payload   String // JSON: { text, degraded, model, aqiBand }
-  updatedAt BigInt // epoch millis
+  updatedAt String // ISO timestamp (see DataCache note)
 }
 
 /// Simple key/value settings table (VAPID push keys, refresher bookkeeping).
@@ -61,7 +61,7 @@ model PushSubscription {
   endpoint  String   @unique
   p256dh    String
   auth      String
-  createdAt BigInt
+  createdAt String // ISO timestamp (see DataCache note)
 
   @@index([userId])
 }
@@ -73,7 +73,7 @@ model AlertLog {
   memberId  String
   aqi       Int
   threshold Int
-  sentAt    BigInt
+  sentAt    String // ISO timestamp (see DataCache note)
 
   kind      String   @default("threshold") // threshold | predictive | digest
 

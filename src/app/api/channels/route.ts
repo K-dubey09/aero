@@ -2,23 +2,23 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db, ensureSchema } from '@/lib/db'
 import { getSessionUser } from '@/lib/auth'
 import { decryptField, encryptField } from '@/lib/crypto'
-import { telegramEnvConfigured, whatsappEnvConfigured } from '@/lib/messaging'
+import { telegramEnvConfigured } from '@/lib/messaging'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
 /**
- * Alert fallback channels (Telegram / WhatsApp) for the signed-in account.
+ * Alert fallback channels (Telegram) for the signed-in account.
  *
  * Web Push reaches a device only while a browser subscription exists — when
  * the browser is closed, alerts fall back to these channels. Targets are
  * stored as AES-256-GCM ciphertext, same as every other personal field.
  *
  *   GET            → the account's channels (masked for display) + env status
- *   POST {kind, target} → add/replace a channel ('telegram' | 'whatsapp')
+ *   POST {kind, target} → add/replace a channel ('telegram')
  *   DELETE ?id=    → remove one channel
  */
-const KINDS = ['telegram', 'whatsapp'] as const
+const KINDS = ['telegram'] as const
 
 /** Mask a chat id / phone number for display: keep the last 4 characters. */
 function mask(s: string): string {
@@ -41,7 +41,6 @@ export async function GET(req: NextRequest) {
     })),
     env: {
       telegram: telegramEnvConfigured(), // deployment-wide default chat active
-      whatsapp: whatsappEnvConfigured(), // WhatsApp Cloud API credentials active
     },
   })
 }
@@ -53,10 +52,10 @@ export async function POST(req: NextRequest) {
   const kind = body?.kind
   const target = (body?.target ?? '').trim()
   if (!kind || !(KINDS as readonly string[]).includes(kind)) {
-    return NextResponse.json({ error: 'kind must be "telegram" or "whatsapp"' }, { status: 400 })
+    return NextResponse.json({ error: 'kind must be "telegram"' }, { status: 400 })
   }
   if (!target || target.length > 64) {
-    return NextResponse.json({ error: 'Provide the chat id (Telegram) or phone number with country code (WhatsApp)' }, { status: 400 })
+    return NextResponse.json({ error: 'Provide your numeric Telegram chat id' }, { status: 400 })
   }
 
   await ensureSchema()

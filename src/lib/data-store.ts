@@ -24,18 +24,20 @@ const prismaStore: KvStore = {
     await ensureSchema()
     const row = await db.dataCache.findUnique({ where: { key } })
     if (!row) return null
-    // kv-cache speaks in {v, at} envelopes; the table stores payload + epoch
-    // (updatedAt is a BigInt column — convert to millis number for the engine)
-    return JSON.stringify({ v: JSON.parse(row.payload), at: Number(row.updatedAt) })
+    // kv-cache speaks in {v, at} envelopes; the table stores payload + ISO
+    // timestamp (converted to millis for the engine; see db.ts for why TEXT)
+    const at = Date.parse(row.updatedAt)
+    return JSON.stringify({ v: JSON.parse(row.payload), at: Number.isFinite(at) ? at : 0 })
   },
   async put(key, value) {
     await ensureSchema()
     const env = JSON.parse(value) as { v: unknown; at: number }
     const payload = JSON.stringify(env.v)
+    const updatedAt = new Date(Number.isFinite(env.at) ? env.at : Date.now()).toISOString()
     await db.dataCache.upsert({
       where: { key },
-      create: { key, payload, updatedAt: BigInt(env.at) },
-      update: { payload, updatedAt: BigInt(env.at) },
+      create: { key, payload, updatedAt },
+      update: { payload, updatedAt },
     })
   },
 }

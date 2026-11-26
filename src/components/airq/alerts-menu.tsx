@@ -13,7 +13,7 @@ import type { AlertConfig } from '@/lib/airq-client'
 
 interface ChannelRow {
   id: string
-  kind: 'telegram' | 'whatsapp'
+  kind: 'telegram'
   masked: string
 }
 
@@ -31,8 +31,8 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
   const [push, setPush] = useState<PushStatus | null>(null)
   const [pushBusy, setPushBusy] = useState(false)
   const [channels, setChannels] = useState<ChannelRow[] | null>(null)
-  const [channelEnv, setChannelEnv] = useState<{ telegram: boolean; whatsapp: boolean } | null>(null)
-  const [channelKind, setChannelKind] = useState<'telegram' | 'whatsapp'>('telegram')
+  const [channelEnv, setChannelEnv] = useState<{ telegram: boolean } | null>(null)
+  const [channelKind, setChannelKind] = useState<'telegram'>('telegram')
   const [channelTarget, setChannelTarget] = useState('')
   const [channelBusy, setChannelBusy] = useState(false)
   const cat = categoryFor(config.threshold)
@@ -50,7 +50,7 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
     try {
       const res = await fetch('/api/channels', { cache: 'no-store' })
       if (!res.ok) return
-      const json = (await res.json()) as { channels?: ChannelRow[]; env?: { telegram: boolean; whatsapp: boolean } }
+      const json = (await res.json()) as { channels?: ChannelRow[]; env?: { telegram: boolean } }
       setChannels(json.channels ?? [])
       setChannelEnv(json.env ?? null)
     } catch {
@@ -75,7 +75,7 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
         toast.error(json.error ?? 'Could not save the channel.')
         return
       }
-      toast.success(`${channelKind === 'telegram' ? 'Telegram' : 'WhatsApp'} backup channel saved (encrypted).`)
+      toast.success('Telegram backup channel saved (encrypted).')
       setChannelTarget('')
       void loadChannels()
     } catch {
@@ -223,19 +223,19 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
           )}
         </div>
 
-        {/* ---- backup channel (Telegram / WhatsApp) — fires when no browser is reachable ---- */}
+        {/* ---- backup channel (Telegram) — fires when no browser is reachable ---- */}
         <div className="mt-4 border-t pt-3">
           <div className="flex items-center justify-between mb-1">
             <div className="flex items-center gap-2">
               <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
               <p className="text-xs font-semibold">Backup channel</p>
             </div>
-            {channelEnv && (channelEnv.telegram || channelEnv.whatsapp) ? (
+            {channelEnv && channelEnv.telegram ? (
               <span className="text-[10px] text-primary">server channel active</span>
             ) : null}
           </div>
           <p className="text-[11px] text-muted-foreground leading-snug mb-2">
-            When no subscribed device can be reached, threshold alerts fall back to Telegram or WhatsApp. Sign in to save yours.
+            When no subscribed device can be reached, threshold alerts fall back to Telegram. Sign in to save yours.
           </p>
           {user ? (
             <>
@@ -249,7 +249,7 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
                         onClick={async () => {
                           await fetch(`/api/channels?id=${c.id}`, { method: 'DELETE' })
                           void loadChannels()
-                          toast.success(`${c.kind === 'telegram' ? 'Telegram' : 'WhatsApp'} channel removed.`)
+                          toast.success('Telegram channel removed.')
                         }}
                         aria-label={`Remove ${c.kind} channel`}
                       >
@@ -262,17 +262,16 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
               <div className="flex items-center gap-1.5">
                 <select
                   value={channelKind}
-                  onChange={(e) => setChannelKind(e.target.value as 'telegram' | 'whatsapp')}
+                  onChange={(e) => setChannelKind(e.target.value as 'telegram')}
                   className="h-7 rounded-md border bg-background px-1.5 text-xs"
                   aria-label="Backup channel type"
                 >
                   <option value="telegram">Telegram</option>
-                  <option value="whatsapp">WhatsApp</option>
                 </select>
                 <Input
                   value={channelTarget}
                   onChange={(e) => setChannelTarget(e.target.value)}
-                  placeholder={channelKind === 'telegram' ? 'chat id' : 'phone with +country'}
+                  placeholder="numeric chat id (@userinfobot)"
                   className="h-7 flex-1 text-xs mono"
                   inputMode="text"
                 />
@@ -288,7 +287,7 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
               </div>
             </>
           ) : (
-            <p className="text-[11px] text-muted-foreground">Sign in to attach a Telegram chat or WhatsApp number.</p>
+            <p className="text-[11px] text-muted-foreground">Sign in to attach a Telegram chat for browser-closed alerts.</p>
           )}
         </div>
       </PopoverContent>

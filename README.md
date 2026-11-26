@@ -1,6 +1,6 @@
 # AeroGuard AI — Air Quality Command Center
 
-**Hack2skill PromptWars · Main Challenge 06: Urban Air Quality Assistant · v3.0**
+**Hack2skill PromptWars · Main Challenge 06: Urban Air Quality Assistant · v3.3**
 
 AeroGuard AI is a mission-control style air-quality copilot for India. It turns live
 atmospheric model data (Open-Meteo CAMS) into CPCB-scale AQI, advanced analytics,
@@ -52,14 +52,29 @@ generated once and reused until the underlying data changes.
   `UPSTASH_REDIS_REST_TOKEN` and the AI budgets are enforced across every
   serverless instance (2 Redis commands per request; the in-memory tier stays as
   the instant first line and covers deployments without Redis).
-- **Alert fallback channels: Telegram / WhatsApp** — when no subscribed browser
-  device can be reached, alerts fall back to a Telegram bot chat or WhatsApp
-  Cloud API number (deployment-wide via env, per-account targets saved encrypted
-  from the alerts menu). Both adapters are free-tier friendly and no-op silently
-  when not configured.
+- **Alert fallback channel: Telegram** — when no subscribed browser device can
+  be reached, alerts fall back to a Telegram bot chat (deployment-wide via env,
+  per-account targets saved encrypted from the alerts menu). Free-tier friendly
+  and no-op silently when not configured.
 - **CI/CD hardened** — `ci.yml` fix (PR trigger), new `preview.yml` waits for the
   Vercel preview on every PR and **asserts `/api/ai-status`**, new `ops.yml`
   schedules the 15-minute AQI refresh, Sunday digest and pre-peak warm-ups.
+
+## What's new in v3.3 — Turso writes verified end-to-end, Telegram-only alerts
+
+- **Turso persistence actually works now** — on hosted libSQL the Hrana transport
+  surfaces numeric columns as REAL floats, which made every Prisma BigInt write
+  fail with P2023 ("number must be an integer"). All epoch columns now store ISO
+  text timestamps; existing caches/ledgers are upgraded in place (they are pure
+  caches — nothing user-owned is dropped). Verified against a live Turso database:
+  cold fetch → persist → warm ~15 ms reads → hard refresh → 20/20 cron refresh →
+  alert evaluation with the anti-spam ledger written and read back correctly.
+- **Telegram-only fallback** — the WhatsApp Cloud API path is removed (coming back
+  later); Telegram covers the browser-closed case with a 2-minute setup.
+- **Refresh interval aligned to the 10-15 minute policy** — the in-process
+  refresher now ticks every 12 min (was 5) alongside the 15-minute cron heartbeat.
+- **AlertLog index fixed** (`@@index([memberId, sentAt])` typo) and the schema
+  regenerated.
 
 ## What's new in v3.0 — backend-owned data, cron prefetch, push alerts, CI
 
@@ -302,7 +317,6 @@ shipped to the browser. Rules that keep it that way:
 | `CRON_SECRET` | no | when set, every `/api/cron/*` endpoint requires `Authorization: Bearer <secret>` (Vercel Cron sends exactly this; the ops GitHub Action reuses it) |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | no | opt-in **global** rate limiter across all instances (Upstash REST, free tier works) — without it the limiter is per-instance in-memory |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | no | deployment-wide Telegram fallback for alerts when no browser device is reachable |
-| `WHATSAPP_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_RECIPIENT` | no | WhatsApp Cloud API fallback (Meta free tier); per-account recipients can also be saved encrypted from the alerts menu |
 | `ALERT_CONTACT` | no | contact URI included in Web Push VAPID headers (`mailto:` or `https:`) |
 | `PORT` / `HOSTNAME` | no | standalone server binding (auto-set by most platforms) |
 
@@ -341,10 +355,10 @@ GEMINI_API_KEY=your-key node scripts/verify-gemini.mjs
    refresher all evaluate every member against the cached air data. A crossing
    sends a Web Push to all of the account's devices (6-hour anti-spam window per
    member); a **forecast crossing within 6 h** fires a predictive alert (12-hour
-   window). If no device can be reached, the Telegram/WhatsApp fallback fires.
-4. **Backup channel**: bell icon → *Backup channel* → save a Telegram chat id or
-   WhatsApp number (encrypted per account). Deployment-wide credentials come from
-   the env vars above.
+   window). If no device can be reached, the Telegram fallback fires.
+4. **Backup channel**: bell icon → *Backup channel* → save a Telegram chat id
+   (encrypted per account). Deployment-wide credentials come from the env vars
+   above.
 5. **Weekly digest**: every Sunday 09:00 IST each member receives their exposure
    summary (avg AQI, worst/cleanest day, days above their limit).
 6. **Refresh buttons**: *Refresh* re-asks the backend store (upstream untouched);

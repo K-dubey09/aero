@@ -159,21 +159,23 @@ export function ensureSchema(): Promise<void> {
       // v3.0 — backend-owned caches: the app serves users from THIS database
       // (never straight from the upstream APIs) so keys cannot be exhausted
       // by traffic and every refresh happens once, in the background.
-      // NOTE: epoch-millis columns are declared BIGINT (not INTEGER) — Prisma
-      // deserialises columns declared as INTEGER into 32-bit ints, which
-      // overflows on real timestamps.
+      // NOTE: epoch columns are declared TEXT and store ISO timestamps.
+      // libSQL/Turso reports numeric columns back as REAL through Hrana,
+      // which breaks Prisma's integer/BigInt deserialisation on every read
+      // (P2023 "number must be an integer"). ISO text sorts and compares
+      // correctly and works identically on local SQLite.
       await db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "DataCache" (
            "key"       TEXT     NOT NULL PRIMARY KEY,
            "payload"   TEXT     NOT NULL,
-           "updatedAt" BIGINT   NOT NULL
+           "updatedAt" TEXT     NOT NULL
          )`,
       )
       await db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "AiCache" (
            "key"       TEXT     NOT NULL PRIMARY KEY,
            "payload"   TEXT     NOT NULL,
-           "updatedAt" BIGINT   NOT NULL
+           "updatedAt" TEXT     NOT NULL
          )`,
       )
       await db.$executeRawUnsafe(
@@ -191,7 +193,7 @@ export function ensureSchema(): Promise<void> {
            "endpoint"  TEXT     NOT NULL,
            "p256dh"    TEXT     NOT NULL,
            "auth"      TEXT     NOT NULL,
-           "createdAt" BIGINT   NOT NULL
+           "createdAt" TEXT     NOT NULL
          )`,
       )
       await db.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "PushSubscription_endpoint_key" ON "PushSubscription"("endpoint")`)
@@ -207,13 +209,13 @@ export function ensureSchema(): Promise<void> {
            "aqi"       INTEGER  NOT NULL,
            "threshold" INTEGER  NOT NULL,
            "kind"      TEXT     NOT NULL DEFAULT 'threshold',
-           "sentAt"    BIGINT   NOT NULL
+           "sentAt"    TEXT     NOT NULL
          )`,
       )
       await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "AlertLog_member_idx" ON "AlertLog"("memberId", "sentAt")`)
 
       // v3.2 — alert delivery channels beyond the browser (browser-closed
-      // fallback): Telegram bot chats and WhatsApp Cloud API numbers.
+      // fallback): Telegram bot chats (more channels may follow).
       // "target" stores AES-256-GCM ciphertext (chat id / phone number).
       await db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "AlertChannel" (
@@ -233,24 +235,27 @@ export function ensureSchema(): Promise<void> {
         /* column already exists — expected on upgraded databases */
       }
 
-      // upgrade: databases created before v3.0.1 hold these tables with
-      // INTEGER-declared epoch columns (overflow on read). All four are pure
-      // caches / ledgers — dropping and recreating loses nothing that matters.
+      // upgrade: databases created before v3.3 hold these tables with
+      // INTEGER/BIGINT-declared epoch columns — on libSQL/Turso the Hrana
+      // transport surfaces such columns as REAL floats and every Prisma read
+      // or upsert fails with P2023 ("number must be an integer"). All four
+      // are pure caches / ledgers — dropping and recreating loses nothing
+      // that matters.
       for (const table of ['DataCache', 'AiCache', 'PushSubscription', 'AlertLog']) {
         const meta = (await db.$queryRawUnsafe<Array<{ sql?: string }>>(
           `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '${table}'`,
         )) as Array<{ sql?: string }>
         const ddl = meta[0]?.sql ?? ''
-        if (/\"\s*(updatedAt|createdAt|sentAt)\"\s+INTEGER/i.test(ddl)) {
+        if (/\"\s*(updatedAt|createdAt|sentAt)\"\s+(INTEGER|BIGINT|REAL|FLOAT)/i.test(ddl)) {
           await db.$executeRawUnsafe(`DROP TABLE "${table}"`)
           await db.$executeRawUnsafe(
             table === 'DataCache'
-              ? `CREATE TABLE "DataCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" BIGINT NOT NULL)`
+              ? `CREATE TABLE "DataCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" TEXT NOT NULL)`
               : table === 'AiCache'
-                ? `CREATE TABLE "AiCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" BIGINT NOT NULL)`
+                ? `CREATE TABLE "AiCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" TEXT NOT NULL)`
                 : table === 'PushSubscription'
-                  ? `CREATE TABLE "PushSubscription" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "endpoint" TEXT NOT NULL, "p256dh" TEXT NOT NULL, "auth" TEXT NOT NULL, "createdAt" BIGINT NOT NULL)`
-                  : `CREATE TABLE "AlertLog" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "memberId" TEXT NOT NULL, "aqi" INTEGER NOT NULL, "threshold" INTEGER NOT NULL, "kind" TEXT NOT NULL DEFAULT 'threshold', "sentAt" BIGINT NOT NULL)`,
+                  ? `CREATE TABLE "PushSubscription" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "endpoint" TEXT NOT NULL, "p256dh" TEXT NOT NULL, "auth" TEXT NOT NULL, "createdAt" TEXT NOT NULL)`
+                  : `CREATE TABLE "AlertLog" ("id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "memberId" TEXT NOT NULL, "aqi" INTEGER NOT NULL, "threshold" INTEGER NOT NULL, "kind" TEXT NOT NULL DEFAULT 'threshold', "sentAt" TEXT NOT NULL)`,
           )
         }
       }
