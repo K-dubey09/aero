@@ -1,18 +1,19 @@
 import path from 'path'
+import { existsSync } from 'fs'
 import { PrismaClient } from '@prisma/client'
 
 /**
- * Resolves the SQLite location without requiring a .env file:
- * - honours DATABASE_URL when set (use an absolute `file:` path in production
- *   containers for clarity)
+ * Resolves the SQLite location without requiring a correct .env file:
+ * - honours DATABASE_URL when set AND its directory actually exists (guards
+ *   against broken inherited environments pointing at missing paths — in that
+ *   case it warns and auto-resolves instead of crashing every request)
  * - serverless platforms (Vercel / Netlify / Lambda): only /tmp is writable
  *   and the repo's db/custom.db is not bundled into the lambda, so point the
  *   client at a writable temp file instead. Data lives for the warm instance
- *   (see ensureFamilySchema below) — use a hosted Postgres/Turso DATABASE_URL
- *   for permanent persistence.
- * - otherwise falls back to <current working directory>/db/custom.db, which is
- *   correct for dev (project root), `next start`, and the standalone build
- *   (the db/ folder is copied next to server.js).
+ *   (see ensureSchema) — set a hosted DATABASE_URL for permanence.
+ * - otherwise locates the bundled db file across every plausible base
+ *   directory, because the cwd differs between `next dev`, `next start`, the
+ *   standalone server and its worker processes.
  */
 const IS_SERVERLESS =
   process.env.VERCEL === '1' ||
@@ -21,14 +22,35 @@ const IS_SERVERLESS =
   process.env.CF_PAGES === '1'
 
 function resolveDatabaseUrl(): string {
-  if (process.env.DATABASE_URL) return process.env.DATABASE_URL
+  const explicit = process.env.DATABASE_URL
+  if (explicit) {
+    if (!explicit.startsWith('file:')) return explicit // postgres/mysql/etc. pass through
+    const filePath = explicit.slice(5)
+    if (existsSync(path.dirname(filePath))) return explicit
+    console.warn(
+      `[db] DATABASE_URL points into a missing directory ("${explicit}") — ` +
+      'ignoring it and auto-resolving the SQLite location instead.',
+    )
+  }
+
   if (IS_SERVERLESS) return 'file:/tmp/aeroguard-family.db'
+
+  const candidates = [
+    path.join(process.cwd(), 'db', 'custom.db'),
+    path.join(process.cwd(), '.next', 'standalone', 'db', 'custom.db'),
+    path.join(process.cwd(), '..', 'db', 'custom.db'),
+    path.join(process.cwd(), '..', '..', 'db', 'custom.db'),
+  ]
+  for (const c of candidates) {
+    if (existsSync(c)) return `file:${c}`
+  }
+  // nothing bundled — use the cwd copy; SQLite creates the file when the dir exists
   return `file:${path.join(process.cwd(), 'db', 'custom.db')}`
 }
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
-  familySchemaReady: Promise<void> | undefined
+  schemaReady: Promise<void> | undefined
 }
 
 export const db =
@@ -40,29 +62,85 @@ export const db =
 if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = db
 
 /**
- * Creates the FamilyMember table when it does not exist yet (serverless temp
- * databases start empty). Runs at most once per process; on failure the
- * promise is cleared so the next request retries.
+ * Creates every table the auth + family + saved-places features need and
+ * upgrades older databases in place (idempotent, safe to run concurrently).
+ *
+ * Personal-data columns (name, conditions, outdoorHabits, email, place
+ * labels) store AES-256-GCM ciphertext produced by src/lib/crypto.ts.
  */
-export function ensureFamilySchema(): Promise<void> {
-  if (!globalForPrisma.familySchemaReady) {
-    globalForPrisma.familySchemaReady = db
-      .$executeRawUnsafe(
+export function ensureSchema(): Promise<void> {
+  if (!globalForPrisma.schemaReady) {
+    globalForPrisma.schemaReady = (async () => {
+      // accounts — emailHash is the deterministic lookup key; emailEnc is the readable value
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "User" (
+           "id"           TEXT     NOT NULL PRIMARY KEY,
+           "emailHash"    TEXT     NOT NULL,
+           "emailEnc"     TEXT     NOT NULL,
+           "passwordHash" TEXT     NOT NULL,
+           "createdAt"    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+         )`,
+      )
+      await db.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "User_emailHash_key" ON "User"("emailHash")`)
+
+      // family members, owned by an account; legacy rows (userId='') belong to nobody
+      await db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "FamilyMember" (
            "id"            TEXT     NOT NULL PRIMARY KEY,
+           "userId"        TEXT     NOT NULL DEFAULT '',
            "name"          TEXT     NOT NULL,
            "ageGroup"      TEXT     NOT NULL DEFAULT 'adult',
            "conditions"    TEXT     NOT NULL DEFAULT '',
            "outdoorHabits" TEXT     NOT NULL DEFAULT '',
            "outdoorHours"  INTEGER  NOT NULL DEFAULT 2,
+           "locLabel"      TEXT,
+           "locLat"        REAL,
+           "locLon"        REAL,
            "createdAt"     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
          )`,
       )
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "FamilyMember_userId_idx" ON "FamilyMember"("userId")`)
+
+      // per-account saved places ("store their location in db too")
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "SavedLocation" (
+           "id"        TEXT     NOT NULL PRIMARY KEY,
+           "userId"    TEXT     NOT NULL,
+           "label"     TEXT     NOT NULL,
+           "lat"       REAL     NOT NULL,
+           "lon"       REAL     NOT NULL,
+           "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+         )`,
+      )
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SavedLocation_userId_idx" ON "SavedLocation"("userId")`)
+
+      // in-place upgrade for databases created before v2.3 (missing columns)
+      for (const stmt of [
+        `ALTER TABLE "FamilyMember" ADD COLUMN "userId" TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE "FamilyMember" ADD COLUMN "locLabel" TEXT`,
+        `ALTER TABLE "FamilyMember" ADD COLUMN "locLat" REAL`,
+        `ALTER TABLE "FamilyMember" ADD COLUMN "locLon" REAL`,
+      ]) {
+        try {
+          await db.$executeRawUnsafe(stmt)
+        } catch {
+          /* column already exists — expected on upgraded databases */
+        }
+      }
+
+      // privacy: rows created before the auth system have no owner and can
+      // never be displayed again — remove them instead of leaving plaintext
+      // family data lying around in the database file
+      await db.$executeRawUnsafe(`DELETE FROM "FamilyMember" WHERE "userId" = ''`)
+    })()
       .then(() => undefined)
       .catch((e) => {
-        globalForPrisma.familySchemaReady = undefined
+        globalForPrisma.schemaReady = undefined
         throw e
       })
   }
-  return globalForPrisma.familySchemaReady
+  return globalForPrisma.schemaReady
 }
+
+/** Back-compat alias used by the family routes. */
+export const ensureFamilySchema = ensureSchema

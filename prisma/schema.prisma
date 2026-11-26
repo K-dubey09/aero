@@ -7,12 +7,37 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model User {
+  id           String   @id @default(cuid())
+  emailHash    String   @unique // HMAC of the email — deterministic lookup without storing the address
+  emailEnc     String // AES-256-GCM ciphertext of the email
+  passwordHash String // scrypt: s1.<salt>.<hash>
+  createdAt    DateTime @default(now())
+}
+
 model FamilyMember {
   id            String   @id @default(cuid())
-  name          String
+  userId        String   @default("") // owning account — empty only for legacy pre-auth rows
+  name          String // encrypted at rest (AES-256-GCM)
   ageGroup      String   @default("adult")
-  conditions    String   @default("")
-  outdoorHabits String   @default("")
+  conditions    String   @default("") // encrypted at rest
+  outdoorHabits String   @default("") // encrypted at rest
   outdoorHours  Int      @default(2)
+  locLabel      String? // encrypted at rest — member's own location label
+  locLat        Float?
+  locLon        Float?
   createdAt     DateTime @default(now())
+
+  @@index([userId])
+}
+
+model SavedLocation {
+  id        String   @id @default(cuid())
+  userId    String
+  label     String // encrypted at rest
+  lat       Float
+  lon       Float
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }

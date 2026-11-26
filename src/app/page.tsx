@@ -12,6 +12,8 @@ import LocationPicker from '@/components/airq/location-picker'
 import AlertsMenu from '@/components/airq/alerts-menu'
 import ShareDialog from '@/components/airq/share-dialog'
 import ChatPanel from '@/components/airq/chat-panel'
+import AuthDialog from '@/components/airq/auth-dialog'
+import UserMenu from '@/components/airq/user-menu'
 import Dashboard from '@/components/airq/dashboard'
 import ForecastView from '@/components/airq/forecast-view'
 import CompareView from '@/components/airq/compare-view'
@@ -21,6 +23,7 @@ import { BriefingInput } from '@/components/airq/brief-card'
 import { CITIES } from '@/lib/aqi'
 import { locationKey, locationParams, type AirQualityData, type LocationSel } from '@/lib/airq-types'
 import { assessFamily, type MemberProfile } from '@/lib/health'
+import { fetchSession, fetchSavedPlaces, logout, savePlace, type SavedPlace, type SessionUser } from '@/lib/auth-client'
 import {
   AlertConfig, loadAlertConfig, loadLastAlertStamp, loadLocation, saveAlertConfig,
   saveLastAlertStamp, saveLocation, timeAgo, useNow,
@@ -53,18 +56,52 @@ export default function Home() {
   const [chatOpen, setChatOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [alertCfg, setAlertCfg] = useState<AlertConfig>({ enabled: false, threshold: 200 })
+  const [user, setUser] = useState<SessionUser | null>(null)
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>([])
+  const [authOpen, setAuthOpen] = useState(false)
   const loadRef = useRef('')
   const now = useNow(15000)
+
+  /* ---------- session ---------- */
+  const refreshFamily = useCallback(async () => {
+    try {
+      const res = await fetch('/api/family', { cache: 'no-store' })
+      if (res.status === 401) { setMembers([]); return }
+      const j = await res.json()
+      setMembers(j.members ?? [])
+    } catch { /* optional */ }
+  }, [])
+
+  const loadSavedPlaces = useCallback(async () => {
+    setSavedPlaces(await fetchSavedPlaces())
+  }, [])
 
   /* ---------- init ---------- */
   useEffect(() => {
     const savedLoc = loadLocation()
     if (savedLoc) setLoc(savedLoc)
     setAlertCfg(loadAlertConfig())
-    fetch('/api/family')
-      .then((r) => r.json())
-      .then((j) => setMembers(j.members ?? []))
-      .catch(() => { /* optional */ })
+    fetchSession().then((u) => {
+      setUser(u)
+      if (u) {
+        void refreshFamily()
+        void loadSavedPlaces()
+      }
+    })
+  }, [refreshFamily, loadSavedPlaces])
+
+  const onAuthed = useCallback((u: SessionUser) => {
+    setUser(u)
+    void refreshFamily()
+    void loadSavedPlaces()
+  }, [refreshFamily, loadSavedPlaces])
+
+  const onSignOut = useCallback(async () => {
+    await logout()
+    setUser(null)
+    setMembers([])
+    setSavedPlaces([])
+    toast.success('Signed out — your family data is safe and private')
   }, [])
 
   /* ---------- data loading ---------- */
@@ -119,6 +156,15 @@ export default function Home() {
     setLoc(l)
     saveLocation(l)
     toast.success(`Now watching ${l.name}`)
+    // signed-in users keep their places in the encrypted DB (private per account)
+    if (user) {
+      if (l.kind === 'city') {
+        const c = CITIES.find((x) => x.id === l.id)
+        if (c) void savePlace(l.name, c.lat, c.lon).then(loadSavedPlaces)
+      } else {
+        void savePlace(l.name, l.lat, l.lon).then(loadSavedPlaces)
+      }
+    }
   }
 
   const onAlertCfgChange = (cfg: AlertConfig) => {
@@ -162,12 +208,12 @@ export default function Home() {
 
   /* ---------- derived ---------- */
   const familyBanner = useMemo(() => {
-    if (!data || members.length === 0) return null
+    if (!user || !data || members.length === 0) return null
     return assessFamily(members, data.aqi, data.bestWindow?.pretty ?? null, {
       worsening: data.trend.direction === 'worsening',
       pm25: data.pollutants.find((p) => p.key === 'pm25')?.value ?? null,
     }).banner
-  }, [data, members])
+  }, [user, data, members])
 
   const briefingInput: BriefingInput | null = useMemo(() => {
     if (!data) return null
@@ -202,7 +248,7 @@ export default function Home() {
       })(),
       activities: data.analysis.activities.map((a) => `${a.key} ${a.verdictLabel}`).join(', '),
       members: members.length
-        ? members.map((m) => `${m.name} (${m.ageGroup}${m.conditions && m.conditions !== 'none' ? ', ' + m.conditions.split(',').join(', ') : ''}, ~${m.outdoorHours ?? 2}h outdoors)`).join('; ')
+        ? members.map((m) => `${m.name} (${m.ageGroup}${m.conditions && m.conditions !== 'none' ? ', ' + m.conditions.split(',').join(', ') : ''}${m.locLabel ? `, at ${m.locLabel === 'My location' ? 'your location' : m.locLabel}` : ''}, ~${m.outdoorHours ?? 2}h outdoors)`).join('; ')
         : undefined,
     }
   }, [data, members])
@@ -237,8 +283,9 @@ export default function Home() {
             )}
           </div>
           <div className="flex items-center gap-2">
-            <LocationPicker value={loc} onChange={changeLocation} />
+            <LocationPicker value={loc} onChange={changeLocation} savedPlaces={savedPlaces} />
             <AlertsMenu config={alertCfg} onChange={onAlertCfgChange} currentAqi={data?.aqi ?? null} locationName={data?.city.name ?? loc.name} />
+            <UserMenu user={user} onOpenSignIn={() => setAuthOpen(true)} onSignOut={onSignOut} />
             <Button variant="outline" size="icon" className="h-9 w-9" onClick={() => setShareOpen(true)} aria-label="Share AQI card" disabled={!data}>
               <Share2 className="h-4 w-4" aria-hidden />
             </Button>
@@ -321,11 +368,28 @@ export default function Home() {
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.22 }}
             >
-              {view === 'dashboard' && <Dashboard data={data} members={members} briefingInput={briefingInput} onOpenChat={() => setChatOpen(true)} />}
+              {view === 'dashboard' && (
+                <Dashboard
+                  data={data}
+                  members={members}
+                  briefingInput={briefingInput}
+                  onOpenChat={() => setChatOpen(true)}
+                  onOpenSignIn={() => setAuthOpen(true)}
+                  signedIn={Boolean(user)}
+                />
+              )}
               {view === 'forecast' && <ForecastView data={data} />}
               {view === 'compare' && <CompareView data={data} />}
               {view === 'health' && (
-                <HealthView data={data} members={members} onAdd={addMember} onUpdate={updateMember} onDelete={deleteMember} />
+                <HealthView
+                  data={data}
+                  members={members}
+                  user={user}
+                  onOpenSignIn={() => setAuthOpen(true)}
+                  onAdd={addMember}
+                  onUpdate={updateMember}
+                  onDelete={deleteMember}
+                />
               )}
               {view === 'insights' && <InsightsView data={data} briefingInput={briefingInput} onOpenChat={() => setChatOpen(true)} />}
             </motion.div>
@@ -360,7 +424,7 @@ export default function Home() {
               Live model data: Open-Meteo (CAMS) · Index: CPCB National AQI · WHO 2021 guidelines.
               Guidance is informational, not medical advice. Readings are model-grid estimates — for regulatory decisions refer CPCB/SPCB monitors.
             </p>
-            <p className="flex items-center gap-1.5 whitespace-nowrap">
+            <p className="flex items-center gap-1.5 sm:whitespace-nowrap">
               <TriangleAlert className="h-3.5 w-3.5 text-primary" aria-hidden />
               AeroGuard AI — PromptWars submission · Air Quality Copilot
             </p>
@@ -383,6 +447,7 @@ export default function Home() {
 
       <ChatPanel open={chatOpen} onOpenChange={setChatOpen} data={data} members={members} />
       <ShareDialog open={shareOpen} onOpenChange={setShareOpen} data={data} />
+      <AuthDialog open={authOpen} onOpenChange={setAuthOpen} onAuthed={onAuthed} />
     </div>
   )
 }

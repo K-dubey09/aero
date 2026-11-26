@@ -1,6 +1,6 @@
 # AeroGuard AI — Air Quality Command Center
 
-**PromptWars submission · Urban Air Quality Assistant · v2.0**
+**PromptWars submission · Urban Air Quality Assistant · v2.3**
 
 AeroGuard AI is a mission-control style air-quality copilot for India. It turns live
 atmospheric model data (Open-Meteo CAMS) into CPCB-scale AQI, advanced analytics,
@@ -9,6 +9,33 @@ voice-enabled assistant — for **any city, district or locality in India**, dow
 exact GPS coordinates.
 
 ---
+
+## What's new in v2.3
+
+- **Accounts & privacy** — sign-in (email + password, scrypt-hashed, signed HttpOnly
+  session cookies). The family shield is **private per account**: without signing in
+  nobody can view, add or receive family-specific advice — the Health tab shows a
+  sign-in gate and AERO nudges guests to sign in when they ask for family advice.
+- **Encrypted at rest** — family names, health conditions, outdoor habits, member
+  location labels, saved place labels and account emails are AES-256-GCM encrypted
+  in the database; login lookups use a deterministic HMAC instead of storing the
+  raw email.
+- **Per-member locations** — each family member can have their own place (search or
+  GPS). Health cards show the **live AQI at each member's location** and advice is
+  recomputed against that air, so a member living in a cleaner city gets different
+  guidance than one in the smog.
+- **Saved places** — signed-in users get their locations persisted server-side
+  (deduped, newest 12) and surfaced as "Saved places" in the location picker on
+  every device; GPS picks are reverse-geocoded and saved too.
+- **Hyperlocal naming** — GPS points are reverse-geocoded via OSM Nominatim
+  (server-side, cached 24 h) so you see "Vaishali, Uttar Pradesh" instead of
+  "near Delhi". Delhi is now monitored per district (North/South/East/West,
+  Rohini, Dwarka, Narela, Shahdara) plus more NCR satellites (Ghaziabad, Noida,
+  Greater Noida, Gurugram, Faridabad, Bahadurgarh, Sonipat, Rohtak, Panipat,
+  Karnal, Hapur, Bulandshahr, Loni, Bhiwadi, Alwar).
+- **Quality** — 33 unit tests (`npm test`), real-browser overflow verification of
+  every tab at desktop + mobile widths, and a hardened SQLite bootstrap that
+  survives broken inherited `DATABASE_URL`s.
 
 ## What's new vs v1 (AirMitra)
 
@@ -145,7 +172,8 @@ browser. Rules that keep it that way:
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | no | SQLite `file:` URL; defaults to `<project>/db/custom.db` |
+| `AUTH_SECRET` | recommended | Random string (32+ chars) — keys session cookies + field encryption. Set it in Vercel/Render dashboards; rotating it invalidates sessions and encrypted data (by design). Falls back to `NEXTAUTH_SECRET`, then a dev default with a console warning |
+| `DATABASE_URL` | no | SQLite `file:` URL; defaults to `<project>/db/custom.db`. On serverless the app auto-uses `/tmp` (writable). Broken paths are detected and ignored with a warning |
 | `AI_API_KEY` | no | any OpenAI-compatible key → enables AI chat, briefing, voice (alias `OPENAI_API_KEY`) |
 | `AI_BASE_URL` | no | provider base URL (default `https://api.openai.com/v1`; alias `OPENAI_BASE_URL`) |
 | `AI_MODEL` | no | chat model (default `gpt-4o-mini`; alias `OPENAI_MODEL`) |
@@ -156,7 +184,19 @@ browser. Rules that keep it that way:
 Without `AI_API_KEY` the app stays fully usable: AERO chat and the daily briefing
 fall back to deterministic, AQI-based guidance, and voice input returns a clear
 "not configured" message. Air data itself needs **no keys at all** — Open-Meteo is
-free and keyless.
+free and keyless. Sign-in works out of the box (SQLite + signed cookies); set
+`AUTH_SECRET` for production so sessions survive restarts and encryption keys are
+yours alone.
+
+### Tests
+
+```bash
+npm test    # 33 unit tests: auth crypto, sessions, CPCB engine, analytics, health
+```
+
+The suite covers password hashing, session tamper/expiry rejection, AES-GCM field
+encryption roundtrips, CPCB breakpoint math, city coverage (Ghaziabad stays
+Ghaziabad), WHO exceedance and the family risk engine.
 
 ## Data & scale honesty
 

@@ -19,6 +19,10 @@ export interface MemberProfile {
   conditions: string // comma separated Condition values
   outdoorHabits: string
   outdoorHours?: number // 0-8, hours/day typically spent outdoors
+  /** member's own place — advice is computed against THIS location's live AQI */
+  locLabel?: string
+  locLat?: number | null
+  locLon?: number | null
 }
 
 export const AGE_GROUP_META: Record<AgeGroup, { label: string }> = {

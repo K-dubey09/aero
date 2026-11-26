@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { aiChatText } from '@/lib/ai-provider'
+import { getSessionUser } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -19,7 +20,7 @@ export interface ChatContext {
   whoNote?: string
   briefing?: string
   activities?: string
-  members?: Array<{ name: string; ageGroup: string; conditions: string; outdoorHours?: number }>
+  members?: Array<{ name: string; ageGroup: string; conditions: string; outdoorHours?: number; location?: string }>
 }
 
 const SYSTEM_PROMPT = `You are AERO — the AI copilot of AeroGuard, an advanced air-quality command center for India (PromptWars "Urban Air Quality Assistant" challenge).
@@ -56,7 +57,7 @@ function contextLines(ctx: ChatContext): string[] {
   if (ctx.briefing) lines.push(`AI daily briefing (already computed, reuse facts): ${ctx.briefing}`)
   if (ctx.members?.length) {
     lines.push('FAMILY: ' + ctx.members
-      .map((m) => `${m.name} (${m.ageGroup}${m.conditions && m.conditions !== 'none' ? `, ${m.conditions.replace(',', ', ')}` : ''}${m.outdoorHours != null ? `, ~${m.outdoorHours}h outdoors/day` : ''})`)
+      .map((m) => `${m.name} (${m.ageGroup}${m.conditions && m.conditions !== 'none' ? `, ${m.conditions.replace(',', ', ')}` : ''}${m.location ? `, at ${m.location}` : ''}${m.outdoorHours != null ? `, ~${m.outdoorHours}h outdoors/day` : ''})`)
       .join('; '))
   }
   return lines
@@ -79,14 +80,20 @@ export async function POST(req: NextRequest) {
 
   const ctx = body.context ?? {}
   const lines = contextLines(ctx)
+  const signedIn = Boolean(getSessionUser(req))
 
   const messages: Array<{ role: string; content: string }> = [
     { role: 'assistant', content: SYSTEM_PROMPT },
     {
       role: 'assistant',
-      content: lines.length
-        ? `LIVE DATA for this conversation:\n${lines.join('\n')}`
-        : 'No live AQI data was provided. Give general advice and suggest picking a location from the command bar.',
+      content:
+        (lines.length
+          ? `LIVE DATA for this conversation:\n${lines.join('\n')}`
+          : 'No live AQI data was provided. Give general advice and suggest picking a location from the command bar.') +
+        // family profiles are private per account — nudge guests to sign in
+        (!signedIn
+          ? '\nNOTE: the user is NOT signed in. If they ask for family-specific advice (kids, parents, patients), tell them to sign in (top-right) and add family members to unlock personalised, per-person guidance.'
+          : ''),
     },
     ...history.map((m) => ({ role: m.role, content: m.content })),
   ]

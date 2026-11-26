@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { Switch } from '@/components/ui/switch'
@@ -17,7 +18,7 @@ import { assessFamily } from '@/lib/health'
 import {
   Activity, ArrowRight, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudSnow,
   Clock, Cigarette, Droplets, Flame, Gauge, HeartPulse, Home, Minus,
-  ShieldCheck, Sun, Thermometer, TrendingDown, TrendingUp, Users, Wind,
+  ShieldCheck, Sun, Thermometer, TrendingDown, TrendingUp, UserRound, Users, Wind,
 } from 'lucide-react'
 
 function WeatherIcon({ code, className }: { code: number | null; className?: string }) {
@@ -184,7 +185,7 @@ function PollutantGrid({ data }: { data: AirQualityData }) {
 
 /* ------------------------------------------------------------------ WHO + indoor + family banner */
 
-function ReportCards({ data, members }: { data: AirQualityData; members: MemberProfile[] }) {
+function ReportCards({ data, members, user, onOpenSignIn }: { data: AirQualityData; members: MemberProfile[]; user: boolean; onOpenSignIn: () => void }) {
   const [windowsClosed, setWindowsClosed] = useState(true)
   const [purifier, setPurifier] = useState(false)
   const [exhaust, setExhaust] = useState(false)
@@ -302,7 +303,11 @@ function ReportCards({ data, members }: { data: AirQualityData; members: MemberP
           <Users className="h-4 w-4 text-primary" aria-hidden /> Family shield
         </p>
         <p className="text-[11px] text-muted-foreground mb-3">
-          {members.length ? `${members.length} member${members.length > 1 ? 's' : ''} protected` : 'Add your family to unlock personal guidance'}
+          {members.length
+            ? `${members.length} member${members.length > 1 ? 's' : ''} protected`
+            : user
+              ? 'Add your family to unlock personal guidance'
+              : 'Private per account — sign in to protect your family'}
         </p>
         {assessment ? (
           <>
@@ -327,9 +332,18 @@ function ReportCards({ data, members }: { data: AirQualityData; members: MemberP
             <p className="mt-2 text-[11px] text-muted-foreground">Full risk radar & tips in the Health tab <ArrowRight className="inline h-3 w-3" aria-hidden /></p>
           </>
         ) : (
-          <p className="text-sm text-muted-foreground leading-relaxed">
-            AeroGuard tailors mask, ventilation and activity guidance per member — age, conditions and daily outdoor hours.
-          </p>
+          <div>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              {user
+                ? 'AeroGuard tailors mask, ventilation and activity guidance per member — age, conditions and daily outdoor hours.'
+                : 'Family members and their health details stay encrypted and visible only to your account. Sign in to add members and unlock personalised, per-person guidance.'}
+            </p>
+            {!user && (
+              <Button size="sm" variant="outline" onClick={onOpenSignIn} className="mt-3 gap-1.5">
+                <UserRound className="h-4 w-4" aria-hidden /> Sign in
+              </Button>
+            )}
+          </div>
         )}
         <p className="mt-2 text-[10px] text-muted-foreground/70">Assessed {now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} · guidance is informational, not medical advice</p>
       </div>
@@ -410,14 +424,16 @@ interface Props {
   members: MemberProfile[]
   briefingInput: BriefingInput | null
   onOpenChat: () => void
+  onOpenSignIn: () => void
+  signedIn: boolean
 }
 
-export default function Dashboard({ data, members, briefingInput }: Props) {
+export default function Dashboard({ data, members, briefingInput, onOpenSignIn, signedIn }: Props) {
   return (
     <div className="flex flex-col gap-4">
       <Hero data={data} now={useNow()} />
       <PollutantGrid data={data} />
-      <ReportCards data={data} members={members} />
+      <ReportCards data={data} members={members} user={signedIn} onOpenSignIn={onOpenSignIn} />
       <DayStrip data={data} />
       <div className="grid gap-4 lg:grid-cols-2">
         <BriefCard input={briefingInput} compact />

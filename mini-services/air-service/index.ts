@@ -41,6 +41,42 @@ function cacheSet(key: string, data: unknown) {
 const TTL_AQ = 10 * 60 * 1000
 const TTL_COMPARE = 10 * 60 * 1000
 const TTL_GEO = 24 * 60 * 60 * 1000
+const TTL_REVERSE_GEO = 24 * 60 * 60 * 1000
+
+interface ReverseGeo { name: string; region: string }
+
+/**
+ * Hyperlocal naming for GPS points (same logic as src/lib/air-data-core.ts):
+ * resolves coordinates to the actual locality via OSM Nominatim, cached per
+ * ~1 km cell for 24 h. Fail-soft → caller falls back to the nearest city.
+ */
+async function reverseGeocode(lat: number, lon: number): Promise<ReverseGeo | null> {
+  const key = `rg:${lat.toFixed(2)},${lon.toFixed(2)}`
+  const cached = cacheGet<ReverseGeo | null>(key, TTL_REVERSE_GEO)
+  if (cached !== null || CACHE.has(key)) return cached
+  const url = `https://nominatim.openstreetmap.org/reverse?${new URLSearchParams({
+    format: 'jsonv2', lat: String(lat), lon: String(lon), zoom: '16', addressdetails: '1', 'accept-language': 'en',
+  })}`
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'AeroGuard-AI/2.3 (air-quality dashboard)', 'Accept-Language': 'en' },
+      signal: AbortSignal.timeout(6000),
+    })
+    if (!res.ok) throw new Error(`Nominatim error ${res.status}`)
+    const json = (await res.json()) as { address?: Record<string, string> }
+    const a = json.address ?? {}
+    const name =
+      a.neighbourhood || a.suburb || a.quarter || a.city_district ||
+      a.village || a.town || a.hamlet || a.county || a.city || null
+    if (!name) return null
+    const value = { name, region: a.state || a.state_district || '' }
+    cacheSet(key, value)
+    return value
+  } catch {
+    cacheSet(key, null) // don't hammer a dead upstream
+    return null
+  }
+}
 
 // ------------------------------------------------------------------ types
 
@@ -161,16 +197,30 @@ async function buildAirQuality(params: URLSearchParams) {
   )
   const customName = params.get('name')
   const customRegion = params.get('region')
+  // GPS picks send "My location" — resolve the real locality server-side
+  const namedCustom =
+    customName && customName.trim() && customName.trim() !== 'My location'
+      ? customName.trim().slice(0, 80)
+      : null
+  const namedRegion =
+    customRegion && customRegion.trim() && customRegion.trim() !== 'My location'
+      ? customRegion.trim().slice(0, 80)
+      : null
 
   const cacheKey = `aq:${lat.toFixed(2)},${lon.toFixed(2)}`
   const cached = cacheGet(cacheKey, TTL_AQ)
   if (cached) {
     // refresh the label so a renamed/custom location still reads correctly
-    const data = JSON.parse(JSON.stringify(cached)) as Record<string, unknown>
+    const data = JSON.parse(JSON.stringify(cached)) as {
+      city?: { name?: string; region?: string }
+    } & Record<string, unknown>
+    const cachedCity = data.city ?? {}
     data.city = {
       id: city.id,
-      name: customName || city.name,
-      region: customRegion || (km != null && km > 15 ? `near ${city.name}` : city.region),
+      name: namedCustom || cachedCity.name || city.name,
+      region: namedCustom
+        ? (namedRegion ?? cachedCity.region ?? city.region)
+        : (cachedCity.region ?? city.region),
       lat,
       lon,
       isCustom: customName != null || km != null,
@@ -179,9 +229,10 @@ async function buildAirQuality(params: URLSearchParams) {
     return data
   }
 
-  const [om, w] = await Promise.all([
+  const [om, w, rg] = await Promise.all([
     fetchAir(lat, lon, 7, 5),
     fetchWeather(lat, lon).catch(() => null),
+    namedCustom ? Promise.resolve(null) : reverseGeocode(lat, lon),
   ])
   if (om.error) throw new Error(om.reason ?? 'Upstream air-quality error')
 
@@ -307,11 +358,16 @@ async function buildAirQuality(params: URLSearchParams) {
 
   const trend = trendOf(hourly, nowIso)
 
+  const placeName = namedCustom || rg?.name || city.name
+  const placeRegion = namedCustom
+    ? (namedRegion ?? city.region)
+    : (rg?.region || (km != null && km > 15 ? `near ${city.name}` : city.region))
+
   const payload = {
     city: {
       id: city.id,
-      name: customName || city.name,
-      region: customRegion || (km != null && km > 15 ? `near ${city.name}` : city.region),
+      name: placeName,
+      region: placeRegion,
       lat,
       lon,
       isCustom: customName != null || km != null,

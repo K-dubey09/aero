@@ -10,8 +10,9 @@ import { toast } from 'sonner'
 import { CITIES } from '@/lib/aqi'
 import { locationKey, type LocationSel } from '@/lib/airq-types'
 import { loadRecents } from '@/lib/airq-client'
+import type { SavedPlace } from '@/lib/auth-client'
 import {
-  Command, Crosshair, History, Loader2, MapPin, Search, Star,
+  Bookmark, Command, Crosshair, History, Loader2, MapPin, Search, Star,
 } from 'lucide-react'
 
 interface GeoResult {
@@ -28,9 +29,11 @@ interface GeoResult {
 interface Props {
   value: LocationSel
   onChange: (loc: LocationSel) => void
+  /** the signed-in user's server-persisted places (empty for guests) */
+  savedPlaces?: SavedPlace[]
 }
 
-export default function LocationPicker({ value, onChange }: Props) {
+export default function LocationPicker({ value, onChange, savedPlaces = [] }: Props) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [geoResults, setGeoResults] = useState<GeoResult[]>([])
@@ -85,17 +88,15 @@ export default function LocationPicker({ value, onChange }: Props) {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const { latitude, longitude } = pos.coords
-        const near = CITIES.map((c) => ({
-          city: c,
-          km: Math.hypot((c.lat - latitude) * 111, (c.lon - longitude) * 91),
-        })).sort((a, b) => a.km - b.km)[0]
-        const label = near && near.km < 18 ? `${near.city.name} (my location)` : 'My location'
+        // send an unnamed point — the server reverse-geocodes it to the actual
+        // locality ("Vaishali, Uttar Pradesh"), far more precise than the old
+        // client-side "near Delhi" guess
         select({
           kind: 'custom',
           lat: Number(latitude.toFixed(4)),
           lon: Number(longitude.toFixed(4)),
-          name: label,
-          region: near ? `near ${near.city.name}` : '',
+          name: 'My location',
+          region: '',
         })
         setGpsBusy(false)
         toast.success(`Pinpoint location locked (${latitude.toFixed(3)}, ${longitude.toFixed(3)})`)
@@ -153,6 +154,27 @@ export default function LocationPicker({ value, onChange }: Props) {
         <Separator />
         <ScrollArea className="max-h-[320px]" data-scroll-slim>
           <div className="p-2">
+            {/* server-saved places — private per account */}
+            {savedPlaces.length > 0 && !query && (
+              <>
+                <p className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                  <Bookmark className="h-3 w-3" aria-hidden /> Saved places · private to you
+                </p>
+                {savedPlaces.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => select({ kind: 'custom', lat: p.lat, lon: p.lon, name: p.label, region: '' })}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-accent transition-colors"
+                  >
+                    <Bookmark className="h-3.5 w-3.5 text-primary" aria-hidden />
+                    <span className="truncate">{p.label}</span>
+                    <span className="ml-auto text-[11px] text-muted-foreground mono">{p.lat.toFixed(2)}, {p.lon.toFixed(2)}</span>
+                  </button>
+                ))}
+                <Separator className="my-2" />
+              </>
+            )}
+
             {/* recents */}
             {recents.length > 0 && !query && (
               <>
