@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<style>
+  @page { margin: 0; }
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  .canvas {
+    width: 1480px; height: 1050px; background: #ffffff;
+    font-family: 'Segoe UI', 'Liberation Sans', Arial, sans-serif;
+    position: relative; padding: 30px 34px; box-sizing: border-box;
+  }
+  .lane { position: relative; border-radius: 12px; padding: 18px 20px 20px; margin-bottom: 46px; }
+  .lane-label { font-size: 15px; font-weight: 700; letter-spacing: 2px; color: #475569; text-transform: uppercase; margin-bottom: 14px; }
+  .row { display: flex; gap: 18px; }
+  .node {
+    flex: 1; border-radius: 10px; padding: 16px 16px; box-sizing: border-box;
+    border: 1.5px solid #94a3b8; background: #f8fafc;
+  }
+  .node h4 { margin: 0 0 6px; font-size: 16.5px; color: #0f172a; }
+  .node p { margin: 0; font-size: 13px; line-height: 1.45; color: #475569; }
+  .client .node { background: #eff6ff; border-color: #60a5fa; }
+  .app    .node { background: #f0fdf4; border-color: #4ade80; }
+  .domain .node { background: #fdf7ed; border-color: #fbbf24; }
+  .ext    .node { background: #f5f3ff; border-color: #a78bfa; }
+  .arrow-band { position: relative; height: 44px; margin: -42px 0 20px; }
+  .arrow-band svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<div class="canvas">
+
+  <div class="lane client">
+    <div class="lane-label">Client layer</div>
+    <div class="row">
+      <div class="node"><h4>Browser PWA</h4><p>Dashboard, Forecast, Compare, Health, Insights tabs; installable, offline shell, voice input, push alerts</p></div>
+      <div class="node"><h4>Telegram chat</h4><p>AERO bot conversations in English, Hindi and Hinglish; alerts and weekly digest</p></div>
+    </div>
+  </div>
+
+  <div class="arrow-band">
+    <svg viewBox="0 0 1412 44" preserveAspectRatio="none">
+      <defs><marker id="m" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#64748b"/></marker></defs>
+      <line x1="353" y1="6" x2="353" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <line x1="1059" y1="6" x2="1059" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <text x="365" y="28" font-size="13" fill="#475569">HTTPS (same-origin guarded)</text>
+      <text x="1071" y="28" font-size="13" fill="#475569">webhook (secret-token signed, self-registering)</text>
+    </svg>
+  </div>
+
+  <div class="lane app">
+    <div class="lane-label">Application layer — Next.js 16 routes (serverless functions)</div>
+    <div class="row">
+      <div class="node"><h4>Air-data API</h4><p>/api/air-quality · /compare · /geocode — station-first CPCB index + analytics</p></div>
+      <div class="node"><h4>AI routes</h4><p>/api/chat (SSE) · /ai-insights · /briefing · /asr — origin-guarded, rate-limited, cached</p></div>
+      <div class="node"><h4>Bot endpoints</h4><p>/api/telegram/webhook (secret-signed) · /alerts · /channels</p></div>
+      <div class="node"><h4>Scheduler + health</h4><p>/api/cron/tick (12-min refresh + alerts) · prefetch · weekly-digest · /health</p></div>
+    </div>
+  </div>
+
+  <div class="arrow-band">
+    <svg viewBox="0 0 1412 44" preserveAspectRatio="none">
+      <line x1="180" y1="6" x2="180" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <line x1="530" y1="6" x2="530" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <line x1="884" y1="6" x2="884" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <line x1="1230" y1="6" x2="1230" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+    </svg>
+  </div>
+
+  <div class="lane domain">
+    <div class="lane-label">Domain core (TypeScript libraries, unit-tested)</div>
+    <div class="row">
+      <div class="node"><h4>CPCB NAQI engine</h4><p>breakpoint sub-indices, station-first merge, 24 h / 8 h windows on the model path, 500 cap</p></div>
+      <div class="node"><h4>AI provider</h4><p>Gemini-native client, empirical model fallback, quota-aware chain, truncation retry</p></div>
+      <div class="node"><h4>Bot NLP</h4><p>intent parser EN / हिन्दी / Hinglish, honest degradation, place extraction</p></div>
+      <div class="node"><h4>Security + cache</h4><p>same-origin guard, DB-backed rate limiter, Turso KV + stale-serve caches</p></div>
+    </div>
+  </div>
+
+  <div class="arrow-band">
+    <svg viewBox="0 0 1412 44" preserveAspectRatio="none">
+      <line x1="150" y1="6" x2="150" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <line x1="430" y1="6" x2="430" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <line x1="710" y1="6" x2="710" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <line x1="990" y1="6" x2="990" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+      <line x1="1262" y1="6" x2="1262" y2="40" stroke="#64748b" stroke-width="2" marker-end="url(#m)"/>
+    </svg>
+  </div>
+
+  <div class="lane ext" style="margin-bottom: 0;">
+    <div class="lane-label">Data and external services</div>
+    <div class="row">
+      <div class="node"><h4>CPCB feed (data.gov.in)</h4><p>ground monitors for the headline index — keyless, 15-min cache, stale-serve</p></div>
+      <div class="node"><h4>Open-Meteo (CAMS)</h4><p>hourly model composition, 12-day window, weather, forecasts</p></div>
+      <div class="node"><h4>OSM Nominatim</h4><p>locality geocoding + reverse naming, cached 24 h</p></div>
+      <div class="node"><h4>Gemini API</h4><p>chat, insights, briefings, audio transcription</p></div>
+      <div class="node"><h4>Turso libSQL (Mumbai)</h4><p>accounts, family profiles, chat links, served air-data cache — AES-256-GCM fields</p></div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

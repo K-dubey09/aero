@@ -33,13 +33,6 @@ export default function AuthDialog({ open, onOpenChange, onAuthed }: Props) {
     if (open) { setError(null); setPassword('') }
   }
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Enter' && open) void submit() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, email, password, mode])
-
   const submit = async () => {
     if (busy) return
     const mail = email.trim()
@@ -59,6 +52,13 @@ export default function AuthDialog({ open, onOpenChange, onAuthed }: Props) {
       setBusy(false)
     }
   }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Enter' && open) void submit() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, email, password, mode, busy])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

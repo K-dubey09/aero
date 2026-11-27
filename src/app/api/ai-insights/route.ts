@@ -3,6 +3,7 @@ import { aiProviderInfo } from '@/lib/ai-provider'
 import { resolveInsight, type InsightBody } from '@/lib/insight-engine'
 import { AI_LIMITS, rateLimitGlobal, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
+import { sameOriginGuard } from '@/lib/origin-guard'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -12,6 +13,10 @@ export const maxDuration = 60
  * for the engine — this route adds auth-sensitive plumbing only).
  */
 export async function POST(req: NextRequest) {
+  // only the AeroGuard app may spend AI quota here (blocks third-party sites)
+  const blocked = sameOriginGuard(req)
+  if (blocked) return blocked
+
   const body = (await req.json().catch(() => null)) as InsightBody | null
   if (!body || !['situation', 'health', 'compare'].includes(body.mode) || body.aqi == null) {
     return NextResponse.json({ error: 'Invalid insight request' }, { status: 400 })

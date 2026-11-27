@@ -69,6 +69,12 @@ async function sendTelegram(token: string, chatId: string, text: string): Promis
  * split at Telegram's 4096-character ceiling. Never throws.
  */
 export async function sendTelegramText(chatId: string, text: string): Promise<ChannelSendResult> {
+  // dry-run visibility: local tests and token-less deployments still see
+  // exactly what the bot WOULD have sent (the full pipeline runs for real)
+  if (process.env.TELEGRAM_DRY_RUN === '1') {
+    console.log(`[telegram:dry-run] → chat ${chatId}: ${text.slice(0, 400).replace(/\n/g, ' | ')}`)
+    return { kind: 'telegram', ok: true, detail: 'dry-run' }
+  }
   const token = process.env.TELEGRAM_BOT_TOKEN
   if (!token) return { kind: 'telegram', ok: false, detail: 'TELEGRAM_BOT_TOKEN missing' }
   const chunks = text.length <= 4000 ? [text] : (text.match(/[\s\S]{1,4000}(?!\s)|[\s\S]{1,4000}/g) ?? [text])

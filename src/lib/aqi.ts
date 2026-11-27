@@ -81,6 +81,78 @@ export function computeAqi(readings: Partial<Record<PollutantKey, number | null>
   return { aqi, dominant, subIndices }
 }
 
+// ---------------------------------------------------------------- CPCB averaging windows
+
+/**
+ * Official NAQI is computed on AVERAGED concentrations, not instantaneous
+ * ones (CPCB NAQI methodology):
+ *   - PM2.5, PM10, NO2, SO2, NH3 → 24-hour average (needs ≥16 hours of data)
+ *   - CO, O3                     → 8-hour running average (needs ≥6 hours)
+ *
+ * Points covered by a CPCB monitor get the monitor's own ground values; every
+ * other point falls back to the atmospheric model, and THIS function is what
+ * makes that fallback track the official index instead of swinging with each
+ * hour's raw reading. Reports how many valid hours each window used so the
+ * caller can fall back to the instantaneous reading when the minimum-data
+ * rule is not met (standard live-dashboard behaviour).
+ */
+
+export interface SeriesPoint {
+  time: string
+  readings: Partial<Record<PollutantKey, number | null>>
+}
+
+export interface WindowedResult {
+  /** averaged concentration per pollutant (only where ≥1 valid hour exists) */
+  readings: Partial<Record<PollutantKey, number>>
+  /** valid hours actually used per pollutant window */
+  coverage: Partial<Record<PollutantKey, number>>
+  /** true when every reported window met the CPCB minimum-data rule */
+  sufficient: boolean
+}
+
+const WINDOW_24H_KEYS: PollutantKey[] = ['pm25', 'pm10', 'no2', 'so2', 'nh3']
+const WINDOW_8H_KEYS: PollutantKey[] = ['co', 'o3']
+export const CPCB_MIN_24H = 16
+export const CPCB_MIN_8H = 6
+
+function averageWindow(
+  series: SeriesPoint[],
+  endIndex: number,
+  hours: number,
+  key: PollutantKey,
+): { value: number | null; coverage: number } {
+  let sum = 0
+  let n = 0
+  for (let i = Math.max(0, endIndex - hours + 1); i <= endIndex; i++) {
+    const v = series[i]?.readings?.[key]
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      sum += v
+      n++
+    }
+  }
+  return { value: n ? sum / n : null, coverage: n }
+}
+
+export function cpcbWindowed(series: SeriesPoint[], endIndex: number): WindowedResult {
+  const readings: Partial<Record<PollutantKey, number>> = {}
+  const coverage: Partial<Record<PollutantKey, number>> = {}
+  let sufficient = true
+  for (const key of WINDOW_24H_KEYS) {
+    const { value, coverage: n } = averageWindow(series, endIndex, 24, key)
+    if (value != null) readings[key] = value
+    coverage[key] = n
+    if (value != null && n < CPCB_MIN_24H) sufficient = false
+  }
+  for (const key of WINDOW_8H_KEYS) {
+    const { value, coverage: n } = averageWindow(series, endIndex, 8, key)
+    if (value != null) readings[key] = value
+    coverage[key] = n
+    if (value != null && n < CPCB_MIN_8H) sufficient = false
+  }
+  return { readings, coverage, sufficient }
+}
+
 // ---------------------------------------------------------------- categories
 
 export interface AqiCategory {

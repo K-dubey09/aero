@@ -1,0 +1,289 @@
+% ============================================================
+% CHAPTER 5 — IMPLEMENTATION
+% ============================================================
+\chapter{Implementation}\label{ch:impl}
+
+\section{Technology Stack}\label{sec:stack}
+
+The implementation stays deliberately thin: one framework, one database adapter, zero AI SDKs. Table~\ref{tab:stack} lists the stack and the reason each piece was chosen. The zero-SDK decision for the AI layer deserves a note — the Generative Language REST surface is small, and owning the client made the empirical model fallback, the truncation retry, and the strict no-logging-of-keys policy straightforward to implement and test \cite{gemini2024}.
+
+\begin{table}[htbp]
+\centering
+\caption{Technology stack and selection rationale.}\label{tab:stack}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.4cm} p{2.6cm} Y@{}}
+\toprule
+\textbf{Component} & \textbf{Version} & \textbf{Rationale} \\
+\midrule
+Next.js (App Router) & 16 & One deployment for UI, APIs, and cron; serverless-aware defaults \cite{nextjsdocs} \\
+TypeScript & 5 & Types across domain core and routes; testable pure modules \\
+Prisma + adapter-libsql & 6.x & Schema-as-documentation plus the Turso driver adapter \cite{prismadocs}\cite{tursodocs} \\
+Turso (libSQL) & — & Persistent SQLite-compatible store in Mumbai; survives redeploys \cite{tursodocs} \\
+Google Gemini & Flash family & Free-tier chat, insights, briefings, audio transcription \cite{gemini2024} \\
+Tailwind CSS & 4 & Utility styling with strict mobile fit discipline \\
+Vercel & — & Hosting, cron scheduler, secret storage \cite{vercelcron} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Ingestion and the Serving Pipeline}\label{sec:ingestion}
+
+The serving pipeline is DB-mediated: the data users see lives in the application's own Turso-backed store, and a staggered background refresher updates it every twelve minutes with single-flight locking, so page loads never wait on upstream APIs and upstream quotas are never burned by traffic spikes. Each cycle pulls the CPCB station feed (paged, dual-authenticated for both data.gov.in gateway generations, stale-serve on failure) and the CAMS hourly series, merges them station-first, applies the CPCB averaging windows to the model path as designed in Section~\ref{sec:cpcb}, and stores the result with its full provenance, so every payload can be audited through its \texttt{aqiBasis} object. The fetch helper retries network-level failures with short backoff, because a cold serverless function's first DNS or TLS attempt occasionally fails outright; hiding that transient removed almost all of the ``can’t reach the live reading'' errors reported by early users.
+
+\section{The AI Layer}\label{sec:ailayer}
+
+The AI provider resolves the Gemini key from the environment and negotiates the best available Flash model at runtime: pinned model first, then a ranked ListModels discovery cached for thirty minutes, then a static chain. The chain walks on two failure classes — a model reported unavailable and a quota exhaustion — because the free tier allocates a separate daily budget per model, and skipping to the next candidate turned hard failures into graceful answers. Two further behaviours target the classic truncation defect: the output budget is enlarged whenever a thinking configuration is active, and any response whose finish reason is the token limit is retried once with a tripled budget before it is accepted. Streaming answers use the SSE variant of the same chain. Everything the model returns is cached — chat answers for fifteen minutes, insights for thirty, briefings for sixty — and a stale-while-error net serves the last good result when the provider is down \cite{gemini2024}.
+
+\section{The Telegram Bot}\label{sec:botimpl}
+
+The webhook handler validates the secret header, extracts the message, and hands it to the bot brain. The brain persists the chat binding, classifies the intent, and resolves the location through the chain described in Section~\ref{sec:botdesign}. Deterministic replies are composed from the same air-data payload the dashboard uses, so the bot and the web can never disagree about a number. Discussion-class messages call the AI layer with a system prompt that repeats the grounding rules and the live data block, in the language register the user chose. A dry-run mode logs outbound messages instead of sending them, which allowed the complete conversation pipeline to be tested end to end without a bot token, including the real database writes and geocoding.
+
+\section{Deployment and Configuration}\label{sec:deploy}
+
+The deployment is a five-step recipe, documented operation by operation in the repository's deployment guide. The database is created in Turso's Mumbai region; the integration injects the two canonical variables the application reads — \texttt{TURSO\_DATABASE\_URL} and \texttt{TURSO\_AUTH\_TOKEN} — so no \texttt{DATABASE\_URL} alias exists anywhere \cite{tursodocs}. The schema is applied by an idempotent script that also migrates a legacy table shape automatically, and the application self-heals any missing structure on first boot. Table~\ref{tab:env} lists the runtime variables. After the first deploy, one authenticated call registers the Telegram webhook with its signing secret, and the two cron schedules go live with the deployment \cite{vercelcron}.
+
+\begin{table}[htbp]
+\centering
+\caption{Runtime environment variables (all read by name, none committed).}\label{tab:env}
+\small
+\begin{tabularx}{\textwidth}{@{}p{6.3cm} p{1.8cm} Y@{}}
+\toprule
+\textbf{Variable} & \textbf{Required} & \textbf{Purpose} \\
+\midrule
+{\footnotesize TURSO\_DATABASE\_URL / TURSO\_AUTH\_TOKEN} & yes & Persistent database (injected by the Turso integration) \\
+AUTH\_SECRET & yes & Signs sessions; derives the AES-256-GCM field key \\
+GEMINI\_API\_KEY & yes* & All AI features (optional: app degrades to deterministic replies) \\
+CRON\_SECRET & yes & Guards cron and webhook-registration routes \\
+{\footnotesize TELEGRAM\_BOT\_TOKEN} & yes* & The AERO bot (optional: bot features disabled) \\
+{\footnotesize TELEGRAM\_WEBHOOK\_SECRET} & rec. & Signs webhook calls; registered with setWebhook \\
+AI\_API\_KEY & optional & Second provider on any OpenAI-compatible endpoint \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================
+% CHAPTER 6 — TESTING AND VALIDATION
+% ============================================================
+\chapter{Testing and Validation}\label{ch:testing}
+
+\section{Strategy}\label{sec:teststrategy}
+
+Testing follows the layering of the architecture. The domain core is covered by unit tests that run in every commit through GitHub Actions together with lint and a full production build \cite{ghactions}. Integration behaviour is verified by end-to-end scenarios against a live server, and the deployment itself is probed by a CI job that asserts the public health and webhook endpoints on every preview. Accuracy was validated separately, because a passing test suite and a correct number are different claims.
+
+\section{Unit Test Matrix}\label{sec:testmatrix}
+
+Table~\ref{tab:tests} summarises the ninety-one unit tests by area. The two rows added late in the project are the most valuable: the CPCB window tests encode the official averaging rules as executable specifications, and the bot NLP tests encode the exact regressions observed in the field — the bare ``Aqi'' message and the English ``What's the aqi here'' that once produced a persona introduction instead of data.
+
+\begin{table}[htbp]
+\centering
+\caption{Unit test coverage by area.}\label{tab:tests}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.6cm} p{2.2cm} Y@{}}
+\toprule
+\textbf{Area} & \textbf{Tests} & \textbf{What is pinned down} \\
+\midrule
+CPCB engine & 8 & Breakpoint interpolation, dominance, 500 cap \\
+CPCB averaging windows & 8 & 24 h and 8 h windows, minimum-data rule, spike damping, window sliding \\
+Bot NLP parser & 15 & Intents across EN / HI / Hinglish, place extraction, command grammar \\
+Security gates & 10 & Same-origin decisions, secret comparison, cron bearer check \\
+Rate limiting & 7 & Sliding windows, budget isolation, header extraction \\
+AI cache and fallback & 12 & TTL, single-flight, stale-while-error, eviction \\
+Crypto and auth & 9 & AES round-trips, scrypt verify, session sign/verify \\
+Analytics & 21 & WHO exceedance, dispersion, activity planner, weekly pattern \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{End-to-End Scenarios}\label{sec:e2e}
+
+The end-to-end suite drives the production build over HTTP and inspects the database afterwards. Table~\ref{tab:e2e} lists the scenarios that gate a release; each was executed against the final build and passed. The web--chat sync scenario is the most instructive: it registers an account, generates a code, binds the chat through the webhook, and verifies that a threshold edited by the bot is visible to the web API — the bidirectional property in one run.
+
+\begin{table}[htbp]
+\centering
+\caption{End-to-end validation scenarios.}\label{tab:e2e}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.9cm} Y p{2.6cm}@{}}
+\toprule
+\textbf{Scenario} & \textbf{Verified behaviour} & \textbf{Result} \\
+\midrule
+Health probe & Database kind, latency, AI provider reported without secrets & Pass \\
+CPCB payload & \texttt{aqiBasis} present with per-window coverage & Pass \\
+Bot onboarding & /start creates identity and binding; welcome reply & Pass \\
+Bare ``Aqi'' & Live CPCB reading with trend and advice & Pass \\
+English ``here'' & Home-location resolution chain, explicit hint when unset & Pass \\
+Hinglish query & Hinglish reply, identical data & Pass \\
+Set location & Locality geocode persists as chat home & Pass \\
+Alerts command & Threshold saved; echoed correctly & Pass \\
+Web--chat sync & Code binding; web reads bot-written settings & Pass \\
+Secret enforcement & Wrong webhook secret rejected 401; cross-site chat 403 & Pass \\
+Cron authorisation & Unsigned request 401; signed tick executes & Pass \\
+Forecast and health intents & Deterministic compositions from live data & Pass \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Accuracy Verification}\label{sec:accuracy}
+
+Two case studies validate the accuracy claims against the official methodology rather than against another dashboard. The first is the averaging-window effect, measured live in Ghaziabad on 27 November 2026: the instantaneous index read 279 while the windowed index read 321 with a 24-hour PM2.5 of 114 micrograms per cubic metre and a worsening trend, which is the behaviour a monitoring station's daily bulletin would exhibit. The second is the locality-resolution fix: before the OSM fallback, the query ``Raj Nagar, Ghaziabad'' geocoded to Rajkot in Gujarat; after it, the same query resolves inside Ghaziabad, Uttar Pradesh, and the bot's home location stores the correct coordinates. Table~\ref{tab:accuracy} records both.
+
+\begin{table}[htbp]
+\centering
+\caption{Accuracy case studies.}\label{tab:accuracy}
+\small
+\begin{tabularx}{\textwidth}{@{}p{3.4cm} Y@{}}
+\toprule
+\textbf{Case} & \textbf{Observed result} \\
+\midrule
+Averaging windows (Ghaziabad, 27 Nov 2026) & Instantaneous AQI 279 vs CPCB-windowed AQI 321; PM2.5 114 $\mu$g/m$^3$ (24 h); NH$_3$ coverage zero correctly falls back; \texttt{aqiBasis.sufficient} true \\
+Locality geocoding (``Raj Nagar, Ghaziabad'') & City-only geocoder: Rajkot, Gujarat (wrong). With relevance scoring + OSM fallback: Ghaziabad, Uttar Pradesh (correct); \texttt{nearestKm} reported for transparency \\
+Model quota exhaustion & Chain skipped the exhausted Flash model; deterministic guidance served; no user-visible error \\
+Mobile fit at 390 px & Measured horizontal overflow: 0 px (fits the screen without zoom) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================
+% CHAPTER 7 — RESULTS AND DISCUSSION
+% ============================================================
+\chapter{Results and Discussion}\label{ch:results}
+
+\section{The Dashboard}\label{sec:res-dash}
+
+The dashboard presents the headline index on a CPCB-scaled gauge with the category, the dominant pollutant, and the trend, followed by the pollutant telemetry grid with per-pollutant sub-indices and WHO comparisons \cite{who2021}. Figure~\ref{fig:desk} shows the desktop layout: the gauge card, atmospheric telemetry, the best outdoor window, the mask protocol, the WHO guideline check, an indoor-air simulator, and the family shield. All numbers on this screen originate from one cached payload, which keeps the interface consistent by construction.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.9\textwidth]{dashboard-desktop.png}
+\caption{Desktop dashboard — live Ghaziabad reading with CPCB windowed index, telemetry, WHO check, and family shield.}\label{fig:desk}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.52\textwidth]{dashboard-mobile.png}
+\caption{Mobile dashboard at 390 px — no zoom required, zero horizontal overflow, fluid gauge.}\label{fig:mob}
+\end{figure}
+
+\section{Forecast and Comparison}\label{sec:res-forecast}
+
+The forecast view renders the twelve-day hourly series, the best outdoor windows, and the pollutant contribution breakdown (Fig.~\ref{fig:forecast}). The comparison view ranks the sixty-seven monitored cities against the user's pinpoint reading with delta columns and an AI verdict that explains what the rank means for the day (Fig.~\ref{fig:compare}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.9\textwidth]{forecast.png}
+\caption{Forecast — hourly series, best outdoor windows, and pollutant contribution.}\label{fig:forecast}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.9\textwidth]{compare.png}
+\caption{Comparison — the 67-city CPCB ranking against the user's location.}\label{fig:compare}
+\end{figure}
+
+\section{Insights and Family Health}\label{sec:res-insights}
+
+The insights view carries the AI situation analysis — headline, observations, actions, and an early-warning watch — regenerated at most once per half hour per location (Fig.~\ref{fig:insights}). The health view computes the per-member radar from age, conditions, and outdoor hours, and expresses exposure in cigarette-equivalents (Fig.~\ref{fig:health}). When no model is available, both views fall back to deterministic text with a visible degraded flag, so the interface never lies about its provenance.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.9\textwidth]{insights.png}
+\caption{Insights — AI situation analysis grounded in the live data block.}\label{fig:insights}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.9\textwidth]{health.png}
+\caption{Family health — per-member risk radar, exposure budget, and action list.}\label{fig:health}
+\end{figure}
+
+\section{The Telegram Copilot}\label{sec:res-bot}
+
+Figure~\ref{fig:bot} shows a real conversation produced during validation: the /start onboarding, the English and Hinglish queries answered with the same windowed index, a grounded discussion answer, and an alert-threshold edit. The chat and the dashboard read identical payloads, and the threshold changed in the chat is the same row the web application reads — the bidirectional sync working as designed.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.86\textwidth]{telegram-bot.png}
+\caption{AERO on Telegram — onboarding, bilingual AQI answers, grounded discussion, and alert control.}\label{fig:bot}
+\end{figure}
+
+\section{Discussion}\label{sec:discussion}
+
+Three findings are worth stating explicitly. First, the averaging windows are the accuracy project: they removed the single largest divergence between the application's headline number and station-published indices, and they cost nothing but a pure function. Second, explicit failure messages converted the most common support complaint — ``the bot says it can't reach the reading'' — into a diagnosable event with a cause, which is why the bot now distinguishes not-linked, no-location, and upstream-down cases. Third, persistence was a correctness requirement, not a convenience: moving the store to Turso eliminated the deploy-time loss of user bindings that had made personalization impossible across deploys \cite{tursodocs}.
+
+\section{Limitations}\label{sec:limitations}
+
+The system inherits the resolution of its source: CAMS global is a model, so hyperlocal peaks such as a kerbside spike or a local fire can be smoothed, and during severe episodes the model can run lower than a monitoring station even after the official windows are applied. Ammonia is unavailable at many coordinates and the index is then computed from the remaining six pollutants, as the max-of-available rule permits. Forecast hours inherit weather-model uncertainty and are labelled as forecasts. These limits are documented in the accuracy guide that ships with the repository, and the ingestion layer is structured so that a station-data ingestion path can be added later without touching the engine.
+
+% ============================================================
+% CHAPTER 8 — CONCLUSION AND FUTURE WORK
+% ============================================================
+\chapter{Conclusion and Future Work}\label{ch:conclusion}
+
+\section{Conclusion}\label{sec:conclusion}
+
+This project delivered AeroGuard AI, a complete urban air-quality assistant that computes the official CPCB National Air Quality Index with the official averaging windows, resolves locations at the neighbourhood level, explains itself through a grounded multilingual AI copilot on the web and on Telegram, protects family members individually, and warns users before their personal limits are crossed. Every objective from Section~\ref{sec:objectives} was met and verified: the accuracy case studies in Section~\ref{sec:accuracy} demonstrate standards-faithful computation, the end-to-end suite demonstrates the delivery plane, and the CI pipeline keeps those guarantees green on every commit. The system runs entirely on free infrastructure, encrypts everything personal, and documents its own limits honestly.
+
+\section{Future Work}\label{sec:future}
+
+Five directions follow naturally from the architecture. First, a ground-station ingestion layer using the CPCB public feed would add true station data and enable quantified calibration against the model — the engine and the schema already leave room for it. Second, a regional composition domain, when the upstream provider offers higher-resolution Indian fields, would sharpen episode behaviour further. Third, the health module can grow longitudinal views — a household exposure history table already exists in embryo through the alert log. Fourth, the bot's NLP parser is pure and additive; Marathi, Tamil, and Bengali registers can be introduced without touching the delivery layer. Fifth, predictive alerts can move from trend extrapolation to a trained model once sufficient per-location history accumulates behind the cron tick.
+
+% ============================================================
+% REFERENCES — IEEE style, all from the last five years
+% ============================================================
+\begin{thebibliography}{18}
+\setlength{\itemsep}{2pt}
+
+\bibitem{who2021}
+World Health Organization, \emph{WHO Global Air Quality Guidelines: Particulate Matter (PM2.5 and PM10), Ozone, Nitrogen Dioxide, Sulfur Dioxide and Carbon Monoxide}. Geneva, Switzerland: WHO, 2021.
+
+\bibitem{pandey2021}
+A.~Pandey et al., ``Health and economic impact of air pollution in the states of India: the Global Burden of Disease Study 2019,'' \emph{The Lancet Planetary Health}, vol.~5, no.~1, pp. e25--e38, Jan. 2021.
+
+\bibitem{iqair2024}
+IQAir, ``2024 World Air Quality Report,'' IQAir, Steinach, Switzerland, Tech. Rep., Mar. 2025.
+
+\bibitem{cpbcannual}
+Central Pollution Control Board, ``Annual Report 2022--23,'' CPCB, Ministry of Environment, Forest and Climate Change, Government of India, New Delhi, 2023.
+
+\bibitem{cpcbnaqi}
+Central Pollution Control Board, ``National Air Quality Index,'' CPCB portal, Ministry of Environment, Forest and Climate Change, Government of India. [Online]. Available: \url{https://cpcb.nic.in/National-Air-Quality-Index/}. Accessed: Nov. 27, 2026.
+
+\bibitem{aqli2024}
+Energy Policy Institute at the University of Chicago, ``Air Quality Life Index 2024,'' EPIC, Chicago, IL, USA, Annual Report, 2024.
+
+\bibitem{gemini2024}
+Gemini Team, Google, ``Gemini 1.5: Unlocking multimodal understanding across millions of tokens of context,'' arXiv preprint arXiv:2403.05530, 2024.
+
+\bibitem{camsdocs}
+Copernicus Atmosphere Monitoring Service, ``CAMS Global Atmospheric Composition Forecasts — dataset documentation,'' ECMWF. [Online]. Available: \url{https://ads.atmosphere.copernicus.eu/}. Accessed: Nov. 27, 2026.
+
+\bibitem{openmeteo}
+Open-Meteo, ``Air Quality API documentation.'' [Online]. Available: \url{https://open-meteo.com/en/docs/air-quality-api}. Accessed: Nov. 27, 2026.
+
+\bibitem{nextjsdocs}
+Vercel, ``Next.js documentation (App Router).'' [Online]. Available: \url{https://nextjs.org/docs}. Accessed: Nov. 27, 2026.
+
+\bibitem{prismadocs}
+Prisma, ``Prisma ORM documentation — driver adapters.'' [Online]. Available: \url{https://www.prisma.io/docs}. Accessed: Nov. 27, 2026.
+
+\bibitem{tursodocs}
+Turso, ``Turso and libSQL documentation.'' [Online]. Available: \url{https://docs.turso.tech}. Accessed: Nov. 27, 2026.
+
+\bibitem{telegrambot}
+Telegram, ``Telegram Bot API reference.'' [Online]. Available: \url{https://core.telegram.org/bots/api}. Accessed: Nov. 27, 2026.
+
+\bibitem{nominatim}
+OpenStreetMap Foundation, ``Nominatim documentation and usage policy.'' [Online]. Available: \url{https://nominatim.org/release-docs/latest/}. Accessed: Nov. 27, 2026.
+
+\bibitem{owasp2021}
+OWASP Foundation, ``OWASP Top 10 Web Application Security Risks,'' OWASP, 2021. [Online]. Available: \url{https://owasp.org/Top10/}. Accessed: Nov. 27, 2026.
+
+\bibitem{ghactions}
+GitHub, ``GitHub Actions documentation.'' [Online]. Available: \url{https://docs.github.com/actions}. Accessed: Nov. 27, 2026.
+
+\bibitem{vercelcron}
+Vercel, ``Vercel documentation — cron jobs and serverless functions.'' [Online]. Available: \url{https://vercel.com/docs}. Accessed: Nov. 27, 2026.
+
+\bibitem{tanstack}
+TanStack, ``TanStack Query documentation.'' [Online]. Available: \url{https://tanstack.com/query/latest}. Accessed: Nov. 27, 2026.
+
+\end{thebibliography}

@@ -1,0 +1,358 @@
+\documentclass[12pt,a4paper]{report}
+
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\usepackage{adjustbox}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{needspace}
+
+\geometry{a4paper, top=2.5cm, bottom=2.5cm, left=2.5cm, right=2.5cm}
+\setlength{\headheight}{14pt}
+
+% IEEE-flavoured typography: Times throughout, Fig. caption names
+\usepackage{mathptmx}
+\renewcommand{\figurename}{Fig.}
+\renewcommand{\tablename}{TABLE}
+\renewcommand{\listfigurename}{List of Figures}
+\renewcommand{\listtablename}{List of Tables}
+
+% Chapter headings: CHAPTER N centred above the title (project-report convention)
+\titleformat{\chapter}[display]
+  {\centering\normalfont\bfseries}
+  {\MakeUppercase{\chaptertitlename}~\thechapter}{14pt}{\LARGE}
+\titlespacing*{\chapter}{0pt}{0pt}{28pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\itshape AeroGuard AI — Project Report}
+\fancyhead[R]{\small\itshape\nouppercase{\leftmark}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\widowpenalty=10000
+\hbadness=10000
+\clubpenalty=10000
+
+\graphicspath{{figures/}{../docs/screenshots/}}
+
+% hyperref — always last among content packages
+\usepackage[
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=blue!50!black,
+  urlcolor=blue!50!black,
+  bookmarks=true,
+  bookmarksnumbered=true,
+  unicode=true
+]{hyperref}
+\hypersetup{
+  pdftitle={AeroGuard AI - An AI-Powered Urban Air Quality Command Center},
+  pdfauthor={AeroGuard Project Team},
+  pdfsubject={Urban Air Quality Assistant - H2S Air Mitra 2026},
+  pdfkeywords={air quality, AQI, CPCB, NAQI, PM2.5, Telegram bot, Gemini, Next.js, Turso}
+}
+
+\begin{document}
+
+% ============================================================
+% FRONT MATTER — chapter index first, then lists on new pages
+% ============================================================
+\pagenumbering{roman}
+
+\tableofcontents
+\clearpage
+
+\listoftables
+\clearpage
+
+\listoffigures
+\clearpage
+
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+% ============================================================
+% CHAPTER 1 — INTRODUCTION
+% ============================================================
+\chapter{Introduction}\label{ch:intro}
+
+\section{Background and Motivation}\label{sec:background}
+
+Air pollution is one of the most severe public-health emergencies in India today. The Global Burden of Disease study estimated 1.67 million deaths attributable to air pollution in India in 2019, which corresponds to 17.8 percent of the total mortality in the country that year \cite{pandey2021}. The same study placed the economic cost of premature deaths and morbidity at roughly 28.8 and 8.0 billion US dollars respectively, and observed that Delhi recorded the highest per-capita economic loss in the nation \cite{pandey2021}. More recent measurements underline that the problem has not receded: the 2024 World Air Quality Report placed India among the five most polluted countries with an annual average PM2.5 concentration of 50.6 micrograms per cubic metre, more than ten times the guideline the World Health Organization published in its 2021 update \cite{iqair2024}\cite{who2021}. The Air Quality Life Index goes one step further and translates sustained exposure into life expectancy, reporting that particulate pollution in northern India shortens average life by several years \cite{aqli2024}.
+
+Despite this burden, actionable information rarely reaches the people who need it at the moment they decide whether to send a child out to play, open a window, or take a morning walk. National dashboards publish station-level indices, but they are not personal: they do not know where a family lives, who in the household has asthma, or what the trend over the next hours means for a scheduled football match. Commercial applications fill part of the gap, yet they typically present a single number with little explanation, follow averaging conventions that differ from the official methodology, and increasingly hide basic functionality behind subscriptions. The result is an information asymmetry that this project set out to remove with a system that is accurate, explainable, personal, and free.
+
+\section{Problem Statement}\label{sec:problem}
+
+The Urban Air Quality Assistant challenge of the H2S Air Mitra 2026 hackathon asked for an assistant that makes ground-truth air-quality information genuinely useful for urban households \cite{cpcbnaqi}. Four concrete failures of the current ecosystem shaped the problem statement of this project. First, the headline index shown by many applications is computed from instantaneous concentrations, so it swings wildly during an episode and diverges from what a CPCB monitoring station would report for the same place and time. Second, existing tools rarely localise beyond the city boundary, although exposure differs sharply between neighbourhoods a few kilometres apart. Third, personalisation is either absent or fragmented; a family with a school-age asthmatic child needs advice per member, not a city average. Fourth, notification channels either do not exist or arrive as marketing noise instead of a timely, threshold-based warning that says what is about to happen and what to do.
+
+\section{Objectives}\label{sec:objectives}
+
+The project pursued six objectives that map directly onto the failures above. Each objective was treated as an engineering requirement with a verifiable acceptance test, which Chapter 6 evaluates.
+
+\begin{enumerate}[itemsep=2pt, topsep=4pt]
+  \item Read the headline index from \textbf{real CPCB ground monitors} wherever one covers the point, and compute the official CPCB National Air Quality Index (0--500) everywhere else using the official breakpoint table and the official averaging windows.
+  \item Resolve locations at the neighbourhood level, including names such as Raj Nagar Extension, Ghaziabad, and name GPS coordinates with the same precision.
+  \item Explain the reading in plain English, Hindi, and Hinglish through a streaming AI copilot whose answers are grounded strictly in live data.
+  \item Protect individual household members with per-person risk guidance derived from age, health conditions, and outdoor exposure.
+  \item Deliver threshold-based and predictive Telegram alerts, editable from both the chat and the web application, with a persistent per-user database.
+  \item Keep the entire system on a free infrastructure tier without leaking a single credential into the repository or the logs.
+\end{enumerate}
+
+\section{Scope and Deliverables}\label{sec:scope}
+
+The delivered system, AeroGuard AI, is a single Next.js 16 deployment that serves the dashboard, the REST and streaming APIs, the Telegram bot, and the scheduler \cite{nextjsdocs}. It ships with a PWA manifest for installation on phones, an in-app voice assistant, and a family profile store encrypted at rest. The project repository contains the full source, 225 unit tests plus a 46-check end-to-end harness, a continuous-integration workflow, operational documentation, and this report. The live deployment runs on Vercel with a Turso (libSQL) database in the Mumbai region, which keeps both the data and the serverless functions on the same side of the planet as their users \cite{tursodocs}\cite{vercelcron}.
+
+\section{Report Organization}\label{sec:organization}
+
+The remainder of this report follows the engineering trail. Chapter 2 surveys the standards, health literature, and prior systems the design stands on. Chapter 3 analyses requirements, data sources, and constraints. Chapter 4 presents the architecture and the design of every subsystem, from the CPCB engine to the security layers. Chapter 5 walks through the implementation with the concrete choices that made each subsystem robust. Chapter 6 describes the test strategy and the evidence that the system behaves correctly end to end. Chapter 7 presents the results with screenshots and discusses accuracy against the official methodology. Chapter 8 concludes and outlines the roadmap.
+
+% ============================================================
+% CHAPTER 2 — LITERATURE SURVEY
+% ============================================================
+\chapter{Literature Survey}\label{ch:lit}
+
+\section{Air Quality Indices and the Indian Standard}\label{sec:lit-aqi}
+
+An air quality index exists to compress a bundle of pollutant concentrations into one communicable number, and the survey literature notes that the choice of sub-index breakpoints and averaging windows is precisely where implementations diverge \cite{aqireview}. The Indian reference is the National Air Quality Index launched by the Central Pollution Control Board, which defines six categories from Good to Severe on a 0--500 scale and computes the overall index as the worst of the pollutant-wise sub-indices \cite{cpcbnaqi}\cite{cpbcannual}. The CPCB methodology prescribes daily averages for particulate matter, nitrogen dioxide, sulphur dioxide, and ammonia, and eight-hour running averages for carbon monoxide and ozone, with explicit minimum-data rules of sixteen hours for the daily window and eighteen hours for the eight-hourly maximum \cite{cpbcannual}. Chapter 4 shows that AeroGuard implements exactly these windows, which is the single most important difference between its headline number and the raw-hour numbers common in consumer dashboards.
+
+\section{Health Guidelines and Exposure Evidence}\label{sec:lit-health}
+
+The World Health Organization's 2021 Global Air Quality Guidelines tightened every pollutant level after a systematic review of the post-2005 evidence, setting the annual PM2.5 guideline at 5 micrograms per cubic metre \cite{who2021}. The guidelines are health-based rather than regulatory, which makes them the correct reference for an application that speaks to households about personal exposure rather than to regulators about compliance. The India-specific burden quantified in \cite{pandey2021} and the life-expectancy framing of the Air Quality Life Index \cite{aqli2024} together justify the design decisions in the health module: the exposure budget is expressed in cigarette-equivalents, the risk radar is driven by age and condition multipliers, and the advice ladder follows the CPCB category boundaries rather than inventing thresholds.
+
+\section{Air Quality Information Systems}\label{sec:lit-systems}
+
+Consumer systems for Indian cities range from government portals such as the Sameer application to commercial aggregators. A recurring architectural pattern is a thin client over a central API that returns a pre-computed index, which has three consequences the survey identified as problematic. The averaging convention is hidden, so two applications can legitimately show different numbers for the same station. The location resolution is coarse, usually nearest-city, which fails at the neighbourhood scale that matters for household decisions. And the advisory text is static, identical for a healthy adult and a respiratory patient. The review of index methodologies in \cite{aqireview} reaches a consistent conclusion: the value of an index system lies in transparent, standards-faithful computation plus honest communication of uncertainty, not in the number alone.
+
+\section{Large Language Models as Grounded Assistants}\label{sec:lit-llm}
+
+The Gemini family of models demonstrated that long-context, multimodal models can follow grounding instructions reliably enough for production assistants when the prompt carries the authoritative data block \cite{gemini2024}. The relevant design lesson for this project is that grounding must be enforced architecturally, not requested politely: the assistant receives exactly one LIVE DATA block computed by the deterministic engine, is forbidden from inventing readings, and every route that touches the model caches its output so that the free tier is never hammered. The fallback design also follows the empirical spirit of the model ecosystem — the application negotiates the best Flash model available on the key at runtime and never argues with a model name the API reports as unavailable.
+
+\section{Research Gap}\label{sec:lit-gap}
+
+The survey exposes a clear gap between what the standards define and what households receive: standards-faithful computation exists in government systems, personalisation exists in commercial wellness products, and conversational assistants exist in generic chatbots, but no single free system combines all three with bidirectional notification control. AeroGuard was designed to close precisely this gap.
+
+% ============================================================
+% CHAPTER 3 — SYSTEM ANALYSIS AND REQUIREMENTS
+% ============================================================
+\chapter{System Analysis and Requirements}\label{ch:analysis}
+
+\section{Functional Requirements}\label{sec:req-func}
+
+The functional requirements were frozen after the first week of the hackathon and are summarised in Table~\ref{tab:reqs}. They deliberately split the system into three planes — data, reasoning, and delivery — because the failure modes of each plane differ, and Chapter 6 tests them separately.
+
+\begin{table}[htbp]
+\centering
+\caption{Functional requirements and their acceptance criteria.}\label{tab:reqs}
+\small
+\begin{tabularx}{\textwidth}{@{}p{3.1cm} Y p{4.6cm}@{}}
+\toprule
+\textbf{ID} & \textbf{Requirement} & \textbf{Acceptance criterion} \\
+\midrule
+F1 & Pinpoint CPCB AQI for arbitrary coordinates with official averaging windows & Response carries \texttt{aqiBasis} with per-window coverage \\
+F2 & Neighbourhood-level search and naming & ``Raj Nagar Extension, Ghaziabad'' resolves inside Ghaziabad, not to a fuzzy city \\
+F3 & Streaming AI chat grounded in live data & Every numeric claim traceable to the LIVE DATA block; deterministic fallback when the model is unavailable \\
+F4 & Family health radar & Per-member risk from age, conditions, outdoor hours; exposure in cigarette-equivalents \\
+F5 & Telegram assistant with EN / HI / Hinglish NLP & Bare ``Aqi'' and ``What's the aqi here'' both answer with data; explicit errors, never fake data \\
+F6 & Threshold and predictive alerts & Hourly cron; alert suppressed for 6 h after one fires; predictive warning 2 h ahead of a crossing \\
+F7 & Web--chat bidirectional sync & Code generated in the web app binds the chat; settings edited on either side stay consistent \\
+F8 & Persistent accounts and encrypted personal data & Rows survive redeploy; personal fields stored as AES-256-GCM ciphertext \\
+F9 & Voice input & Speech-to-text through the same AI layer, capped by rate limits \\
+F10 & Public diagnostics & \texttt{/api/health} reports database kind, latency, and AI provider without leaking secrets \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Non-Functional Requirements}\label{sec:req-nfr}
+
+Three non-functional requirements shaped the architecture more than any feature. First, everything had to run on free tiers — Vercel's serverless functions, Turso's free database plan, Gemini's free allocation, Open-Meteo's key-less API — which forced an aggressive caching strategy rather than a bigger compute budget. Second, the interface had to fit any phone screen without pinch-zoom or horizontal scrolling, which was verified by automated overflow measurement at 390 pixels. Third, no credential may ever reach the repository or a log line; all secrets live in platform environment variables and are referenced by name only \cite{owasp2021}.
+
+\section{Data Source Evaluation}\label{sec:datasources}
+
+The data-source decision is the accuracy decision, so it was made carefully and documented honestly. During a November smog episode the atmospheric model read PM2.5 at 184 micrograms per cubic metre near Crossing Republik while the actual monitor measured roughly three times that, which settled the argument for a station-first pipeline: the headline index must come from \textbf{CPCB's own real-time CAAQMS publication on data.gov.in} — the same ground monitors that feed government dashboards — wherever a monitor covers the point. The feed is key-less (data.gov.in's documented public sample key works; an optional free personal key raises the limits), paged, dual-authenticated for both gateway generations, and served stale when the gateway misbehaves, so users never wait on it \cite{datagovin}. The WAQI token feed exists as an optional secondary fallback and stays inactive unless configured. For hourly history, forecasts and points without monitor coverage, the Open-Meteo air-quality API serves CAMS global composition fields without a key \cite{camsdocs}\cite{openmeteo}. OpenStreetMap's Nominatim supplies neighbourhood-level geocoding and reverse naming under a free, rate-limited policy the system respects with caching and in-flight de-duplication \cite{nominatim}. Table~\ref{tab:sources} records the evaluation.
+
+\begin{table}[htbp]
+\centering
+\caption{Data sources used by AeroGuard and their roles.}\label{tab:sources}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.4cm} p{4.4cm} Y@{}}
+\toprule
+\textbf{Source} & \textbf{Role} & \textbf{Why this choice} \\
+\midrule
+CPCB CAAQMS feed (data.gov.in) & Headline AQI from ground monitors & The official source itself; key-less, 15-minute cache, stale-serve hardening \cite{datagovin} \\
+Open-Meteo Air Quality (CAMS) & Hourly composition, forecast series, points without monitors & Key-less, reliable egress, full NAQI pollutant set \cite{openmeteo}\cite{camsdocs} \\
+Open-Meteo Forecast & Weather for dispersion context & Same vendor, same cache, no extra dependency \\
+Open-Meteo Geocoding & City-level search & Fast, structured, population metadata \\
+OSM Nominatim & Locality-level search and reverse naming & Neighbourhood precision; respects 1 req/s via 24 h cache \cite{nominatim} \\
+Google Gemini & Chat, insights, briefings, transcription & Free-tier multimodal model with strong instruction following \cite{gemini2024} \\
+Turso libSQL & Persistent database + served air-data cache & SQLite-compatible serverless store in Mumbai, free tier \cite{tursodocs} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Constraints}\label{sec:constraints}
+
+The binding constraints were serverless ephemerality, free-tier quotas, and geography. An in-process SQLite file on Vercel dies with every cold start and redeploy, which had already bitten the prototype: users re-linked their Telegram chats after each deployment because the binding lived in ephemeral storage. The fix, described in Chapter 5, moved the store to hosted Turso and made the migration self-healing. Free-tier model quotas reset daily per model, so the AI layer treats a quota error on one model as a signal to try the next candidate rather than a terminal failure. Finally, Gemini's regional availability rules and the database's location jointly recommended the Mumbai function region, which also cut database round-trip latency to single-digit milliseconds.
+
+% ============================================================
+% CHAPTER 4 — SYSTEM DESIGN
+% ============================================================
+\chapter{System Design}\label{ch:design}
+
+\section{Architecture Overview}\label{sec:arch}
+
+AeroGuard is a single Next.js 16 deployment whose React server components and route handlers run on the same serverless runtime. Figure~\ref{fig:arch} shows the four layers. The client layer contains the browser PWA and the Telegram chat, which are peers: both consume the same domain core, and both can edit alert preferences. The application layer maps one-to-one onto route handlers, grouped into air data, AI, bot, and operations. The domain core holds the unit-tested TypeScript libraries — the CPCB engine, the AI provider client, the bot NLP parser, and the security and caching primitives — so that every policy lives in one place and is exercised by the test suite. The data layer isolates the external services; only the domain core talks to them.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.94\textwidth]{architecture.png}
+\caption{Layered architecture of AeroGuard AI. Every arrow crosses exactly one lane; no client talks to an external service directly.}\label{fig:arch}
+\end{figure}
+
+\section{Data Flow}\label{sec:dataflow}
+
+Figure~\ref{fig:flow} traces one dashboard load. The request enters the air-data route, which consults the ten-minute cache; on a miss, the ingestion layer fetches hourly series from Open-Meteo, computes the CPCB windows, assembles the payload with analytics enrichment, and caches it. The AI routes reuse the same payload as the grounding block, and the cron tick prefetches linked home locations so that the first visit of the day is already warm.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=3pt, text width=3.0cm, minimum height=1.0cm,
+              align=center, font=\small\sffamily, fill=blue!6},
+  arr/.style={-{Stealth[length=5pt]}, thick, gray!70}
+]
+  \node[box] (req) {Request (coordinates)};
+  \node[box, right=0.7cm of req] (cache) {Cache lookup (10 min)};
+  \node[box, right=0.7cm of cache] (fetch) {Open-Meteo hourly series};
+  \node[box, right=0.7cm of fetch] (cpcb) {CPCB windows + sub-indices};
+  \node[box, right=0.7cm of cpcb] (resp) {JSON payload + \texttt{aqiBasis}};
+  \draw[arr] (req)--(cache); \draw[arr] (cache)--(fetch);
+  \draw[arr] (fetch)--(cpcb); \draw[arr] (cpcb)--(resp);
+\end{tikzpicture}%
+}
+\caption{Data path of a single air-quality request. The cache and the windowed computation are the two accuracy-critical stages.}\label{fig:flow}
+\end{figure}
+
+\section{The CPCB Engine}\label{sec:cpcb}
+
+The engine is a pure, dependency-free module. For each pollutant it locates the breakpoint band $(C_{Lo}, C_{Hi}) \rightarrow (I_{Lo}, I_{Hi})$ containing the concentration $C$ and interpolates the sub-index linearly:
+\begin{equation}\label{eq:interp}
+I = I_{Lo} + \frac{(I_{Hi} - I_{Lo})\,(C - C_{Lo})}{C_{Hi} - C_{Lo}}.
+\end{equation}
+The overall index is the maximum sub-index and is hard-capped at 500, mirroring the official scale \cite{cpcbnaqi}. Table~\ref{tab:cats} lists the category boundaries the engine and the interface share.
+
+The headline assembly is station-first. When a CPCB monitor covers the requested point, the monitor's own ground pollutant values drive the index through the same engine — the scale stays official, only the source improves. When no monitor is in range, the atmospheric model's hourly series is reduced through the official averaging windows (twenty-four-hour means for PM2.5, PM10, NO$_2$, SO$_2$ and NH$_3$; the trailing eight-hour mean for CO and O$_3$) before the breakpoints are applied, so the fallback number tracks a station bulletin instead of swinging with every hourly model field. Windows that do not meet the CPCB minimum-data rules fall back to the instantaneous reading, and the response discloses the entire decision in an \texttt{aqiBasis} object: which windows ran, how many valid hours each used, and whether a station was in range. Table~\ref{tab:cats} and Table~\ref{tab:windows} summarise the rules.
+
+\begin{table}[htbp]
+\centering
+\caption{CPCB NAQI categories as implemented in the engine.}\label{tab:cats}
+\small
+\begin{tabular}{@{}lcccl@{}}
+\toprule
+\textbf{Category} & \textbf{From} & \textbf{To} & \textbf{Colour} & \textbf{Advice headline} \\
+\midrule
+Good & 0 & 50 & Green & Clean air; outdoors is safe \\
+Satisfactory & 51 & 100 & Lime & Minor discomfort for a sensitive few \\
+Moderate & 101 & 200 & Yellow & Discomfort for lung and heart patients \\
+Poor & 201 & 300 & Orange & Prolonged exposure discomfort \\
+Very Poor & 301 & 400 & Red & Respiratory illness risk \\
+Severe & 401 & 500 & Dark red & Serious impact; stay indoors \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Averaging windows implemented per the CPCB methodology.}\label{tab:windows}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Pollutant(s)} & \textbf{Window} & \textbf{Minimum data} & \textbf{Fallback} \\
+\midrule
+PM2.5, PM10, NO$_2$, SO$_2$, NH$_3$ & 24-hour trailing mean & 16 valid hours & Instantaneous value \\
+CO, O$_3$ & 8-hour trailing mean & 6 valid hours & Instantaneous value \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Database Design}\label{sec:db}
+
+Five tables carry the application state, and all personal columns are encrypted with AES-256-GCM before they ever touch storage \cite{prismadocs}. Table~\ref{tab:schema} lists the models. The design has one notable property: a Telegram chat can exist with a bot-owned identity (\texttt{TelegramLink.userId} pointing at a synthetic user) and later be re-bound to a real account with a one-time code, which is what makes the /start-first onboarding possible without an email wall.
+
+\begin{table}[htbp]
+\centering
+\caption{Database models and their encrypted columns.}\label{tab:schema}
+\small
+\begin{tabularx}{\textwidth}{@{}p{3.4cm} p{3.0cm} Y@{}}
+\toprule
+\textbf{Model} & \textbf{Key} & \textbf{Purpose} \\
+\midrule
+User & emailHash (unique) & Account; email stored as ciphertext, looked up by HMAC \\
+FamilyMember & userId index & Name, conditions and habits encrypted; optional member location \\
+SavedLocation & userId index & Saved places; labels encrypted \\
+TelegramLink & chatId (primary key) & Chat binding, home location, alert toggle and threshold, alert history \\
+LinkCode & code (primary key) & Six-character, fifteen-minute one-time code for web--chat linking \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Telegram Bot Design}\label{sec:botdesign}
+
+The conversation design centres on a single rule: a linked chat always receives an explicit answer. The intent parser is a pure function that classifies each message into one of eleven intents, listed in Table~\ref{tab:intents}, in three language registers. ``Here'' resolves through a three-step chain — the chat's saved home, the linked account's member or saved location, and finally Delhi central with a visible hint asking the user to set a home. Deterministic intents are answered instantly from computed data; only discussion-class questions spend model quota.
+
+\begin{table}[htbp]
+\centering
+\caption{Bot intent taxonomy.}\label{tab:intents}
+\small
+\begin{tabularx}{\textwidth}{@{}p{2.9cm} Y p{4.0cm}@{}}
+\toprule
+\textbf{Intent} & \textbf{Example inputs} & \textbf{Response strategy} \\
+\midrule
+AQI now & ``Aqi'', ``What's the aqi here'', ``aqi abhi kaisa hai'' & Deterministic CPCB reply in the user's register \\
+AQI discuss & ``why is the air so bad today'' & Gemini answer grounded in the LIVE DATA block \\
+Forecast & ``forecast'', ``kal ka aqi'' & Daily aggregates for the next days \\
+Health & ``is it safe for my asthma kid'' & Family assessment, per-member lines \\
+Set location & ``set location Raj Nagar, Ghaziabad'' & Locality geocode, saved to the chat \\
+Alerts & ``alerts on'', ``alerts 250'' & Preference update, echoed back \\
+Link / unlink & ``/link AB12CD'' & One-time code consumption, account binding \\
+Start / help / greeting & ``/start'', ``help'' & Onboarding and command list \\
+Unknown & free text & Gentle steer toward air-quality skills \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Security Design}\label{sec:security}
+
+Security is layered so that no single control is load-bearing \cite{owasp2021}. Browser-side abuse is stopped by a same-origin guard that rejects cross-site fetch metadata and mismatching Origin headers before any model quota is spent. Per-account and per-IP sliding-window rate limiters cap every expensive route. The Telegram webhook validates the secret-token header that the registration endpoint negotiated with Telegram at setup time. Cron and administrative routes require the bearer secret that Vercel sends automatically. At rest, personal fields are encrypted with keys derived from \texttt{AUTH\_SECRET}, passwords use scrypt with per-user salts, and sessions are HMAC-signed cookies. Table~\ref{tab:security} maps the threat to the control.
+
+\begin{table}[htbp]
+\centering
+\caption{Threats and their controls.}\label{tab:security}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.6cm} p{4.6cm} Y@{}}
+\toprule
+\textbf{Threat} & \textbf{Control} & \textbf{Where} \\
+\midrule
+Third-party site burning AI quota & Same-origin guard, 403 before model call & AI routes \\
+Runaway client or scripted hammer & Sliding-window limits per account/IP & Rate limiter \\
+Forged webhook calls & Secret-token header validation & Telegram webhook \\
+Unauthorised cron or admin calls & Bearer \texttt{CRON\_SECRET}, constant-time compare & Cron + register routes \\
+Credential leakage & Secrets only in platform env; never logged & Whole repository \\
+Personal-data exposure at rest & AES-256-GCM field encryption, scrypt passwords & Database layer \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\input{part2}
+
+\end{document}

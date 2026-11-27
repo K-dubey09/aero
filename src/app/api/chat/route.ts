@@ -4,6 +4,7 @@ import { getCached, putCached, subtleTtlMs } from '@/lib/ai-cache'
 import { readAiEntry, writeAiEntry, aiCacheScope } from '@/lib/ai-store'
 import { AI_LIMITS, rateLimitGlobal, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
+import { sameOriginGuard } from '@/lib/origin-guard'
 import { nlpReply, type NlpContext } from '@/lib/nlp-chat'
 import { MIN_ANSWER_CHARS } from '@/lib/gemini'
 
@@ -111,6 +112,10 @@ function hashString(s: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  // only the AeroGuard app may spend AI quota here (blocks third-party sites)
+  const blocked = sameOriginGuard(req)
+  if (blocked) return blocked
+
   let body: { messages?: ChatMessage[]; context?: ChatContext }
   try {
     body = await req.json()

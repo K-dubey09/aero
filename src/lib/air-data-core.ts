@@ -11,7 +11,8 @@
  */
 import {
   CITIES, findCity, computeAqi, categoryFor, nearestCity, POLLUTANT_META,
-  type PollutantKey, type CityDef,
+  cpcbWindowed, CPCB_MIN_24H, CPCB_MIN_8H,
+  type PollutantKey, type CityDef, type SeriesPoint,
 } from './aqi'
 import { fetchNearestStation, beyondCpcbIndex } from './air-station'
 import { getCityFeed } from './cpcb-server'
@@ -351,7 +352,31 @@ export async function buildAirQuality(params: URLSearchParams) {
   // The WAQI feed serves the actual CPCB/SPCB stations; raw µg/m³ go through
   // OUR CPCB engine — scale stays official, only the source improves.)
   const station = await fetchNearestStation(lat, lon)
-  const merged: Partial<Record<PollutantKey, number>> = { ...curReadings, ...(station?.pollutants ?? {}) }
+
+  // -------- CPCB averaging windows on the model path: when no monitor covers
+  // this point, the headline uses the official windows (24 h for PM2.5/PM10/
+  // NO2/SO2/NH3, 8 h for CO/O3, with minimum-data rules) instead of raw hourly
+  // values — the same convention a station bulletin follows, so the index no
+  // longer swings with every hour of model output. A monitor in range keeps
+  // its own ground values (ground truth always wins).
+  const nowIdxPre = times.findIndex(
+    (t) => t.slice(0, 13) === (typeof cur.time === 'string' ? cur.time : times[times.length - 1]).slice(0, 13),
+  )
+  const winIdx = nowIdxPre >= 0 ? nowIdxPre : times.length - 1
+  const series: SeriesPoint[] = times.map((t, i) => {
+    const row: Record<string, number | null> = {}
+    for (const field of Object.keys(FIELD_MAP)) row[field] = (hr[field]?.[i] ?? null) as number | null
+    return { time: t, readings: readHour(row) }
+  })
+  const win = cpcbWindowed(series, winIdx)
+  const modelBasis: Partial<Record<PollutantKey, number>> = { ...curReadings }
+  for (const key of Object.keys(win.readings) as PollutantKey[]) {
+    const min = key === 'co' || key === 'o3' ? CPCB_MIN_8H : CPCB_MIN_24H
+    if ((win.coverage[key] ?? 0) >= min && win.readings[key] != null) {
+      modelBasis[key] = win.readings[key]
+    }
+  }
+  const merged: Partial<Record<PollutantKey, number>> = { ...curReadings, ...(station?.pollutants ?? modelBasis) }
   const { aqi, dominant, subIndices } = computeAqi(merged)
   const category = categoryFor(aqi)
   const beyondIndex = beyondCpcbIndex(merged)
@@ -513,6 +538,13 @@ export async function buildAirQuality(params: URLSearchParams) {
     daily,
     trend,
     source,
+    aqiBasis: {
+      standard: 'CPCB NAQI',
+      windows: { '24h': ['pm25', 'pm10', 'no2', 'so2', 'nh3'], '8h': ['co', 'o3'] },
+      sufficient: win.sufficient,
+      coverage: win.coverage,
+      stationInRange: Boolean(station),
+    },
   }
 
   cacheSet(cacheKey, payload)
@@ -619,6 +651,39 @@ async function searchGeocode(query: string): Promise<GeoResult[]> {
   }))
 }
 
+/**
+ * Locality-level forward search on OSM Nominatim — resolves neighbourhood
+ * queries ("Raj Nagar, Ghaziabad") that a city-only geocoder fuzzy-matches to
+ * the wrong city ("Rajkot"). Same free, key-less source already used for
+ * reverse geocoding; cached per query for 24 h to respect the 1 req/s policy.
+ */
+async function nominatimSearch(query: string): Promise<GeoResult[]> {
+  const url = `https://nominatim.openstreetmap.org/search?${new URLSearchParams({
+    q: query, format: 'jsonv2', limit: '5', addressdetails: '1', 'accept-language': 'en', countrycodes: 'in',
+  })}`
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'AeroGuard-AI/3.9 (air-quality dashboard)', 'Accept-Language': 'en' },
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!res.ok) throw new Error(`Nominatim search error ${res.status}`)
+  const raw = (await res.json()) as Array<Record<string, unknown>>
+  return raw.map((r) => {
+    const a = (r.address ?? {}) as Record<string, string>
+    const name = a.neighbourhood || a.suburb || a.quarter || a.city_district ||
+      a.village || a.town || a.hamlet || a.county || a.city || String(r.name ?? 'Unknown')
+    return {
+      id: `${r.lat},${r.lon}`,
+      name,
+      region: a.state || a.state_district || '',
+      country: a.country ?? 'India',
+      lat: Number(r.lat),
+      lon: Number(r.lon),
+      population: 0,
+      kind: String(r.type ?? ''),
+    }
+  })
+}
+
 export async function buildGeocode(q: string): Promise<{ results: GeoResult[] }> {
   const query = q.trim().slice(0, 80)
   if (!query) return { results: [] as GeoResult[] }
@@ -627,13 +692,36 @@ export async function buildGeocode(q: string): Promise<{ results: GeoResult[] }>
   const cached = cacheGet<GeoResult[]>(cacheKey, TTL_GEO)
   if (cached) return { results: cached }
 
-  let results = await searchGeocode(query)
-  if (!results.length && query.includes(' ')) {
-    results = await searchGeocode(query.split(/\s+/)[0])
+  // relevance = how many query tokens actually appear in name+region; a
+  // "Raj Nagar, Ghaziabad" match on "Rajkot" only shares the "raj" prefix
+  const tokens = query.toLowerCase().split(/[\s,]+/).filter(Boolean)
+  const relevance = (r: GeoResult): number => {
+    const hay = `${r.name} ${r.region}`.toLowerCase()
+    return tokens.filter((t) => hay.includes(t)).length
   }
 
-  // India-first ranking: IN results above others, then population, then exactness
+  let results: GeoResult[] = []
+  try {
+    results = await searchGeocode(query)
+  } catch { /* fall through to the OSM fallback */ }
+
+  // multi-token queries must match at least two tokens, otherwise they are
+  // fuzzy guesses — try the locality-level OSM search instead
+  const minRelevant = tokens.length === 1 ? 1 : Math.min(tokens.length, 2)
+  const strong = results.filter((r) => relevance(r) >= minRelevant)
+  if (strong.length) {
+    results = strong
+  } else {
+    try {
+      const osm = await nominatimSearch(query)
+      if (osm.length) results = osm
+    } catch { /* keep whatever the city geocoder returned */ }
+  }
+
+  // rank: relevance first, then India, exactness, population
   results.sort((a, b) => {
+    const rel = relevance(b) - relevance(a)
+    if (rel) return rel
     const inA = a.country === 'India' ? 1 : 0
     const inB = b.country === 'India' ? 1 : 0
     if (inA !== inB) return inB - inA

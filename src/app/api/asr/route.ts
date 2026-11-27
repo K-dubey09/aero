@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { aiTranscribe } from '@/lib/ai-provider'
 import { AI_LIMITS, rateLimitGlobal, rateLimitHeaders, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
+import { sameOriginGuard } from '@/lib/origin-guard'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -12,6 +13,10 @@ export const maxDuration = 60
  * Gemini (multimodal) or any OpenAI-compatible ASR endpoint — rate limited.
  */
 export async function POST(req: NextRequest) {
+  // only the AeroGuard app may spend AI quota here (blocks third-party sites)
+  const blocked = sameOriginGuard(req)
+  if (blocked) return blocked
+
   const body = (await req.json().catch(() => null)) as { audio?: string; mime?: string } | null
   if (!body?.audio || typeof body.audio !== 'string') {
     return NextResponse.json({ error: 'No audio provided' }, { status: 400 })

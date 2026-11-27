@@ -64,3 +64,13 @@ probe-alertlog.mjs
 
 # sandbox tooling (local only, never shipped)
 .zscripts/
+
+# report build intermediates (sources stay; final PDF lives in docs/)
+report/*.pdf
+report/*.out
+report/*.aux
+report/*.log
+report/*.toc
+report/*.lof
+report/*.lot
+report/main.out

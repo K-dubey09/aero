@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <style>
+    @page { size: 794px 1123px; margin: 0; }
+    :root {
+      --c-bg: #ffffff;
+      --c-text: #1a1a1a;
+      --c-accent: #1a1a1a;
+      --c-muted: #4a4a4a;
+      --c-line: #333333;
+    }
+    html, body { margin: 0; padding: 0; width: 794px; height: 1123px; background: var(--c-bg); color: var(--c-text); font-family: 'Inter', sans-serif; }
+    @media screen {
+      html { height: auto; display: flex; justify-content: center; min-height: 100vh; background: #e8e8e8; }
+      body { transform-origin: top center; scale: min(1, calc(100vw / 794), calc(100vh / 1123)); margin: 0 auto; box-shadow: 0 0 60px rgba(0,0,0,0.15); }
+    }
+    .cover { width: 794px; height: 1123px; position: relative; box-sizing: border-box; }
+    .border-frame {
+      position: absolute;
+      top: 56px; left: 40px; right: 40px; bottom: 56px;
+      border: 2.5px solid var(--c-accent);
+      outline: 1px solid var(--c-accent);
+      outline-offset: 6px;
+      pointer-events: none;
+    }
+    .content {
+      position: absolute;
+      top: 56px; left: 40px; right: 40px; bottom: 56px;
+      display: flex; flex-direction: column; align-items: center;
+      padding: 64px 56px 48px;
+      box-sizing: border-box;
+    }
+    .institution {
+      font-size: 24pt; font-weight: 700; letter-spacing: 3px;
+      font-family: 'Playfair Display', serif;
+      text-align: center; margin-bottom: 44px;
+      max-width: 600px;
+    }
+    .thick-divider { width: 70%; height: 2px; background: var(--c-accent); margin-bottom: 46px; }
+    .doc-type {
+      font-size: 18pt; font-weight: 400; letter-spacing: 5px;
+      text-align: center; margin-bottom: 34px;
+      color: var(--c-text);
+    }
+    .title {
+      font-size: 22pt; font-weight: 700; line-height: 1.45;
+      font-family: 'Playfair Display', serif;
+      text-align: center; margin-bottom: 44px;
+      max-width: 560px;
+    }
+    .subtitle {
+      font-size: 12.5pt; font-weight: 400; line-height: 1.55;
+      text-align: center; color: var(--c-muted);
+      max-width: 520px; margin-bottom: 54px;
+    }
+    .fields-block { width: 470px; margin-bottom: auto; }
+    .field-row { display: flex; align-items: baseline; margin-bottom: 24px; font-size: 12pt; }
+    .field-label { white-space: nowrap; margin-right: 14px; color: var(--c-text); font-weight: 500; letter-spacing: 1px; width: 150px; }
+    .field-value { flex: 1; text-align: center; border-bottom: 1px solid var(--c-line); padding-bottom: 4px; min-height: 22px; color: var(--c-muted); }
+    .date-block { font-size: 12pt; color: var(--c-muted); text-align: center; letter-spacing: 3px; margin-top: auto; padding-top: 26px; }
+  </style>
+</head>
+<body>
+  <div class="cover">
+    <div class="border-frame"></div>
+    <div class="content">
+      <div class="institution">H2S AIR MITRA 2026</div>
+      <div class="thick-divider"></div>
+      <div class="doc-type">PROJECT REPORT</div>
+      <div class="title">AeroGuard AI — An AI-Powered Urban Air Quality Command Center</div>
+      <div class="subtitle">Standards-faithful CPCB air-quality intelligence for Indian households, with a multilingual Telegram copilot, predictive threshold alerts, and encrypted family health profiles.</div>
+      <div class="fields-block">
+        <div class="field-row">
+          <span class="field-label">Challenge</span>
+          <span class="field-value">Main Challenge 06 — Urban Air Quality Assistant</span>
+        </div>
+        <div class="field-row">
+          <span class="field-label">Project Team</span>
+          <span class="field-value">AeroGuard</span>
+        </div>
+        <div class="field-row">
+          <span class="field-label">Repository</span>
+          <span class="field-value">github.com/K-dubey09/H2S-air-mitra-2026</span>
+        </div>
+        <div class="field-row">
+          <span class="field-label">Deployment</span>
+          <span class="field-value">h2-s-air-mitra-2026.vercel.app</span>
+        </div>
+        <div class="field-row">
+          <span class="field-label">Platform</span>
+          <span class="field-value">Next.js 16 · Turso libSQL · Gemini</span>
+        </div>
+      </div>
+      <div class="date-block">NOVEMBER 2026</div>
+    </div>
+  </div>
+</body>
+</html>
