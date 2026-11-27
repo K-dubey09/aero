@@ -128,7 +128,7 @@ test('extractJson survives fences and prose wrapping', () => {
   assert.equal(extractJson('no json here'), null)
 })
 
-test('rankGeminiModels prefers the newest flash generation', () => {
+test('rankGeminiModels prefers immediate-streaming 2.5 over thinking-era 3.x', () => {
   const ranked = rankGeminiModels([
     'gemini-2.0-flash',
     'gemini-2.5-flash',
@@ -143,15 +143,20 @@ test('rankGeminiModels prefers the newest flash generation', () => {
     'gemini-2.5-flash-image',
     'gemini-2.5-flash-thinking',
   ])
-  assert.equal(ranked[0], 'gemini-3.6-flash')
+  // thinking-era generations (3.x) answer only after a ~45s silent preamble
+  // that serverless SSE kills — 2.5 (thinkingBudget: 0) streams immediately
+  // and wins for the default unpinned chain
+  assert.equal(ranked[0], 'gemini-2.5-flash')
+  // no-think generations (2.5 / 2.0, immediate streaming) outrank the
+  // thinking-era 3.x flash (best = lowest index)
+  assert.ok(ranked.indexOf('gemini-2.0-flash') < ranked.indexOf('gemini-3.6-flash'))
+  assert.ok(ranked.indexOf('gemini-3.6-flash') < ranked.indexOf('gemini-2.5-pro'))
   // stable release beats its preview twin
   assert.ok(ranked.indexOf('gemini-3.6-flash-preview') > ranked.indexOf('gemini-3.6-flash'))
   // full flash beats lite
   assert.ok(ranked.indexOf('gemini-2.5-flash-lite') > ranked.indexOf('gemini-2.5-flash'))
   // thinking variant deprioritised (slower / pricier)
   assert.ok(ranked.indexOf('gemini-2.5-flash-thinking') > ranked.indexOf('gemini-2.5-flash'))
-  // flash family beats a newer non-flash text model
-  assert.ok(ranked.indexOf('gemini-2.5-pro') > ranked.indexOf('gemini-2.0-flash'))
   // non-text endpoints (embedding / tts / audio / image) are dropped
   assert.ok(!ranked.includes('text-embedding-004'))
   assert.ok(!ranked.includes('gemini-2.5-flash-preview-tts'))
@@ -161,9 +166,10 @@ test('rankGeminiModels prefers the newest flash generation', () => {
 
 test('rankGeminiModels dedupes and keeps unknown future generations rankable', () => {
   assert.deepEqual(rankGeminiModels(['gemini-2.0-flash', 'gemini-2.0-flash']), ['gemini-2.0-flash'])
-  // a hypothetical future flash (e.g. 3.8) must outrank everything known
+  // a hypothetical future flash (e.g. 3.8) is rankable — but the empirical
+  // serverless penalty keeps 2.5-flash ahead of it unless GEMINI_MODEL pins it
   const ranked = rankGeminiModels(['gemini-2.5-flash', 'gemini-3.8-flash'])
-  assert.equal(ranked[0], 'gemini-3.8-flash')
+  assert.equal(ranked[0], 'gemini-2.5-flash')
 })
 
 test('geminiThinkingConfig switches style by generation', () => {

@@ -141,8 +141,40 @@ const DISCOVERY_FAIL_TTL_MS = 5 * 60_000
  * already consumed the function's time — retrying would blow maxDuration.
  */
 const RETRY_ELAPSED_BUDGET_MS = 20_000
+/**
+ * Models that recently died mid-answer / hung are cooled off for this long —
+ * the next calls skip straight to a model that works instead of re-burning
+ * latency and quota on the same dead path.
+ */
+const MODEL_COOLOFF_MS = 30 * 60_000
 let discovery: { models: string[]; at: number } | null = null
 let stickyModel: string | null = null
+const modelCooloffUntil = new Map<string, number>()
+/** consecutive incomplete failures per model (2 strikes → cool-off) */
+const modelFailStrikes = new Map<string, number>()
+
+function noteModelFailure(model: string): void {
+  const strikes = (modelFailStrikes.get(model) ?? 0) + 1
+  modelFailStrikes.set(model, strikes)
+  if (strikes >= 2) {
+    modelCooloffUntil.set(model, Date.now() + MODEL_COOLOFF_MS)
+  }
+}
+
+function noteModelSuccess(model: string): void {
+  modelFailStrikes.delete(model)
+  modelCooloffUntil.delete(model)
+}
+
+function isCoolingOff(model: string): boolean {
+  const until = modelCooloffUntil.get(model)
+  if (until == null) return false
+  if (Date.now() > until) {
+    modelCooloffUntil.delete(model)
+    return false
+  }
+  return true
+}
 
 async function discoverGeminiModels(key: string): Promise<string[]> {
   if (discovery) {
@@ -179,7 +211,9 @@ async function geminiCandidates(key: string): Promise<string[]> {
   const chain = [...new Set([stickyModel, pinned, ...discovered, ...GEMINI_STATIC_CHAIN])].filter(
     (m): m is string => Boolean(m),
   )
-  return chain.slice(0, 8)
+  // models that recently died mid-answer are skipped (a pinned model is
+  // always honoured — the operator explicitly asked for it)
+  return chain.filter((m) => m === pinned || !isCoolingOff(m)).slice(0, 8)
 }
 
 /**
@@ -255,6 +289,8 @@ export function __resetGeminiState() {
   stickyModel = null
   discovery = null
   fatalFailure = null
+  modelCooloffUntil.clear()
+  modelFailStrikes.clear()
 }
 
 function fatalMessage(kind: FatalKind): string {
@@ -370,22 +406,27 @@ async function geminiCall(
             // thinking spent the budget before the answer started — this
             // candidate's cap is unusable, retry without thinking / next model
             if (finishReasonOf(json) === 'MAX_TOKENS' && text.trim().length < MIN_ANSWER_CHARS) {
+              noteModelFailure(model)
               lastErr = new Error(`Gemini hit the token cap during thinking on ${model} — answer never started`)
               if (withThinking) continue
               break
             }
             stickyModel = model
+            noteModelSuccess(model)
             fatalFailure = null // a success proves the earlier fatal verdict is stale
             reportGeminiSuccess() // clears any transient quota cooldown
             return { text, model }
           }
           // empty completion — retry this model without thinking, else next candidate
+          noteModelFailure(model)
           lastErr = new Error(`Gemini returned an empty completion from ${model}`)
           if (withThinking) continue
           break
         } catch (err) {
           // this candidate is unusable — fall through to the next one
           if (err instanceof GeminiModelUnavailableError || err instanceof GeminiQuotaError) {
+            // 404/retired counts against the model; per-minute quota does not
+            if (err instanceof GeminiModelUnavailableError) noteModelFailure(model)
             lastErr = err
             break
           }
@@ -399,9 +440,11 @@ async function geminiCall(
           // fast transient failures (killed body, reset connection) — the next
           // candidate can still deliver a full answer within the time budget
           if (Date.now() - attemptStart < Math.min(RETRY_ELAPSED_BUDGET_MS, timeoutMs / 2)) {
+            noteModelFailure(model)
             lastErr = err instanceof Error ? err : new Error(String(err))
             break
           }
+          noteModelFailure(model) // slow failure — strike the model too, then surface
           throw err // slow transient / unknown — surface immediately
         }
       }
@@ -479,20 +522,27 @@ async function* geminiStream(
             yieldedChars += tail.trim().length
             yield tail
           }
-          if (!any) throw new Error('Empty Gemini stream')
+          if (!any) {
+            noteModelFailure(model)
+            throw new Error('Empty Gemini stream')
+          }
           // the stream closed cleanly but the budget ran out during thinking —
           // the "answer" the user saw is 1-2 orphan words. Surface it as a
           // failure so the next candidate completes the reply.
           if (finishReason === 'MAX_TOKENS' && yieldedChars < MIN_ANSWER_CHARS) {
+            noteModelFailure(model)
             throw new Error('Gemini hit the token cap during thinking — answer never started')
           }
           stickyModel = model
+          noteModelSuccess(model)
           fatalFailure = null // a success proves the earlier fatal verdict is stale
           reportGeminiSuccess() // clears any transient quota cooldown
           return
         } catch (err) {
           // this candidate is unusable — fall through to the next one
           if (err instanceof GeminiModelUnavailableError || err instanceof GeminiQuotaError) {
+            // 404/retired counts against the model; per-minute quota does not
+            if (err instanceof GeminiModelUnavailableError) noteModelFailure(model)
             lastErr = err
             break
           }
@@ -511,9 +561,11 @@ async function* geminiStream(
           // appending a second full answer would duplicate it.
           const elapsed = Date.now() - attemptStart
           if (yieldedChars < MIN_ANSWER_CHARS && elapsed < RETRY_ELAPSED_BUDGET_MS) {
+            noteModelFailure(model)
             lastErr = err instanceof Error ? err : new Error(String(err))
             break // next candidate appends the missing answer
           }
+          noteModelFailure(model) // slow failure — strike the model, then surface
           throw err
         }
       }

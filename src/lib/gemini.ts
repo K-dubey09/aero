@@ -158,6 +158,12 @@ export function geminiThinkingConfig(model: string): Record<string, unknown> | n
  * cheap enough for a free-tier assistant), drops embedding / speech / image /
  * live variants, and orders by generation (newest first) with small bonuses
  * for maintained aliases and stable releases.
+ *
+ * Empirical serverless note: thinking-era generations (3.x) answer only after
+ * a long SILENT preamble (measured ~45 s before the first fragment), and
+ * serverless networks kill the dormant SSE leg — the user sees 1-2 words then
+ * nothing. Models with thinkingBudget: 0 (2.5 family) start text immediately,
+ * so they rank ahead of 3.x unless pinned explicitly via GEMINI_MODEL.
  */
 export function rankGeminiModels(names: string[]): string[] {
   const nonText = /embedding|aqa|imagen|image|tts|audio|live|veo|lyria|robotics|computer-use|native/i
@@ -172,6 +178,7 @@ export function rankGeminiModels(names: string[]): string[] {
     if (/lite/i.test(n)) s -= 15 // full flash > lite for quality-sensitive advice
     if (/preview|exp/i.test(n)) s -= 3 // stable slightly preferred at equal generation
     if (/thinking/i.test(n)) s -= 40 // thinking variants are slower and pricier
+    if (major >= 3) s -= 1200 // silent thinking preamble dies on serverless streaming — 2.5 (thinkingBudget 0) first
     return s
   }
   return [...new Set(usable)].sort((a, b) => score(b) - score(a) || a.localeCompare(b))
