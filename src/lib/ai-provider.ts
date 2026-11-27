@@ -262,12 +262,13 @@ class GeminiModelUnavailableError extends Error {}
 /** Per-model quota exhausted (HTTP 429) — another candidate model may still answer. */
 class GeminiQuotaError extends Error {}
 
-type FatalKind = 'auth' | 'geo' | 'disabled' | 'billing'
+type FatalKind = 'auth' | 'geo' | 'disabled' | 'billing' | 'quota-day'
 
 /**
  * Fatal, non-retryable Gemini failures: bad key, region block, disabled API,
- * project-level billing restriction. No candidate model can fix these, so the
- * caller must stop probing and surface a clear remediation message instead.
+ * project-level billing restriction, free-tier daily exhaustion. No candidate
+ * model can fix these, so the caller must stop probing and surface a clear
+ * remediation message instead.
  */
 export class GeminiFatalError extends Error {
   constructor(readonly kind: FatalKind, message: string) {
@@ -293,7 +294,8 @@ export function __resetGeminiState() {
   modelFailStrikes.clear()
 }
 
-function fatalMessage(kind: FatalKind): string {
+/** Human-readable remediation for a fatal verdict — exported for tests. */
+export function fatalMessage(kind: FatalKind): string {
   switch (kind) {
     case 'auth':
       return 'Gemini rejected the API key — verify GEMINI_API_KEY in the deployment environment variables, then redeploy.'
@@ -303,6 +305,8 @@ function fatalMessage(kind: FatalKind): string {
       return 'The Generative Language API is not enabled for this key\'s Google project — enable it in Google AI Studio.'
     case 'billing':
       return 'Gemini requires billing to be enabled for this Google Cloud project.'
+    case 'quota-day':
+      return 'The Gemini free-tier daily quota is exhausted for this key — it resets at midnight Pacific Time; until then the built-in guidance answers, or add another provider (AI_API_KEY).'
   }
 }
 
@@ -312,15 +316,24 @@ function fatalMessage(kind: FatalKind): string {
  *   model    → this candidate is unusable, try the next one
  *   quota    → this candidate hit its per-model RPM, try the next one
  *   null     → transient/unknown, surface immediately
+ *
+ * 429 needs a careful split: per-minute RPM is TRANSIENT (cooldown and
+ * retry), while free-tier per-day exhaustion (quotaId …PerDay… / FreeTier)
+ * is project-wide — no candidate model can fix it, so it fails fast with a
+ * truthful message instead of burning the whole candidate chain every call.
  */
 function classifyGeminiFailure(
   status: number,
   detail: string,
-): 'fatal-auth' | 'fatal-geo' | 'fatal-disabled' | 'fatal-billing' | 'model' | 'quota' | null {
+): 'fatal-auth' | 'fatal-geo' | 'fatal-disabled' | 'fatal-billing' | 'fatal-quota-day' | 'model' | 'quota' | null {
   if (status === 401 || /API key not valid|API_KEY_INVALID|API key expired/i.test(detail)) return 'fatal-auth'
   if (/location is not supported|user location/i.test(detail)) return 'fatal-geo'
   if (/has not been used in project|or it is disabled|SERVICE_DISABLED/i.test(detail)) return 'fatal-disabled'
-  if (status === 429) return /billing|consumer|CONSUMER_INVALID/i.test(detail) ? 'fatal-billing' : 'quota'
+  if (status === 429) {
+    if (/PerDay|Daily|FreeTier/i.test(detail)) return 'fatal-quota-day'
+    if (/billing|CONSUMER_INVALID/i.test(detail)) return 'fatal-billing'
+    return 'quota'
+  }
   if (status === 403) return 'fatal-auth' // restricted / unauthorised key
   if (status === 404 || /not\s+found|not\s+supported|is not available|not accessible/i.test(detail)) return 'model'
   if ((status === 500 || status === 503) && /overload|temporarily|unavailable/i.test(detail)) return 'model'

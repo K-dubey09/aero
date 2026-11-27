@@ -335,3 +335,34 @@ test('invalid key fails fast on the first STREAM call too (no chain burn)', asyn
   assert.match(error!.message, /rejected the API key/i)
   assert.equal(calls.filter((c) => isStreamGen(c)).length, 1, 'fatal auth stops the chain')
 })
+
+test('free-tier daily exhaustion fails fast with a truthful message (no chain burn)', async () => {
+  const { error, calls } = await runCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) =>
+      isGen(url)
+        ? jsonRes(429, {
+            error: {
+              status: 'RESOURCE_EXHAUSTED',
+              message: 'You exceeded your current quota. quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier.',
+            },
+          })
+        : jsonRes(200, listModels),
+  ])
+  assert.ok(error)
+  assert.match(error!.message, /free-tier daily quota/i)
+  assert.equal(calls.filter((c) => isGen(c)).length, 1, 'project-wide exhaustion stops the chain at the first 429')
+})
+
+test('per-minute RPM stays transient (no fatal stickiness)', async () => {
+  const { result, error } = await runCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) =>
+      isGen(url)
+        ? jsonRes(429, { error: { status: 'RESOURCE_EXHAUSTED', message: 'GenerateRequestsPerMinutePerProjectPerModel' } })
+        : jsonRes(200, listModels),
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
+  ])
+  assert.ok(!error, 'a per-minute 429 is a cooldown, not a fatal verdict')
+  assert.match(result!, /gemini-9\.8-flash says hi/)
+})
