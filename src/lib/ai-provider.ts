@@ -330,8 +330,14 @@ function classifyGeminiFailure(
   if (/location is not supported|user location/i.test(detail)) return 'fatal-geo'
   if (/has not been used in project|or it is disabled|SERVICE_DISABLED/i.test(detail)) return 'fatal-disabled'
   if (status === 429) {
-    if (/PerDay|Daily|FreeTier/i.test(detail)) return 'fatal-quota-day'
-    if (/billing|CONSUMER_INVALID/i.test(detail)) return 'fatal-billing'
+    // the quotaId field is the reliable signal — Google's message text says
+    // "check your plan and billing details" even for plain free-tier daily
+    // exhaustion, so message-word matching alone mislabels it as billing.
+    // Matches both the JSON field form and the "quotaId: X" message form.
+    const quotaId = (detail.match(/quotaId"?\s*[:=]\s*"?([A-Za-z0-9._/-]+)/i)?.[1] ?? '').toUpperCase()
+    if (/PERDAY|FREETIER|DAILY/.test(quotaId)) return 'fatal-quota-day'
+    if (/PERMINUTE/.test(quotaId)) return 'quota'
+    if (/billing|CONSUMER_INVALID/i.test(detail) && !/retryDelay/i.test(detail)) return 'fatal-billing'
     return 'quota'
   }
   if (status === 403) return 'fatal-auth' // restricted / unauthorised key
@@ -376,7 +382,8 @@ async function geminiFetch(model: string, action: string, body: unknown, key: st
     signal,
   })
   if (!res.ok) {
-    const detail = scrubKey(await res.text().catch(() => '')).slice(0, 300)
+    // keep enough of the body for the classifier to see Google's quotaId
+    const detail = scrubKey(await res.text().catch(() => '')).slice(0, 2000)
     reportGeminiFailure(res.status, detail) // 429 → cooldown · region block → sticky flag
     throw typedGeminiFailure(res.status, detail)
   }
@@ -502,7 +509,7 @@ async function* geminiStream(
             },
           )
           if (!res.ok) {
-            const detail = scrubKey(await res.text().catch(() => '')).slice(0, 300)
+            const detail = scrubKey(await res.text().catch(() => '')).slice(0, 2000)
             reportGeminiFailure(res.status, detail)
             throw typedGeminiFailure(res.status, detail)
           }

@@ -366,3 +366,27 @@ test('per-minute RPM stays transient (no fatal stickiness)', async () => {
   assert.ok(!error, 'a per-minute 429 is a cooldown, not a fatal verdict')
   assert.match(result!, /gemini-9\.8-flash says hi/)
 })
+
+test("Google's 'billing details' wording on a FreeTier 429 still classifies as daily quota", async () => {
+  // real observed body: the MESSAGE says "check your plan and billing
+  // details" even for plain free-tier daily exhaustion — the quotaId is
+  // the reliable signal and it sits deeper in the JSON
+  const body = {
+    error: {
+      code: 429,
+      message:
+        'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.',
+      status: 'RESOURCE_EXHAUSTED',
+      details: [
+        { '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', subject: 'test' }] },
+      ],
+    },
+  }
+  const { error } = await runCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isGen(url) ? jsonRes(429, body) : jsonRes(200, listModels)),
+  ])
+  assert.ok(error)
+  assert.match(error!.message, /free-tier daily quota/i)
+  assert.doesNotMatch(error!.message, /requires billing/i)
+})
