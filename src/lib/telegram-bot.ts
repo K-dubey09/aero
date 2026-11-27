@@ -1,0 +1,692 @@
+/**
+ * AERO for Telegram — the queryable air-quality assistant inside the chat app.
+ *
+ * The bot turns the same backend everyone's browser uses into a conversational
+ * endpoint: a user opens Telegram, messages the bot, and gets grounded answers
+ * (live CPCB AQI, masks, forecasts, family-style guidance) plus notification
+ * control — alerts on/off, threshold, home location — edited right there in
+ * the chat. Nothing to install, nothing to sign up for.
+ *
+ * Transport: a Telegram webhook (POST /api/telegram/webhook). The webhook is
+ * self-registered once a day by ensureTelegramWebhook() (called from /health
+ * and from the scheduler), so a deployment with TELEGRAM_BOT_TOKEN set simply
+ * works. Every incoming update is:
+ *   1. deduplicated by update_id (Telegram retries on slow responses)
+ *   2. stored/upserted as a TelegramChat row (alert prefs live here)
+ *   3. routed — slash commands run instantly; anything else goes through the
+ *      SAME pipeline as the in-app chat: native Gemini first, the AERO Lite
+ *      NLP engine as fallback, every answer grounded in the live data block.
+ *
+ * Proactive messages ride the scheduler job `telegram-alerts`:
+ *   - threshold breach ("AQI crossed your limit")
+ *   - predictive ("AQI will cross your limit within ~2 hours")
+ *   - Sunday IST weekly digest for opted-in chats
+ *
+ * Secrets: TELEGRAM_BOT_TOKEN + TELEGRAM_WEBHOOK_SECRET (env only, never in
+ * the repo). Chats are identified by Telegram chat id — no accounts needed.
+ */
+
+import { db, ensureSchema } from './db'
+import { CITIES, categoryFor } from './aqi'
+import { buildGeocode } from './air-data-core'
+import { getAirQuality } from './data-store'
+import { aiChatText, aiProviderInfo, type AiMessage } from './ai-provider'
+import { nlpReply } from './nlp-chat'
+import { sendTelegramText } from './messaging'
+
+/* ------------------------------------------------------------ webhook config */
+
+/** Public base URL of this deployment (for the webhook registration). */
+export function appBaseUrl(): string {
+  const explicit = process.env.TELEGRAM_WEBHOOK_URL?.trim()
+  if (explicit) return explicit.replace(/\/+$/, '')
+  const fromVercel = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+    process.env.NEXT_PUBLIC_APP_URL?.trim()
+  if (fromVercel) {
+    return (fromVercel.startsWith('http') ? fromVercel : `https://${fromVercel}`).replace(/\/+$/, '')
+  }
+  return 'https://nitra-2026.vercel.app'
+}
+
+export function telegramWebhookEndpoint(): string {
+  return `${appBaseUrl()}/api/telegram/webhook`
+}
+
+export function telegramBotConfigured(): boolean {
+  return Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim())
+}
+
+let ensuredAt = 0
+
+/**
+ * Registers the webhook with Telegram (idempotent; refreshed daily). Never
+ * throws — a Telegram outage must not take /health down.
+ */
+export async function ensureTelegramWebhook(force = false): Promise<{ ok: boolean; detail?: string }> {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
+  if (!token) return { ok: false, detail: 'TELEGRAM_BOT_TOKEN missing' }
+  if (!force && Date.now() - ensuredAt < 24 * 60 * 60_000) return { ok: true, detail: 'recent' }
+  const url = telegramWebhookEndpoint()
+  const secret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || undefined
+  try {
+    const info = await tgApi(token, 'getWebhookInfo', {}, 8000)
+    const current = (info as { result?: { url?: string } }).result?.url ?? ''
+    if (current === url && !force) {
+      ensuredAt = Date.now()
+      return { ok: true, detail: 'already-registered' }
+    }
+    await tgApi(token, 'setWebhook', {
+      url,
+      ...(secret ? { secret_token: secret } : {}),
+      allowed_updates: JSON.stringify(['message']),
+      drop_pending_updates: false,
+    }, 8000)
+    ensuredAt = Date.now()
+    return { ok: true, detail: current ? 're-registered' : 'registered' }
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : 'webhook registration failed' }
+  }
+}
+
+async function tgApi(token: string, method: string, body: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  if (!res.ok) throw new Error(`Telegram ${method} ${res.status}`)
+  return res.json()
+}
+
+/* ------------------------------------------------------------ DataCache helpers */
+
+const UPDATE_TTL_MS = 24 * 60 * 60_000
+const ALERT_SPAM_GAP_MS = 6 * 60 * 60_000
+
+async function cacheSeen(key: string, ttlMs: number): Promise<boolean> {
+  try {
+    await ensureSchema()
+    const row = await db.dataCache.findUnique({ where: { key } })
+    if (row && Date.now() - Date.parse(row.updatedAt) < ttlMs) return true
+    const updatedAt = new Date().toISOString()
+    await db.dataCache.upsert({
+      where: { key },
+      create: { key, payload: '1', updatedAt },
+      update: { payload: '1', updatedAt },
+    })
+    return false
+  } catch {
+    return false // DB hiccup — better a rare duplicate than a dropped answer
+  }
+}
+
+/* ------------------------------------------------------------ chat state */
+
+interface ChatRow {
+  chatId: string
+  alertsEnabled: boolean
+  threshold: number
+  locLabel: string | null
+  locLat: number | null
+  locLon: number | null
+}
+
+async function upsertChatMeta(chatId: string, username?: string, firstName?: string): Promise<ChatRow> {
+  await ensureSchema()
+  const now = new Date().toISOString()
+  const row = await db.telegramChat.upsert({
+    where: { chatId },
+    create: { chatId, username: username ?? null, firstName: firstName ?? null, updatedAt: now, lastSeenAt: now },
+    update: { lastSeenAt: now, ...(username ? { username } : {}), ...(firstName ? { firstName } : {}) },
+  })
+  return {
+    chatId: row.chatId,
+    alertsEnabled: row.alertsEnabled,
+    threshold: row.threshold,
+    locLabel: row.locLabel,
+    locLat: row.locLat,
+    locLon: row.locLon,
+  }
+}
+
+/* ------------------------------------------------------------ location resolution */
+
+export interface ResolvedPlace { lat: number; lon: number; label: string; region: string }
+
+const NOISE = /\b(aqi|air\s*quality|pollution|hawa|index|level|right\s*now|now|today|current|current(ly)|kya|hai|hain|ka|ki|ke|kya\s*hota|kaisa|kaisi|kaise|kitna|kitne|abhi|batao|dedo|dena|please|pls|mein|me|what'?s|whats|the|is|are|how|will|going|to)\b/gi
+
+/**
+ * "aqi in Ghaziabad", "ghaziabad ka aqi kya hai", "aqi for Noida Sector 62
+ * right now" → "Ghaziabad" / "Noida Sector 62". Strip-first (filler words
+ * vanish everywhere), then split on a connector if one survived, so a
+ * connector BEFORE the place ("ghaziabad ka aqi") still keeps the place.
+ */
+export function extractPlaceQuery(text: string): string | null {
+  const cleaned = text.replace(/^\//, '').trim()
+  const stripped = cleaned
+    .replace(NOISE, ' ')
+    .replace(/[?!.]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b(?:ka|ki|ke|hai|hain|batao|dedo)\b\s*$/i, '')
+    .trim()
+  if (!stripped) return null
+  const m = stripped.match(/\b(?:in|at|for|near|of|from|about)\b\s+(.+)$/i)
+  const raw = (m ? m[1] : stripped).trim()
+  if (!raw || raw.length < 3) return null
+  return raw
+}
+
+/** City list first (instant, exact coords), then Open-Meteo geocoding (India-first). */
+export async function resolvePlace(query: string): Promise<ResolvedPlace | null> {
+  const q = query.toLowerCase().trim()
+  const direct = CITIES.find((c) => c.id === q)
+  if (direct) return { lat: direct.lat, lon: direct.lon, label: direct.name, region: direct.region }
+  const fuzzy = CITIES.find((c) => c.name.toLowerCase() === q || q.includes(c.name.toLowerCase()))
+  if (fuzzy) return { lat: fuzzy.lat, lon: fuzzy.lon, label: fuzzy.name, region: fuzzy.region }
+
+  try {
+    const { results } = await buildGeocode(query)
+    const india = results.find((r) => r.country === 'India') ?? results[0]
+    if (india && Number.isFinite(india.lat) && Number.isFinite(india.lon)) {
+      return {
+        lat: india.lat,
+        lon: india.lon,
+        label: india.name,
+        region: india.region || india.country,
+      }
+    }
+  } catch { /* geocoder down — fall through */ }
+  return null
+}
+
+async function placeFor(chat: ChatRow, argText: string | null): Promise<ResolvedPlace | null> {
+  if (argText) {
+    const resolved = await resolvePlace(argText)
+    if (resolved) return resolved
+  }
+  if (chat.locLat != null && chat.locLon != null) {
+    return { lat: chat.locLat, lon: chat.locLon, label: chat.locLabel ?? 'your saved location', region: '' }
+  }
+  return null
+}
+
+/* ------------------------------------------------------------ grounded context */
+
+interface AirSnapshot {
+  label: string
+  aqi: number
+  category: string
+  dominant: string | null
+  pollutants: string
+  weather: string
+  trend: string
+  bestWindow: string | null
+  dispersion: string
+  sourceLabel: string
+  hourly: Array<{ time: string; aqi: number }>
+  daily: Array<{ date: string; label: string; aqi: number; max: number; isPast: boolean }>
+}
+
+/** Reads the backend's own store (never the upstream) for one place. */
+async function snapshotFor(place: ResolvedPlace): Promise<AirSnapshot | null> {
+  const params = new URLSearchParams({
+    lat: String(place.lat),
+    lon: String(place.lon),
+    name: place.label,
+    region: place.region,
+  })
+  const { value } = await getAirQuality(params)
+  const p = value as {
+    aqi: number
+    category: { label: string }
+    dominant?: { name?: string } | null
+    pollutants: Array<{ name: string; value: number | null; unit: string }>
+    weather: { temperature: number | null; humidity: number | null; windSpeed: number | null; windDirection: number | null }
+    trend: { direction: string; deltaPct: number }
+    bestWindow?: { pretty: string } | null
+    analysis?: { dispersion?: { note?: string } }
+    source?: { label?: string }
+    hourly: Array<{ time: string; aqi: number }>
+    daily: Array<{ date: string; label: string; aqi: number; max: number; isPast: boolean }>
+    city?: { name?: string }
+  }
+  if (!p || !Number.isFinite(p.aqi)) return null
+  const w = p.weather ?? {}
+  return {
+    label: `${place.label}${place.region ? `, ${place.region}` : ''}`,
+    aqi: p.aqi,
+    category: p.category?.label ?? categoryFor(p.aqi).label,
+    dominant: p.dominant?.name ?? null,
+    pollutants: (p.pollutants ?? [])
+      .filter((x) => x.value != null)
+      .map((x) => `${x.name} ${Math.round(x.value as number)}${x.unit}`)
+      .join(', ') || 'not reported',
+    weather: [
+      w.temperature != null ? `${Math.round(w.temperature)}°C` : null,
+      w.humidity != null ? `${w.humidity}% humidity` : null,
+      w.windSpeed != null ? `wind ${w.windSpeed.toFixed(1)} km/h` : null,
+    ].filter(Boolean).join(', ') || 'unavailable',
+    trend: p.trend
+      ? `${p.trend.direction} (${p.trend.deltaPct > 0 ? '+' : ''}${p.trend.deltaPct}% next 6h)`
+      : 'stable',
+    bestWindow: p.bestWindow?.pretty ?? null,
+    dispersion: p.analysis?.dispersion?.note ?? '',
+    sourceLabel: p.source?.label ?? 'CPCB NAQI (0-500)',
+    hourly: (p.hourly ?? []).map((h) => ({ time: h.time, aqi: h.aqi })),
+    daily: (p.daily ?? []).map((d) => ({ date: d.date, label: d.label, aqi: d.aqi, max: d.max, isPast: d.isPast })),
+  }
+}
+
+function liveDataBlock(s: AirSnapshot): string {
+  const lines = [
+    `Location: ${s.label}`,
+    `Current AQI (CPCB 0-500): ${s.aqi} — category "${s.category}"`,
+    s.dominant ? `Dominant pollutant: ${s.dominant}` : null,
+    `Readings: ${s.pollutants}`,
+    `Weather now: ${s.weather}`,
+    `Next-hours trend: ${s.trend}`,
+    s.bestWindow ? `Cleanest 3-hour window ahead: ${s.bestWindow}` : null,
+    s.dispersion ? `Atmosphere: ${s.dispersion}` : null,
+    `Headline source: ${s.sourceLabel}`,
+  ].filter(Boolean)
+  return lines.join('\n')
+}
+
+/* ------------------------------------------------------------ AI + NLP answers */
+
+const BOT_SYSTEM_PROMPT = `You are AERO — the air-quality copilot of AeroGuard, answering inside a Telegram chat for India's CPCB National AQI (0-500 scale).
+
+PERSONA
+- Mission-control copilot: precise, calm, action-first. Slightly warm, never robotic.
+- If the user writes Hindi or Hinglish, reply in the same Hinglish style with everyday words.
+
+GROUNDING RULES (critical)
+- Use ONLY the LIVE DATA block for numbers. Never invent readings, forecasts or causes.
+- Do NOT claim specific pollution sources (stubble burning, festivals) unless the data mentions them; general meteorology consistent with the weather data is fine.
+- If asked about another place, tell them to ask like "aqi in <place>" and you will pull it live.
+
+STYLE
+- Telegram message: 2-6 short sentences or 3-5 "- " bullets. No markdown (no **, no headings, no tables) — Telegram renders it as text.
+- Concrete advice: N95/FFP2 masks, HEPA purifiers, clean-room setup, best time windows. Indoor plants are NOT effective filters.
+- You are a health guide, NOT a doctor: serious symptoms (severe breathlessness, chest pain) mean seek medical care immediately.`
+
+/** per-chat short memory for multi-turn follow-ups (serverless-ephemeral is fine) */
+const HISTORY = new Map<string, Array<{ role: string; content: string }>>()
+const HISTORY_MAX = 10
+
+async function answerNatural(chatId: string, text: string, snap: AirSnapshot | null): Promise<string> {
+  const history = HISTORY.get(chatId) ?? []
+  history.push({ role: 'user', content: text })
+  if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)
+
+  let reply = ''
+  if (snap) {
+    const info = aiProviderInfo()
+    if (info.provider !== 'none') {
+      const messages: AiMessage[] = [
+        { role: 'assistant', content: BOT_SYSTEM_PROMPT },
+        { role: 'assistant', content: `LIVE DATA for this conversation:\n${liveDataBlock(snap)}` },
+        ...history,
+      ]
+      try {
+        reply = (await aiChatText(messages, { temperature: 0.7, maxTokens: 650 })).trim()
+      } catch {
+        reply = '' // fall through to NLP
+      }
+    }
+  }
+  if (!reply) {
+    reply = nlpReply(history, snap ? {
+      location: snap.label,
+      aqi: snap.aqi,
+      category: snap.category,
+      dominant: snap.dominant ?? undefined,
+      trend: snap.trend,
+      bestWindow: snap.bestWindow,
+      weather: snap.weather,
+      dispersion: snap.dispersion,
+    } : {}) || 'Ask me about air quality — "aqi in Ghaziabad", "kya mask pehnu", "forecast for tomorrow", "alerts on".'
+  }
+  history.push({ role: 'assistant', content: reply })
+  if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)
+  HISTORY.set(chatId, history)
+  return reply.slice(0, 3800)
+}
+
+/* ------------------------------------------------------------ message formatting */
+
+function snapSummary(s: AirSnapshot): string {
+  const lines = [
+    `${s.label} — AQI ${s.aqi} (${s.category})`,
+    s.dominant ? `Dominant pollutant: ${s.dominant}` : null,
+    `Trend: ${s.trend}`,
+    s.bestWindow ? `Cleanest window: ${s.bestWindow}` : null,
+    `Source: ${s.sourceLabel}`,
+  ].filter(Boolean)
+  return lines.join('\n')
+}
+
+function forecastSummary(s: AirSnapshot): string {
+  const nowIdx = Math.max(0, s.hourly.findIndex((h) => h.time >= new Date().toISOString().slice(0, 13)))
+  const next6 = s.hourly.slice(nowIdx + 1, nowIdx + 7)
+  const next24 = s.hourly.slice(nowIdx + 1, nowIdx + 25)
+  const lines = [snapSummary(s)]
+  if (next6.length) {
+    const peak = next6.reduce((a, b) => (b.aqi > a.aqi ? b : a))
+    lines.push(`Next 6h: mean ~${Math.round(next6.reduce((t, h) => t + h.aqi, 0) / next6.length)}, peak AQI ${peak.aqi} around ${peak.time.slice(11, 16)} IST`)
+  }
+  if (next24.length) {
+    const mean = Math.round(next24.reduce((t, h) => t + h.aqi, 0) / next24.length)
+    lines.push(`Next 24h: mean ~${mean}`)
+  }
+  return lines.join('\n')
+}
+
+function digestSummary(s: AirSnapshot): string {
+  const past = s.daily.filter((d) => d.isPast)
+  if (!past.length) return snapSummary(s)
+  const mean = Math.round(past.reduce((t, d) => t + d.aqi, 0) / past.length)
+  const worst = past.reduce((a, b) => (b.max > a.max ? b : a))
+  const best = past.reduce((a, b) => (b.aqi < a.aqi ? b : a))
+  return [
+    `Weekly air report — ${s.label}`,
+    `7-day mean AQI ${mean} · peak ${worst.max} (${worst.label}) · cleanest day ${best.label} (mean ${best.aqi})`,
+    `Current: AQI ${s.aqi} (${s.category}) · ${s.trend}`,
+  ].join('\n')
+}
+
+/* ------------------------------------------------------------ command handlers */
+
+function helpText(): string {
+  return [
+    'AeroGuard bot — India\'s air, on demand (CPCB NAQI, 0-500).',
+    '',
+    'Commands:',
+    '/aqi [place] — live AQI now ("aqi in Crossing Republik")',
+    '/forecast [place] — next 6-24 hours',
+    '/alerts on|off — threshold + predictive alerts to this chat',
+    '/threshold <number> — your AQI limit (default 200)',
+    '/location <place> — set this chat\'s home location',
+    '/digest — your weekly air report now',
+    '/help — this menu',
+    '',
+    'Or just ask in plain words: "kya mask pehnu?", "bacche bahar khel sakte hain?", "how is Noida today?" — English, Hindi, Hinglish all work.',
+    '',
+    'First time? Set your area once: /location Ghaziabad — then /alerts on.',
+  ].join('\n')
+}
+
+async function replyForCommand(chat: ChatRow, raw: string): Promise<string | null> {
+  const [cmdRaw, ...rest] = raw.trim().split(/\s+/)
+  const cmd = cmdRaw.toLowerCase().replace(/@.*$/, '') // strip @botname suffix
+  const arg = rest.join(' ').trim()
+
+  switch (cmd) {
+    case '/start':
+      return [
+        'AeroGuard at your service — pinpoint CPCB air quality for any place in India, right here in chat.',
+        '',
+        'Quick setup: /location <your area>  then  /alerts on',
+        'Then simply ask: "aqi abhi kaisa hai?", "forecast for tomorrow", "should the kids play outside?"',
+        '',
+        helpText(),
+      ].join('\n')
+    case '/help':
+      return helpText()
+    case '/aqi': {
+      const place = await placeFor(chat, extractPlaceQuery(arg) ?? (arg.trim() || null))
+      if (!place) return 'Tell me a place — try "/aqi Ghaziabad" or "/aqi in Noida Sector 62".'
+      const snap = await snapshotFor(place)
+      return snap ? snapSummary(snap) : `Could not read air data for ${place.label} right now — try again in a minute.`
+    }
+    case '/forecast': {
+      const place = await placeFor(chat, extractPlaceQuery(arg) ?? (arg.trim() || null))
+      if (!place) return 'Tell me a place — try "/forecast Ghaziabad".'
+      const snap = await snapshotFor(place)
+      return snap ? forecastSummary(snap) : `Could not read air data for ${place.label} right now.`
+    }
+    case '/alerts': {
+      const mode = arg.toLowerCase()
+      if (mode === 'on' || mode === 'start') {
+        if (chat.locLat == null) return 'Set your home location first: /location <place> — then alerts know which air to watch.'
+        await db.telegramChat.update({ where: { chatId: chat.chatId }, data: { alertsEnabled: true, updatedAt: new Date().toISOString() } })
+        return `Alerts ON. I will message this chat when AQI crosses ${chat.threshold} at ${chat.locLabel}, plus a heads-up ~2 hours before a predicted crossing and a Sunday weekly report.`
+      }
+      if (mode === 'off' || mode === 'stop') {
+        await db.telegramChat.update({ where: { chatId: chat.chatId }, data: { alertsEnabled: false, updatedAt: new Date().toISOString() } })
+        return 'Alerts OFF for this chat. /alerts on to re-enable.'
+      }
+      return `Alerts are currently ${chat.alertsEnabled ? 'ON' : 'OFF'} (threshold ${chat.threshold}${chat.locLabel ? `, home ${chat.locLabel}` : ''}). Change with "/alerts on", "/alerts off", "/threshold <n>".`
+    }
+    case '/threshold': {
+      const n = Number.parseInt(arg, 10)
+      if (!Number.isFinite(n) || n < 30 || n > 480) {
+        return 'Pick a number between 30 and 480 on the CPCB scale — e.g. "/threshold 200" (Poor start) or "/threshold 100" (stricter).'
+      }
+      await db.telegramChat.update({ where: { chatId: chat.chatId }, data: { threshold: n, updatedAt: new Date().toISOString() } })
+      return `Threshold set to AQI ${n}. I will alert this chat when the air at your location crosses it${chat.alertsEnabled ? '' : ' (alerts are currently OFF — "/alerts on" to enable)'}.`
+    }
+    case '/location': {
+      if (!arg) return 'Usage: /location <place> — e.g. "/location Crossing Republik" or "/location Delhi".'
+      const place = await resolvePlace(arg)
+      if (!place) return `Could not find "${arg}". Try a nearby city or landmark name.`
+      await db.telegramChat.update({
+        where: { chatId: chat.chatId },
+        data: { locLabel: `${place.label}${place.region ? `, ${place.region}` : ''}`, locLat: place.lat, locLon: place.lon, updatedAt: new Date().toISOString() },
+      })
+      return `Home location set: ${place.label}${place.region ? `, ${place.region}` : ''}. Now "/alerts on" to watch it, or ask "aqi abhi kaisa hai?" any time.`
+    }
+    case '/digest': {
+      const place = await placeFor(chat, null)
+      if (!place) return 'Set a home location first: /location <place>.'
+      const snap = await snapshotFor(place)
+      return snap ? digestSummary(snap) : 'Air data is not answering right now — try again shortly.'
+    }
+    case '/stop':
+      await db.telegramChat.update({ where: { chatId: chat.chatId }, data: { alertsEnabled: false, updatedAt: new Date().toISOString() } })
+      return 'Alerts OFF for this chat.'
+    default:
+      return null // not a command — natural language path
+  }
+}
+
+/* ------------------------------------------------------------ update pipeline */
+
+export interface TelegramMessage {
+  message_id?: number
+  chat?: { id?: number | string; username?: string; first_name?: string; type?: string }
+  text?: string
+}
+export interface TelegramUpdate {
+  update_id?: number
+  message?: TelegramMessage
+  edited_message?: TelegramMessage
+}
+
+/**
+ * One webhook update → one reply (sent via the Bot API). Never throws;
+ * returns what happened for the route's log line.
+ */
+export async function handleTelegramUpdate(update: TelegramUpdate): Promise<{ handled: boolean; detail?: string }> {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
+  if (!token) return { handled: false, detail: 'bot token missing' }
+  const msg = update.message ?? update.edited_message
+  const chatId = msg?.chat?.id != null ? String(msg.chat.id) : null
+  const text = msg?.text?.trim()
+  if (!chatId || !text) return { handled: false, detail: 'no text message' }
+
+  // Telegram retries webhook deliveries it did not acknowledge fast enough —
+  // this dedupe makes a retry a no-op instead of a double reply.
+  if (update.update_id != null && (await cacheSeen(`tg:upd:${update.update_id}`, UPDATE_TTL_MS))) {
+    return { handled: false, detail: 'duplicate update — skipped' }
+  }
+
+  let chat: ChatRow
+  try {
+    chat = await upsertChatMeta(chatId, msg?.chat?.username, msg?.chat?.first_name)
+  } catch (err) {
+    return { handled: false, detail: `chat state error: ${err instanceof Error ? err.message : 'db'}` }
+  }
+
+  let reply: string | null = null
+  if (text.startsWith('/')) {
+    reply = (await replyForCommand(chat, text)) ?? helpText()
+  } else {
+    // natural language: resolve a place from the message, ground the answer
+    const placeQuery = extractPlaceQuery(text)
+    let place = placeQuery ? await resolvePlace(placeQuery) : null
+    if (!place) place = await placeFor(chat, null)
+    let snap: AirSnapshot | null = null
+    try {
+      if (place) snap = await snapshotFor(place)
+    } catch { /* NLP still answers */ }
+    reply = await answerNatural(chatId, text, snap)
+  }
+
+  const sent = await sendTelegramText(chatId, reply)
+  return { handled: true, detail: sent.ok ? 'replied' : `send failed: ${sent.detail ?? ''}` }
+}
+
+/* ------------------------------------------------------------ proactive alerts (scheduler) */
+
+/** IST (UTC+05:30) wall-clock parts — local copy so the bot never imports
+ *  the scheduler (which imports this module for the alerts job). */
+function istNow(): { weekday: number; minuteOfDay: number } {
+  const d = new Date(Date.now() + 330 * 60_000)
+  return { weekday: d.getUTCDay(), minuteOfDay: d.getUTCHours() * 60 + d.getUTCMinutes() }
+}
+
+/** Pure + exported for tests: does the next ~3 h forecast cross the chat's limit? */
+export function forecastCrossing(snap: AirSnapshot, threshold: number): { hours: number; mean: number } | null {
+  const nowMs = Date.now()
+  const next3h = snap.hourly
+    .map((h) => ({ ...h, ts: Date.parse(`${h.time}:00`) }))
+    .filter((h) => Number.isFinite(h.ts) && h.ts > nowMs && h.ts - nowMs <= 3 * 60 * 60_000)
+  if (next3h.length < 2) return null
+  const mean = next3h.reduce((t, h) => t + h.aqi, 0) / next3h.length
+  if (mean > threshold && snap.aqi < threshold) {
+    return { hours: Math.max(1, Math.round((next3h[0].ts - nowMs) / 60_000 / 60)), mean: Math.round(mean) }
+  }
+  return null
+}
+
+export interface TelegramAlertsSummary {
+  chats: number
+  evaluated: number
+  thresholdAlerts: number
+  predictiveAlerts: number
+  digests: number
+  failed: number
+}
+
+/**
+ * Scheduled pass over every opted-in Telegram chat: threshold breach,
+ * predictive crossing (next ~2-3 h) and the Sunday IST digest. Anti-spam:
+ * one alert per chat per 6 h, digest once per ISO week.
+ */
+export async function runTelegramAlerts(): Promise<TelegramAlertsSummary> {
+  const summary: TelegramAlertsSummary = { chats: 0, evaluated: 0, thresholdAlerts: 0, predictiveAlerts: 0, digests: 0, failed: 0 }
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
+  if (!token) return summary
+
+  let chats: ChatRow[]
+  try {
+    await ensureSchema()
+    const rows = await db.telegramChat.findMany({ where: { alertsEnabled: true } })
+    chats = rows.map((r) => ({
+      chatId: r.chatId,
+      alertsEnabled: r.alertsEnabled,
+      threshold: r.threshold,
+      locLabel: r.locLabel,
+      locLat: r.locLat,
+      locLon: r.locLon,
+    }))
+  } catch {
+    return summary
+  }
+  summary.chats = chats.length
+  if (!chats.length) return summary
+
+  const ist = istNow()
+  const isDigestTime = ist.weekday === 0 && ist.minuteOfDay >= 540 // ≥ 09:00 IST Sunday
+  const weekKey = (() => {
+    const d = new Date()
+    const jan1 = new Date(d.getFullYear(), 0, 1)
+    const week = Math.ceil(((d.getTime() - jan1.getTime()) / 86_400_000 + jan1.getDay() + 1) / 7)
+    return `${d.getFullYear()}-W${String(week).padStart(2, '0')}`
+  })()
+
+  for (const chat of chats) {
+    if (chat.locLat == null || chat.locLon == null) continue
+    summary.evaluated += 1
+    try {
+      const snap = await snapshotFor({
+        lat: chat.locLat,
+        lon: chat.locLon,
+        label: chat.locLabel ?? 'your location',
+        region: '',
+      })
+      if (!snap) continue
+
+      // 1. threshold breach
+      if (snap.aqi >= chat.threshold && !(await cacheSeen(`tg:alert:${chat.chatId}`, ALERT_SPAM_GAP_MS))) {
+        const cat = snap.category
+        const res = await sendTelegramText(
+          chat.chatId,
+          [
+            `AeroGuard alert — ${snap.label}`,
+            `AQI ${snap.aqi} (${cat}) — above your limit of ${chat.threshold}.`,
+            snap.dominant ? `Dominant pollutant: ${snap.dominant}.` : '',
+            snap.bestWindow ? `Cleanest window ahead: ${snap.bestWindow}.` : '',
+            'Cut outdoor time and mask up (N95/FFP2).',
+          ].filter(Boolean).join('\n'),
+        )
+        if (res.ok) summary.thresholdAlerts += 1
+        else summary.failed += 1
+        continue // one message per pass per chat
+      }
+
+      // 2. predictive crossing — "aqi will cross your limit within ~2 hours"
+      if (snap.aqi < chat.threshold) {
+        const crossing = forecastCrossing(snap, chat.threshold)
+        if (crossing && !(await cacheSeen(`tg:predict:${chat.chatId}`, ALERT_SPAM_GAP_MS))) {
+          const res = await sendTelegramText(
+            chat.chatId,
+            [
+              `AeroGuard heads-up — ${snap.label}`,
+              `AQI is ${snap.aqi} (${snap.category}) now and the model expects ~${crossing.mean} within ${crossing.hours === 1 ? 'about an hour' : `~${crossing.hours} hours`} — past your ${chat.threshold} limit.`,
+              'Plan indoor time, or mask up before you head out.',
+            ].join('\n'),
+          )
+          if (res.ok) summary.predictiveAlerts += 1
+          else summary.failed += 1
+          continue
+        }
+      }
+
+      // 3. Sunday weekly digest (once per week per chat)
+      if (isDigestTime && !(await cacheSeen(`tg:digest:${chat.chatId}:${weekKey}`, 7 * 24 * 60 * 60_000))) {
+        const res = await sendTelegramText(
+          chat.chatId,
+          `${digestSummary(snap)}\n\nTip: /threshold to tune your limit, /alerts off to pause.`,
+        )
+        if (res.ok) summary.digests += 1
+        else summary.failed += 1
+      }
+    } catch {
+      summary.failed += 1
+    }
+  }
+  return summary
+}
+
+/** Used by /health + webhook GET — one-line ops status. */
+export function telegramStatus(): { token: boolean; webhookSecret: boolean; endpoint: string } {
+  return {
+    token: telegramBotConfigured(),
+    webhookSecret: Boolean(process.env.TELEGRAM_WEBHOOK_SECRET?.trim()),
+    endpoint: telegramWebhookEndpoint(),
+  }
+}

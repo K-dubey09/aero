@@ -15,9 +15,9 @@
 
 import {
   CPCB_RESOURCE_ID, CPCB_TTL_MS, cpcbFeedBase, dataGovKey,
-  parseCpcbFeed, officialAqiFromRecords, cityAverageAqi, feedCityName,
+  parseCpcbFeed, accumulatePageRecords, officialAqiFromRecords, cityAverageAqi, feedCityName,
   pickNearestStation, prettyStationLabel,
-  type CpcbFeed, type OfficialAqi, type StationCoords,
+  type CpcbFeed, type CpcbRecord, type OfficialAqi, type StationCoords,
 } from './cpcb'
 import { db, ensureSchema } from './db'
 import { nearestCity } from './aqi'
@@ -53,42 +53,206 @@ async function cachePut<T>(key: string, v: T): Promise<void> {
 
 // ------------------------------------------------------------------ feed transport
 
-const FEED_KEY = 'cpcb:feed:v1'
+/**
+ * data.gov.in transport, production-hardened.
+ *
+ * Three facts about this gateway that the naive client gets wrong:
+ *
+ *  1. AUTH: the classic `?api-key=...` query param stopped working for some
+ *     resources after the 2025 console migration ("Authorization field
+ *     missing"), while the header form is rejected by the legacy path. We
+ *     send BOTH styles on every call, so either generation accepts us.
+ *  2. PAGE CAP: `limit` is capped per request — the documented public sample
+ *     key returns at most ~10 records even when asked for 10000. A single
+ *     unfiltered request therefore yields an arbitrary slice of the ~10k-row
+ *     feed and almost never contains the city we need. Fix: query the feed
+ *     FILTERED BY CITY and walk `offset` pages until the reported `total`
+ *     is covered. A city like Ghaziabad (~8 monitors × 7 pollutants ≈ 56
+ *     rows) needs ~6 sample-key pages — cheap and fully cached.
+ *  3. STALENESS: the gateway itself is occasionally unreachable (Cloudflare
+ *     522). The last-good per-city snapshot is kept in DataCache and served
+ *     stale for up to 6 h rather than dropping the user to the model grid.
+ */
+
+const FEED_STALE_OK_MS = 6 * 60 * 60 * 1000
+const PAGE_SIZE = 100
+const PAGE_MAX = 14
+const PAGE_BUDGET_MS = 20_000
 const GEO_TTL_MS = 30 * 24 * 60 * 60 * 1000 // resolved monitor coords ≈ permanent
 const GEO_FAIL_TTL_MS = 24 * 60 * 60 * 1000 // retry broken lookups once a day
 const GEO_PER_REQUEST_BUDGET = 3 // Nominatim policy — stay small per request
 
-let memFeed: { feed: CpcbFeed; ts: number } | null = null
-let memFeedInflight: Promise<CpcbFeed | null> | null = null
 const geoInflight = new Map<string, Promise<{ lat: number; lon: number } | null>>()
 
-async function fetchJson<T>(url: string, timeoutMs: number, label: string): Promise<T> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), cache: 'no-store' })
+async function fetchJson<T>(url: string, timeoutMs: number, label: string, headers?: Record<string, string>): Promise<T> {
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
+    cache: 'no-store',
+    headers: { Accept: 'application/json', ...headers },
+  })
   if (!res.ok) throw new Error(`${label} error ${res.status}`)
   return (await res.json()) as T
 }
 
-function feedUrl(limit: number): string {
+interface FeedPageQuery {
+  city?: string // filters[city] — the paged path is always city-scoped
+  limit: number
+  offset: number
+  timeoutMs?: number
+}
+
+/** Auth style that last worked; probed in order, cached per warm instance. */
+let authStyle: 'both' | 'query' | 'header' = 'both'
+
+function feedUrl(q: FeedPageQuery): string {
   const params = new URLSearchParams({
     'api-key': dataGovKey(),
-    limit: String(limit),
+    limit: String(q.limit),
     format: 'json',
   })
+  if (q.offset > 0) params.set('offset', String(q.offset))
+  if (q.city) params.set('filters[city]', q.city)
   return `${cpcbFeedBase()}/resource/${CPCB_RESOURCE_ID}?${params}`
 }
 
+const AUTH_HEADERS: Record<string, Record<string, string>> = {
+  both: { Authorization: `Bearer ${dataGovKey()}` },
+  header: { Authorization: `Bearer ${dataGovKey()}` },
+  query: {},
+}
+
+/** One gateway call under the current auth style; null when auth was rejected. */
+async function fetchPageOnce(q: FeedPageQuery): Promise<CpcbFeed | null> {
+  try {
+    const json = await fetchJson<unknown>(feedUrl(q), q.timeoutMs ?? 8000, 'CPCB feed', AUTH_HEADERS[authStyle])
+    // the gateway answers auth problems with HTTP 200 + an error body
+    if (json && typeof json === 'object' && 'error' in (json as Record<string, unknown>)) return null
+    return parseCpcbFeed(json)
+  } catch {
+    return null
+  }
+}
+
+/** One page through every auth style until one returns parseable records. */
+async function fetchPage(q: FeedPageQuery): Promise<CpcbFeed | null> {
+  const all: Array<'both' | 'query' | 'header'> = ['both', 'query', 'header']
+  const order: Array<'both' | 'query' | 'header'> = [authStyle, ...all.filter((s) => s !== authStyle)]
+  for (const style of order) {
+    authStyle = style
+    const feed = await fetchPageOnce(q)
+    if (feed && (feed.records.length > 0 || feed.total == null)) return feed
+    if (feed && feed.records.length === 0 && feed.total === 0) return feed // genuinely empty (e.g. city filter matched nothing)
+  }
+  return null
+}
+
+/**
+ * Walks `offset` pages for one query until the feed's own `total` is
+ * covered (or the safety limits trip). The per-request page cap of the
+ * sample key (10 rows) and the real cap (1000) are both handled: the loop
+ * simply advances by however many rows actually came back.
+ */
+async function fetchPaged(q: Omit<FeedPageQuery, 'offset'>): Promise<CpcbFeed | null> {
+  const pages: CpcbRecord[][] = []
+  let total: number | null = null
+  let offset = 0
+  const deadline = Date.now() + PAGE_BUDGET_MS
+  for (let p = 0; p < PAGE_MAX && Date.now() < deadline; p++) {
+    const page = await fetchPage({ ...q, offset })
+    if (!page) return pages.length ? accumulatePageRecords(pages, total) : null
+    if (p === 0) total = page.total
+    if (!page.records.length) break
+    pages.push(page.records)
+    offset += page.records.length
+    if (total != null && offset >= total) break
+  }
+  return pages.length ? accumulatePageRecords(pages, total) : null
+}
+
+// ------------------------------------------------------------------ per-city feed cache (L1 + L2 + stale-serve)
+
+interface CityCacheEntry { feed: CpcbFeed; ts: number }
+
+const memCity = new Map<string, CityCacheEntry>()
+const memCityInflight = new Map<string, Promise<CpcbFeed | null>>()
+
+function cityCacheKey(feedCity: string): string {
+  return `cpcb:city:${feedCity.toLowerCase().replace(/[^a-z]+/g, '-')}:v2`
+}
+
+async function fetchCityRecords(feedCity: string): Promise<CpcbFeed | null> {
+  const feed = await fetchPaged({ city: feedCity, limit: PAGE_SIZE })
+  if (!feed || !feed.records.length) {
+    // city genuinely absent from the feed (or gateway down) — nothing to store
+    return null
+  }
+  return feed
+}
+
+/**
+ * Official CPCB records for ONE feed city — the unit `officialForCoords`
+ * and the compare page both run on. Fresh for CPCB_TTL_MS (15 min),
+ * served stale for 6 h when the gateway is down, shared across serverless
+ * instances via DataCache.
+ */
+export async function getCityFeed(feedCity: string): Promise<CpcbFeed | null> {
+  const city = feedCity.trim()
+  if (!city) return null
+  const key = cityCacheKey(city)
+
+  const mem = memCity.get(city)
+  if (mem && Date.now() - mem.ts < CPCB_TTL_MS) return mem.feed
+
+  const running = memCityInflight.get(city)
+  if (running) return running
+
+  const job = (async (): Promise<CpcbFeed | null> => {
+    const env = await cacheGet<{ feed: CpcbFeed }>(key)
+    if (env && Date.now() - env.at < CPCB_TTL_MS) {
+      memCity.set(city, { feed: env.v.feed, ts: env.at })
+      return env.v.feed
+    }
+    try {
+      const fresh = await fetchCityRecords(city)
+      if (fresh) {
+        memCity.set(city, { feed: fresh, ts: Date.now() })
+        await cachePut(key, { feed: fresh })
+        return fresh
+      }
+    } catch { /* fall through to stale */ }
+    // gateway down / city vanished — serve the last-good snapshot while it is young enough
+    if (env && Date.now() - env.at < FEED_STALE_OK_MS) {
+      memCity.set(city, { feed: env.v.feed, ts: env.at })
+      return env.v.feed
+    }
+    return null
+  })()
+
+  memCityInflight.set(city, job)
+  try {
+    return await job
+  } finally {
+    memCityInflight.delete(city)
+  }
+}
+
+// ------------------------------------------------------------------ whole-feed (diagnostics)
+
+const FEED_KEY = 'cpcb:feed:v1'
+let memFeed: { feed: CpcbFeed; ts: number } | null = null
+let memFeedInflight: Promise<CpcbFeed | null> | null = null
+
 async function fetchFeed(): Promise<CpcbFeed | null> {
-  const json = await fetchJson<unknown>(feedUrl(10000), 9000, 'CPCB feed')
-  const feed = parseCpcbFeed(json)
-  if (!feed.records.length) return null
+  const feed = await fetchPaged({ limit: 1000 })
+  if (!feed || !feed.records.length) return null
   memFeed = { feed, ts: Date.now() }
   await cachePut(FEED_KEY, { feed }) // siblings reuse it until it goes stale
   return feed
 }
 
 /**
- * Full CPCB feed, honoring the 15-minute window across memory + DataCache.
- * Never throws — a dead feed just means "no official value, use the model".
+ * Whole-feed snapshot (unpaged, unfiltered) — diagnostics/health only; the
+ * serving paths use the city-scoped getCityFeed(). Never throws.
  */
 export async function getCpcbFeed(): Promise<CpcbFeed | null> {
   if (memFeed && Date.now() - memFeed.ts < CPCB_TTL_MS) return memFeed.feed
@@ -124,8 +288,9 @@ export async function probeCpcbFeed(): Promise<{ ok: boolean; latencyMs: number;
   }
   const t0 = Date.now()
   try {
-    const json = await fetchJson<{ records?: unknown[] }>(feedUrl(1), 5000, 'CPCB probe')
-    const out = { ok: true, latencyMs: Date.now() - t0, records: Array.isArray(json.records) ? json.records.length : null }
+    const json = await fetchJson<{ records?: unknown[] }>(feedUrl({ limit: 1, offset: 0 }), 5000, 'CPCB probe', AUTH_HEADERS[authStyle])
+    const ok = !(json && typeof json === 'object' && 'error' in (json as Record<string, unknown>))
+    const out = { ok, latencyMs: Date.now() - t0, records: ok && Array.isArray(json.records) ? json.records.length : null }
     probeCache = { ...out, at: Date.now() }
     return out
   } catch {
@@ -209,10 +374,10 @@ async function stationCoords(station: string, city: string): Promise<{ lat: numb
  *  3. null → caller keeps the model estimate / tries WAQI.
  */
 export async function officialForCoords(lat: number, lon: number): Promise<OfficialAqi | null> {
-  const feed = await getCpcbFeed()
-  if (!feed) return null
   const near = nearestCity(lat, lon)
   const feedCity = feedCityName(near.city.id, near.city.name)
+  const feed = await getCityFeed(feedCity)
+  if (!feed) return null
 
   const cityRows = feed.records.filter((r) => r.city.toLowerCase() === feedCity.toLowerCase())
   if (!cityRows.length) return null

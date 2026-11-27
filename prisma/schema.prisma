@@ -104,3 +104,21 @@ model SavedLocation {
 
   @@index([userId])
 }
+
+/// Telegram bot chat — the queryable air assistant inside Telegram.
+/// One row per chat (private chat or group); preferences are editable
+/// directly from the chat (/alerts, /threshold, /location).
+model TelegramChat {
+  chatId        String   @id // Telegram chat id (can exceed int32 → keep TEXT)
+  username      String?  // @handle at first contact
+  firstName     String?
+  alertsEnabled Boolean  @default(false)
+  threshold     Int      @default(200) // CPCB AQI limit for alert pushes
+  locLabel      String?  // home location label (plain — bot context, not account data)
+  locLat        Float?
+  locLon        Float?
+  language      String   @default("en") // en | hinglish
+  createdAt     DateTime @default(now())
+  updatedAt     String // ISO timestamp (see DataCache note)
+  lastSeenAt    String // ISO timestamp
+}

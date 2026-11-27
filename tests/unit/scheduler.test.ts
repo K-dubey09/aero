@@ -176,7 +176,7 @@ test('jobDue: a new ISO week re-arms the digest', () => {
 
 test('the built-in job catalogue is coherent', () => {
   const ids = JOB_DEFS.map((j) => j.id)
-  assert.deepEqual(ids, ['aqi-refresh', 'ai-briefings', 'ai-verdicts', 'weekly-digest'])
+  assert.deepEqual(ids, ['aqi-refresh', 'ai-briefings', 'ai-verdicts', 'weekly-digest', 'telegram-alerts'])
   // the AQI heartbeat is the freshness policy: 10-15 min
   const heartbeat = JOB_DEFS.find((j) => j.id === 'aqi-refresh')!
   assert.ok(heartbeat.minIntervalMs >= 10 * 60_000 && heartbeat.minIntervalMs <= 15 * 60_000)

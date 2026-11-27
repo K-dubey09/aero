@@ -14,7 +14,7 @@ generated once and reused until the underlying data changes.
 
 ---
 
-## What's new in v3.6 — keyless official CPCB feed (data.gov.in) + compare ground values
+## What's new in v3.6 — data.gov.in transport hardened + queryable Telegram bot + phone-perfect UI
 
 - **The ground-truth source now works with zero setup.** The station-first
   pipeline reads **CPCB's own CAAQMS real-time publication on data.gov.in**
@@ -24,16 +24,34 @@ generated once and reused until the underlying data changes.
   (memory + Turso DataCache). Register your own free `DATA_GOV_IN_API_KEY`
   for higher limits; the WAQI token feed remains as an optional secondary
   source for points data.gov.in does not cover.
-- **Monitor pinning with real coordinates** — CPCB monitor labels are
-  geocoded once via OSM Nominatim and persisted in the backend DB, so a GPS
-  point picks the nearest monitor within 25 km; beyond that the official
-  **city average** of all monitors in that feed city applies.
-- **Compare page runs on ground values too** — city rows show the official
-  CPCB city value where monitors exist (`aqiSource: cpcb-ground`), with the
-  CAMS model value kept alongside (`modelAqi`) for transparency.
-- Quality gates: **180 unit tests** (`npm test`), production build green,
+- **The data.gov.in transport is production-hardened (v3.6.1).** Three gateway
+  realities are now handled: (1) auth — the request carries BOTH the classic
+  `api-key` query param AND the new `Authorization: Bearer` header, whichever
+  gateway generation answers accepts it; (2) per-request page caps — the feed
+  is queried **filtered by city and paged through `offset`** until its own
+  `total` is covered, so the sample key's ~10-records-per-call cap can no
+  longer hide Ghaziabad from the feed; (3) gateway outages — the last-good
+  per-city snapshot is served stale for up to 6 h instead of dropping the
+  user to the model grid. Monitor pinning with real coordinates (Nominatim,
+  persisted) picks the nearest monitor within 25 km; beyond that the official
+  city average applies. The compare page runs on city-scoped ground feeds too.
+- **AERO on Telegram is now a full assistant.** With `TELEGRAM_BOT_TOKEN` set,
+  the bot answers plain-language questions in chat ("aqi in Ghaziabad",
+  "kya mask pehnu", "forecast for tomorrow") through the same Gemini + NLP
+  pipeline as the in-app copilot, manages notifications from the chat itself
+  (`/alerts on|off`, `/threshold <n>`, `/location <place>`, `/digest`), and
+  receives the scheduler's threshold + predictive (~2 h crossing) alerts and
+  the Sunday weekly digest. The webhook self-registers and self-heals daily —
+  the first `/health` ping after deploy activates the bot.
+- **Phone-perfect layout.** The dashboard gauge card carried a hard 320 px
+  `min-width` — on ≤360 px screens that pushed the page sideways, got clipped
+  or triggered zoom-out. The gauge is now a fluid viewBox SVG, the header
+  collapses its secondary buttons into an overflow menu on phones, and every
+  popover clamps to the viewport. No horizontal scroll, nothing cut off.
+- Quality gates: **187 unit tests** (`npm test`), production build green,
   E2E verified against a mock CPCB feed (monitor pinning → official NAQI →
-  compare overlay), live Turso write/read roundtrip verified.
+  compare overlay), live Turso write/read roundtrip verified (including the
+  new TelegramChat table), webhook endpoints exercised locally.
 
 ## What's new in v3.5 — station-first CPCB AQI (the 360 vs 572 fix)
 
@@ -408,7 +426,9 @@ shipped to the browser. Rules that keep it that way:
 | `AI_ASR_MODEL` | no | speech-to-text model (default `whisper-1`) |
 | `CRON_SECRET` | no | when set, `/api/cron/tick` + every `/api/cron/*` endpoint requires `Authorization: Bearer <secret>` (Vercel Cron sends exactly this; `?key=<secret>` also accepted for headerless pingers) |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | no | opt-in **global** rate limiter across all instances (Upstash REST, free tier works) — without it the limiter is per-instance in-memory |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | no | deployment-wide Telegram fallback for alerts when no browser device is reachable |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | no | deployment-wide Telegram fallback for alerts when no browser device is reachable. **With the bot token set, the bot itself becomes a queryable assistant** (see "AERO on Telegram" below) |
+| `TELEGRAM_WEBHOOK_SECRET` | no | rejects Telegram-webhook calls that do not come from Telegram (`openssl rand -hex 24`); the bot also works without it |
+| `TELEGRAM_WEBHOOK_URL` | no | explicit webhook URL override — defaults to the production domain + `/api/telegram/webhook` |
 | `ALERT_CONTACT` | no | contact URI included in Web Push VAPID headers (`mailto:` or `https:`) |
 | `PORT` / `HOSTNAME` | no | standalone server binding (auto-set by most platforms) |
 
@@ -461,6 +481,40 @@ GEMINI_API_KEY=your-key node scripts/verify-gemini.mjs
    16:00-21:30 IST peak windows, the Sunday 09:00 IST digest. A single external
    ping (see the next section) drives it; `vercel.json` adds UTC backup crons
    (`30 0 * * *` = 06:00 IST prefetch, `30 3 * * 0` = Sunday 09:00 IST digest).
+
+### AERO on Telegram — query the air from chat (set up once, 2 minutes)
+
+The bot is a full assistant inside Telegram, not just an alert sender. With
+`TELEGRAM_BOT_TOKEN` in the environment (it already self-registers its webhook
+from the daily `/health` ping — no manual setup), anyone can open the bot chat
+and:
+
+**Ask in plain words** — English, Hindi or Hinglish:
+
+- "aqi in Ghaziabad" · "how is Noida today" · "ghaziabad ka aqi kya hai"
+- "kya mask pehnu?" · "should the kids play outside?" · "forecast for tomorrow"
+- every answer is grounded in the live CPCB/NAQI data block (same pipeline as
+  the in-app copilot: Gemini first, the AERO Lite NLP engine as fallback)
+
+**Slash commands**:
+
+| Command | What it does |
+| --- | --- |
+| `/aqi [place]` | live AQI + dominant pollutant + trend for any place |
+| `/forecast [place]` | next 6-24 h outlook with the peak hour |
+| `/location <place>` | set the chat's home location (what alerts watch) |
+| `/alerts on` / `/alerts off` | threshold + predictive alerts to this chat |
+| `/threshold <n>` | your AQI limit (default 200, CPCB scale 30-480) |
+| `/digest` | your weekly air report right now |
+| `/help` | the full menu |
+
+**Proactive messages** (scheduler-driven, IST): threshold breach alerts, a
+heads-up when the forecast predicts your limit will be crossed within ~2-3
+hours ("AQI will cross your limit within ~2 hours"), and the Sunday ≥ 09:00 IST
+weekly digest. Anti-spam: at most one alert per chat per 6 h, digest once per
+week. Optional hardening: set `TELEGRAM_WEBHOOK_SECRET` so only Telegram can
+drive the webhook. Ops status anytime: `GET /api/telegram/webhook` (no secrets)
+or the `telegramBot` block in `/health`.
 
 ### Scheduled jobs without GitHub Actions minutes (set up once, 3 minutes)
 

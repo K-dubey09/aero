@@ -39,6 +39,7 @@ import { evaluateAlerts } from './alerts'
 import { resolveBriefing } from './briefing-engine'
 import { resolveInsight } from './insight-engine'
 import { runWeeklyDigest, isoWeekKey } from './weekly-digest'
+import { runTelegramAlerts, ensureTelegramWebhook } from './telegram-bot'
 import { quotaStats } from './ai-quota'
 
 /* ------------------------------------------------------------ IST clock */
@@ -139,6 +140,11 @@ export const JOB_DEFS: JobDef[] = [
     calendar: (ist) => ist.weekday === 0 && ist.minuteOfDay >= SUNDAY_DIGEST_MINUTE,
     periodKey: () => `digest:${isoWeekKey(new Date())}`,
   },
+  {
+    id: 'telegram-alerts',
+    title: 'Telegram bot chats — threshold + predictive alerts + Sunday digest',
+    minIntervalMs: 55 * 60_000, // hourly pass over opted-in chats
+  },
 ]
 
 export function jobDefById(id: string): JobDef | undefined {
@@ -147,7 +153,7 @@ export function jobDefById(id: string): JobDef | undefined {
 
 /* ------------------------------------------------------------ job state */
 
-interface JobState {
+export interface JobState {
   lastRunAt: string | null
   lastOkAt: string | null
   lastError: string | null
@@ -507,6 +513,8 @@ export async function runDueJobs(opts: { deadlineMs?: number } = {}): Promise<Ti
 
   try {
     await ensureSchema()
+    // self-healing bot registration — idempotent, daily TTL, never throws.
+    void ensureTelegramWebhook().catch(() => undefined)
 
     for (const def of JOB_DEFS) {
       if (Date.now() - t0 > deadline) {
@@ -534,7 +542,8 @@ export async function runDueJobs(opts: { deadlineMs?: number } = {}): Promise<Ti
           def.id === 'aqi-refresh' ? await runAqiRefresh()
             : def.id === 'ai-briefings' ? await runBriefings()
               : def.id === 'ai-verdicts' ? await runVerdicts()
-                : await runDigest()
+                : def.id === 'telegram-alerts' ? await runTelegramAlerts()
+                  : await runDigest()
 
         const done: JobState = {
           ...claimed,
@@ -628,7 +637,7 @@ export async function schedulerSnapshot(): Promise<SchedulerSnapshot> {
   await ensureSchema()
   const now = Date.now()
   const lastTickRow = await db.setting.findUnique({ where: { key: LAST_TICK_KEY } }).catch(() => null)
-  const jobs = []
+  const jobs: NonNullable<SchedulerSnapshot['jobs']> = []
   for (const def of JOB_DEFS) {
     const state = await readJobState(def.id)
     const verdict = jobDue(def, state, now)

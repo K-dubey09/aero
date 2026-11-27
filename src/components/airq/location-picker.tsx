@@ -127,7 +127,7 @@ export default function LocationPicker({ value, onChange, savedPlaces = [] }: Pr
           <span className="truncate">{label}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[340px] sm:w-[380px] p-0 glass-strong">
+      <PopoverContent align="end" className="w-[340px] sm:w-[380px] max-w-[calc(100vw-2rem)] p-0 glass-strong">
         <div className="p-3 pb-2">
           <div className="relative">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden />

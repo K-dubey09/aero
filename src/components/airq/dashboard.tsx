@@ -98,10 +98,12 @@ function Hero({ data, now }: { data: AirQualityData; now: Date }) {
     >
       {/* gauge card */}
       <div
-        className="glass grid-bg rounded-2xl p-5 flex flex-col items-center justify-center relative overflow-hidden"
-        style={{ ['--glow-rgb' as string]: data.category.glow, minWidth: 320 }}
+        className="glass grid-bg rounded-2xl p-5 flex flex-col items-center justify-center relative overflow-hidden w-full min-w-0"
+        style={{ ['--glow-rgb' as string]: data.category.glow }}
       >
-        <AqiGauge aqi={data.aqi} hex={data.category.hex} glow={data.category.glow} size={280} />
+        <div className="w-full max-w-[280px] min-w-0">
+          <AqiGauge aqi={data.aqi} hex={data.category.hex} glow={data.category.glow} size={280} />
+        </div>
         <div className="flex items-center gap-2 -mt-2">
           <Badge className="border-0 text-white" style={{ background: data.category.hex }}>
             {data.category.label}

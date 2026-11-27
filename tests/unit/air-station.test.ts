@@ -38,7 +38,7 @@ test('beyondCpcbIndex fires only past the official CPCB top breakpoints', () => 
 // ---------------------------------------------------------------- WAQI parsing
 
 const WAQI_FIXTURE = {
-  status: 'ok',
+  status: 'ok' as const,
   data: {
     aqi: 412, // US-EPA based — must be ignored (we recompute with CPCB)
     time: { iso: '2026-11-27T04:30:00+05:30', v: 1795734600 },
@@ -75,7 +75,7 @@ test('WAQI parse flags beyond-index readings and caps the index at 500', () => {
 
 test('WAQI parse rejects feeds without particulate readings', () => {
   const empty = {
-    status: 'ok',
+    status: 'ok' as const,
     data: { aqi: 50, iaqi: { o3: { v: 40 } } },
   }
   assert.equal(parseWaqi(empty, 28.6, 77.2), null)

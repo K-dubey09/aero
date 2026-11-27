@@ -66,14 +66,21 @@ export default function AqiGauge({ aqi, hex, glow, size = 300 }: Props) {
   }
 
   return (
-    <div className="relative" style={{ width: size, height: size }} role="img" aria-label={`AQI ${aqi} on CPCB scale`}>
+    <div
+      className="relative w-full mx-auto"
+      style={{ maxWidth: size, aspectRatio: '1 / 1' }}
+      role="img"
+      aria-label={`AQI ${aqi} on CPCB scale`}
+    >
       {/* ambient glow */}
       <div
         className="pointer-events-none absolute inset-0 rounded-full"
         style={{ background: `radial-gradient(circle at 50% 45%, rgb(${glow} / 0.16) 0%, transparent 62%)` }}
         aria-hidden
       />
-      <svg width={size} height={size} className="relative">
+      {/* viewBox-scaled SVG — the gauge shrinks fluidly with its container
+          instead of overflowing narrow phones */}
+      <svg viewBox={`0 0 ${size} ${size}`} className="relative w-full h-full" preserveAspectRatio="xMidYMid meet">
         <defs>
           <linearGradient id={`gauge-grad-${glow.replace(/,/g, '-')}`} x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stopColor={hex} stopOpacity="0.75" />

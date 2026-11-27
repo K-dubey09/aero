@@ -124,6 +124,11 @@
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
     scroll-behavior: smooth;
+    /* belt-and-braces: even a future 2px leak (e.g. a chart's hidden
+       measuring span) can never open a left-right pan on phones. `clip`
+       is deliberately NOT `hidden` — it creates no scroll container, so
+       position:sticky keeps working. */
+    overflow-x: clip;
   }
   body {
     @apply bg-background text-foreground;

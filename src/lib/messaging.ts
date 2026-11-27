@@ -65,6 +65,22 @@ async function sendTelegram(token: string, chatId: string, text: string): Promis
 }
 
 /**
+ * Raw Telegram text send — the bot engine's transport. Plain text, UTF-8,
+ * split at Telegram's 4096-character ceiling. Never throws.
+ */
+export async function sendTelegramText(chatId: string, text: string): Promise<ChannelSendResult> {
+  const token = process.env.TELEGRAM_BOT_TOKEN
+  if (!token) return { kind: 'telegram', ok: false, detail: 'TELEGRAM_BOT_TOKEN missing' }
+  const chunks = text.length <= 4000 ? [text] : (text.match(/[\s\S]{1,4000}(?!\s)|[\s\S]{1,4000}/g) ?? [text])
+  let last: ChannelSendResult = { kind: 'telegram', ok: false, detail: 'nothing to send' }
+  for (const chunk of chunks) {
+    last = await sendTelegram(token, chatId, chunk)
+    if (!last.ok) return last
+  }
+  return last
+}
+
+/**
  * Deliver one message through every configured route:
  *   1. the deployment-wide Telegram chat (env)
  *   2. the account's stored channels (AlertChannel rows — per-user targets)

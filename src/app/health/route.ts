@@ -4,11 +4,12 @@ import { aiProviderInfo } from '@/lib/ai-provider'
 import { stationEnabled } from '@/lib/air-station'
 import { probeCpcbFeed, getCpcbFeed } from '@/lib/cpcb-server'
 import { istLabel, maybeTick, schedulerSnapshot, TICK_MIN_GAP_MS } from '@/lib/scheduler'
+import { telegramStatus, ensureTelegramWebhook } from '@/lib/telegram-bot'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-const APP_VERSION = '3.5.0'
+const APP_VERSION = '3.6.0'
 
 /**
  * /health — the single URL an external scheduler bot pings (every 1-5 min).
@@ -49,9 +50,11 @@ export async function GET() {
 
   // Fire the throttled background tick — this is what lets a dumb pinger
   // drive the whole ops schedule (AQI heartbeat, pre-peak AI warming,
-  // Sunday digest) with zero extra infrastructure.
+  // Sunday digest, Telegram alerts) with zero extra infrastructure.
   after(() => {
     void maybeTick().catch(() => undefined)
+    // self-heal the Telegram webhook registration once a day (no-op without a token)
+    void ensureTelegramWebhook().catch(() => undefined)
   })
 
   const [cpcbProbe, feed] = await Promise.all([probeCpcbFeed(), getCpcbFeed().catch(() => null)])
@@ -84,6 +87,7 @@ export async function GET() {
       telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
       pwaPush: true,
     },
+    telegramBot: telegramStatus(),
     scheduler: scheduler ?? null,
     tick: {
       minGapSec: Math.round(TICK_MIN_GAP_MS / 1000),

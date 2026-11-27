@@ -147,7 +147,7 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[290px] glass-strong p-4">
+      <PopoverContent align="end" className="w-[290px] max-w-[calc(100vw-2rem)] glass-strong p-4">
         <p className="text-sm font-semibold mb-1">AQI threshold alert</p>
         <p className="text-[11px] text-muted-foreground leading-snug mb-3">
           Notify when {locationName} crosses your threshold while the dashboard is open.

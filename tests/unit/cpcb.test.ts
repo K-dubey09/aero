@@ -159,3 +159,30 @@ test('beyondCpcbIndex flags raw readings past the official 0-500 range', () => {
   assert.equal(beyondCpcbIndex({ pm25: 480, pm10: 700 }), false)
   assert.equal(beyondCpcbIndex({ co: 65 }), true)
 })
+
+/* ------------------------------------------------------------ paged accumulation */
+
+import { accumulatePageRecords } from '../../src/lib/cpcb'
+
+test('accumulatePageRecords walks pages and reports truncation', () => {
+  const page1 = [rec({ pollutantId: 'PM2.5', avg: 150 }), rec({ pollutantId: 'PM10', avg: 200 })]
+  const page2 = [rec({ pollutantId: 'NO2', avg: 40 }), rec({ pollutantId: 'OZONE', avg: 30 })]
+  const feed = accumulatePageRecords([page1, page2], 7)
+  assert.equal(feed.records.length, 4)
+  assert.equal(feed.total, 7)
+  assert.equal(feed.truncated, true) // 4 < 7 reported total
+})
+
+test('accumulatePageRecords de-duplicates station+pollutant rows keeping the newest', () => {
+  const page1 = [rec({ pollutantId: 'PM2.5', avg: 90, lastUpdateRaw: '27-11-2026 08:00' })]
+  const page2 = [rec({ pollutantId: 'PM2.5', avg: 120, lastUpdateRaw: '27-11-2026 09:00' })]
+  const feed = accumulatePageRecords([page1, page2], null)
+  assert.equal(feed.records.length, 1)
+  assert.equal(feed.records[0].avg, 120) // the 09:00 row wins
+  assert.equal(feed.truncated, false)
+})
+
+test('accumulatePageRecords with zero pages yields an empty feed', () => {
+  const feed = accumulatePageRecords([], null)
+  assert.equal(feed.records.length, 0)
+})

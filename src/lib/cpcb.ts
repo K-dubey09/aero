@@ -92,6 +92,38 @@ function num(v: string | number | undefined): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+/**
+ * Combines successive pages of a paged feed query into one logical feed.
+ *
+ * Why paging: data.gov.in caps `limit` per request (the documented public
+ * sample key returns at most ~10 records per call even when you ask for
+ * 10000), so the whole-city snapshot must be assembled from successive
+ * `offset` pages. Pages are concatenated in order; duplicate
+ * station+pollutant rows (page-boundary overlap) are resolved to the newest
+ * `last_update` so the accumulation is idempotent.
+ */
+export function accumulatePageRecords(pages: CpcbRecord[][], total: number | null): CpcbFeed {
+  const seen = new Map<string, CpcbRecord>()
+  const stamp = (r: CpcbRecord): number => {
+    const iso = parseLastUpdateIst(r.lastUpdateRaw)
+    return iso ? Date.parse(iso) : 0
+  }
+  for (const page of pages) {
+    for (const r of page) {
+      const id = `${r.station}\u0000${r.pollutantId}`
+      const prev = seen.get(id)
+      if (!prev || stamp(r) >= stamp(prev)) seen.set(id, r)
+    }
+  }
+  const records = [...seen.values()]
+  return {
+    records,
+    truncated: total != null ? records.length < total : false,
+    total,
+    fetchedAt: new Date().toISOString(),
+  }
+}
+
 /** Tolerant parser — the feed occasionally ships empty strings / "NA". */
 export function parseCpcbFeed(json: unknown): CpcbFeed {
   const obj = (json ?? {}) as { records?: RawFeedRecord[]; total?: string | number }

@@ -119,7 +119,8 @@ export function parseWaqi(json: WaqiResponse, lat: number, lon: number): Station
     const v = iaqi[field]?.v
     if (typeof v === 'number' && Number.isFinite(v) && v >= 0) pollutants[key] = v
   }
-  pollutants.co = normalizeCo(iaqi.co?.v)
+  const co = normalizeCo(iaqi.co?.v)
+  if (co != null) pollutants.co = co
   // A headline without PM2.5/PM10 is useless in India — treat as miss
   if (pollutants.pm25 == null && pollutants.pm10 == null) return null
 

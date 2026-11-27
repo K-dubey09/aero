@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
@@ -29,7 +32,7 @@ import {
   saveLastAlertStamp, saveLocation, timeAgo, useNow,
 } from '@/lib/airq-client'
 import {
-  AlertTriangle, Bot, Compass, Gauge, HeartPulse, LineChart, Moon, RefreshCw,
+  AlertTriangle, Bot, Compass, Gauge, HeartPulse, LineChart, Moon, MoreVertical, RefreshCw,
   Share2, Sparkles, Sun, TriangleAlert, Users, Zap,
 } from 'lucide-react'
 
@@ -321,7 +324,7 @@ export default function Home() {
       {/* header */}
       <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur-xl supports-[backdrop-filter]:bg-background/60">
         <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 shrink-0">
             <BrandLockup />
             {data && (
               <Badge
@@ -333,17 +336,43 @@ export default function Home() {
               </Badge>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
             <LocationPicker value={loc} onChange={changeLocation} savedPlaces={savedPlaces} />
             <AlertsMenu config={alertCfg} onChange={onAlertCfgChange} currentAqi={data?.aqi ?? null} locationName={data?.city.name ?? loc.name} user={Boolean(user)} />
             <UserMenu user={user} onOpenSignIn={() => setAuthOpen(true)} onSignOut={onSignOut} />
-            <Button variant="outline" size="icon" className="h-9 w-9" onClick={() => setShareOpen(true)} aria-label="Share AQI card" disabled={!data}>
+            {/* secondary actions collapse into an overflow menu on phones so
+                the header can never push the page wider than the screen */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="icon" className="h-9 w-9 sm:hidden shrink-0" aria-label="More actions">
+                  <MoreVertical className="h-4 w-4" aria-hidden />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onClick={() => setShareOpen(true)} disabled={!data}>
+                  <Share2 className="h-4 w-4 mr-2" aria-hidden /> Share AQI card
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={softRefresh} disabled={!data}>
+                  <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} aria-hidden /> Refresh
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={hardRefresh} disabled={!data || hardBusy}>
+                  <Zap className={`h-4 w-4 mr-2 ${hardBusy ? 'animate-pulse' : ''}`} aria-hidden /> Hard refresh
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+                  {theme === 'dark'
+                    ? <><Sun className="h-4 w-4 mr-2" aria-hidden /> Light mode</>
+                    : <><Moon className="h-4 w-4 mr-2" aria-hidden /> Dark mode</>}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button variant="outline" size="icon" className="hidden h-9 w-9 sm:inline-flex" onClick={() => setShareOpen(true)} aria-label="Share AQI card" disabled={!data}>
               <Share2 className="h-4 w-4" aria-hidden />
             </Button>
             <Button
               variant="outline"
               size="icon"
-              className="h-9 w-9"
+              className="hidden h-9 w-9 sm:inline-flex"
               onClick={softRefresh}
               aria-label="Refresh from the backend store"
               title="Refresh — re-ask the backend store (upstream untouched)"
@@ -354,7 +383,7 @@ export default function Home() {
             <Button
               variant="outline"
               size="icon"
-              className="h-9 w-9"
+              className="hidden h-9 w-9 sm:inline-flex"
               onClick={hardRefresh}
               aria-label="Hard refresh — pull live data from the source"
               title="Hard Refresh — the backend re-fetches the source, updates its database, then serves it"
@@ -365,14 +394,14 @@ export default function Home() {
             <Button
               variant="outline"
               size="icon"
-              className="h-9 w-9"
+              className="hidden h-9 w-9 sm:inline-flex"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               aria-label="Toggle theme"
             >
               <Moon className="h-4 w-4 dark:hidden" aria-hidden />
               <Sun className="hidden h-4 w-4 dark:block" aria-hidden />
             </Button>
-            <Button size="sm" onClick={() => setChatOpen(true)} className="gap-1.5">
+            <Button size="sm" onClick={() => setChatOpen(true)} className="gap-1.5 shrink-0">
               <Bot className="h-4 w-4" aria-hidden />
               <span className="hidden sm:inline">Ask AERO</span>
             </Button>

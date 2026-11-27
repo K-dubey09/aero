@@ -14,7 +14,7 @@ import {
   type PollutantKey, type CityDef,
 } from './aqi'
 import { fetchNearestStation, beyondCpcbIndex } from './air-station'
-import { getCpcbFeed } from './cpcb-server'
+import { getCityFeed } from './cpcb-server'
 import { cityAverageAqi, feedCityName, type OfficialAqi } from './cpcb'
 
 // ------------------------------------------------------------------ cache
@@ -546,8 +546,14 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
   )
   const list: OpenMeteoAirResponse[] = Array.isArray(json) ? json : [json]
 
-  // official CPCB ground values per feed city (one cached feed pull covers all rows)
-  const feed = await getCpcbFeed().catch(() => null)
+  // official CPCB ground values per feed city — city-scoped feed pulls, each
+  // cached 15 min (paged, dual-auth, stale-serve) so compare + dashboard
+  // share the same snapshot without hammering the gateway
+  const feedCities = [...new Set(cities.map((c) => feedCityName(c.id, c.name)))]
+  const feedPairs = await Promise.all(
+    feedCities.map(async (fc) => [fc, await getCityFeed(fc).catch(() => null)] as const),
+  )
+  const feedByCity = new Map(feedPairs)
 
   const rows: CompareRow[] = cities.map((city, i) => {
     const cur = list[i]?.current ?? {}
@@ -559,8 +565,9 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
     const { aqi: modelAqi, dominant: modelDominant } = computeAqi(readings)
 
     let official: OfficialAqi | null = null
+    const feedCity = feedCityName(city.id, city.name)
+    const feed = feedByCity.get(feedCity)
     if (feed) {
-      const feedCity = feedCityName(city.id, city.name)
       const cityRows = feed.records.filter((r) => r.city.toLowerCase() === feedCity.toLowerCase())
       if (cityRows.length) official = cityAverageAqi(cityRows, feedCity, cityRows[0].state)
     }

@@ -256,6 +256,25 @@ export function ensureSchema(): Promise<void> {
       )
       await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "AlertChannel_userId_idx" ON "AlertChannel"("userId")`)
 
+      // v3.6 — Telegram bot chats: the queryable air assistant. One row per
+      // chat; alert preferences are edited straight from the chat commands.
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "TelegramChat" (
+           "chatId"        TEXT     NOT NULL PRIMARY KEY,
+           "username"      TEXT,
+           "firstName"     TEXT,
+           "alertsEnabled" INTEGER  NOT NULL DEFAULT 0,
+           "threshold"     INTEGER  NOT NULL DEFAULT 200,
+           "locLabel"      TEXT,
+           "locLat"        REAL,
+           "locLon"        REAL,
+           "language"      TEXT     NOT NULL DEFAULT 'en',
+           "createdAt"     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           "updatedAt"     TEXT     NOT NULL,
+           "lastSeenAt"    TEXT     NOT NULL
+         )`,
+      )
+
       // upgrade: AlertLog rows created before v3.2 have no "kind" column
       try {
         await db.$executeRawUnsafe(`ALTER TABLE "AlertLog" ADD COLUMN "kind" TEXT NOT NULL DEFAULT 'threshold'`)

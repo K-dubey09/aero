@@ -1,0 +1,61 @@
+/**
+ * Telegram bot unit tests — pure parts only (no network, no DB):
+ * place-query extraction, city resolution without geocoding, and the
+ * predictive crossing logic that drives the "~2 hours" alert.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { extractPlaceQuery, resolvePlace, forecastCrossing, type AirSnapshot } from '../../src/lib/telegram-bot'
+
+const hour = (offset: number, aqi: number): { time: string; aqi: number } => {
+  const t = new Date(Date.now() + offset * 60 * 60_000)
+  return { time: t.toISOString().slice(0, 13), aqi }
+}
+
+test('extractPlaceQuery strips command words and filler', () => {
+  assert.equal(extractPlaceQuery('aqi in Ghaziabad'), 'Ghaziabad')
+  assert.equal(extractPlaceQuery('what is the aqi for Noida Sector 62 right now'), 'Noida Sector 62')
+  assert.equal(extractPlaceQuery('/aqi Delhi'), 'Delhi')
+  assert.equal(extractPlaceQuery('ghaziabad ka aqi kya hai'), 'ghaziabad')
+})
+
+test('extractPlaceQuery rejects filler-only input', () => {
+  // every word is filler → nothing left → null (the NLP path still answers it)
+  assert.equal(extractPlaceQuery('kya hai'), null)
+  assert.equal(extractPlaceQuery('aqi'), null)
+  assert.equal(extractPlaceQuery(''), null)
+})
+
+test('resolvePlace matches the monitored city network without any network call', async () => {
+  const g = await resolvePlace('ghaziabad')
+  assert.ok(g, 'Ghaziabad must resolve from the city list')
+  assert.equal(g.label, 'Ghaziabad')
+  assert.ok(Math.abs(g.lat - 28.6692) < 0.01)
+  assert.ok(Math.abs(g.lon - 77.4538) < 0.01)
+
+  const d = await resolvePlace('Delhi')
+  assert.ok(d, 'Delhi must resolve from the city list')
+})
+
+test('forecastCrossing fires only when the forecast crosses the limit', () => {
+  const base = { label: 'Test', category: 'Poor', dominant: null, pollutants: '', weather: '', trend: '', bestWindow: null, dispersion: '', sourceLabel: '', daily: [] }
+
+  // rising: now 180, next hours 230/250/240 — crosses a 200 limit
+  const rising: AirSnapshot = {
+    ...base,
+    aqi: 180,
+    hourly: [hour(0, 180), hour(1, 230), hour(2, 250), hour(3, 240)],
+  }
+  const hit = forecastCrossing(rising, 200)
+  assert.ok(hit, 'a rising forecast must predict a crossing')
+  assert.equal(hit.mean, Math.round((230 + 250 + 240) / 3))
+  assert.ok(hit.hours >= 1)
+
+  // already above the limit — no predictive alert (the threshold alert covers it)
+  const already: AirSnapshot = { ...base, aqi: 310, hourly: [hour(0, 310), hour(1, 330), hour(2, 320), hour(3, 310)] }
+  assert.equal(forecastCrossing(already, 200), null)
+
+  // staying below — no alert
+  const calm: AirSnapshot = { ...base, aqi: 120, hourly: [hour(0, 120), hour(1, 130), hour(2, 125), hour(3, 118)] }
+  assert.equal(forecastCrossing(calm, 200), null)
+})
