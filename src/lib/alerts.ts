@@ -184,7 +184,9 @@ export async function sendUserPush(userId: string, payload: PushPayload): Promis
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
           body,
-          details,
+          // web-push reads options.vapidDetails (not the flat object) — a flat
+          // object silently made the library fall back to random per-call keys
+          { vapidDetails: details },
         )
         delivered++
       } catch (err) {

@@ -370,7 +370,7 @@ async function placeFor(chat: ChatRow, argText: string | null): Promise<Resolved
 
 /* ------------------------------------------------------------ grounded context */
 
-interface AirSnapshot {
+export interface AirSnapshot {
   label: string
   aqi: number
   category: string

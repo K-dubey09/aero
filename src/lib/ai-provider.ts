@@ -135,6 +135,12 @@ const GEMINI_SAFETY = [
  */
 const DISCOVERY_TTL_MS = 30 * 60_000
 const DISCOVERY_FAIL_TTL_MS = 5 * 60_000
+/**
+ * A candidate attempt may hand over to the next candidate only while it
+ * failed FAST (below this elapsed budget). Slow failures (a 55 s hang) have
+ * already consumed the function's time — retrying would blow maxDuration.
+ */
+const RETRY_ELAPSED_BUDGET_MS = 20_000
 let discovery: { models: string[]; at: number } | null = null
 let stickyModel: string | null = null
 
@@ -355,8 +361,9 @@ async function geminiCall(
       const thinking = geminiThinkingConfig(model)
       const variants = thinking ? [true, false] : [false]
       for (const withThinking of variants) {
-        const body = geminiBody(model, system, contents, opts, withThinking)
+        const attemptStart = Date.now()
         try {
+          const body = geminiBody(model, system, contents, opts, withThinking)
           const json = await geminiFetch(model, 'generateContent', body, key, AbortSignal.timeout(timeoutMs))
           const text = extractGeminiText(json)
           if (text.trim()) {
@@ -387,7 +394,15 @@ async function geminiCall(
             lastErr = err instanceof Error ? err : new Error(String(err))
             continue
           }
-          throw err // fatal / transient / unknown — surface immediately
+          // fatal (bad key, region block, disabled API) — no candidate can fix it
+          if (err instanceof GeminiFatalError) throw err
+          // fast transient failures (killed body, reset connection) — the next
+          // candidate can still deliver a full answer within the time budget
+          if (Date.now() - attemptStart < Math.min(RETRY_ELAPSED_BUDGET_MS, timeoutMs / 2)) {
+            lastErr = err instanceof Error ? err : new Error(String(err))
+            break
+          }
+          throw err // slow transient / unknown — surface immediately
         }
       }
     }
@@ -418,6 +433,8 @@ async function* geminiStream(
       const thinking = geminiThinkingConfig(model)
       const variants = thinking ? [true, false] : [false]
       for (const withThinking of variants) {
+        const attemptStart = Date.now()
+        let yieldedChars = 0 // THIS candidate's delivered answer length (visible to catch)
         try {
           const res = await fetch(
             `${geminiBase()}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
@@ -440,7 +457,6 @@ async function* geminiStream(
           let buffer = ''
           let any = false
           let finishReason: string | null = null
-          let answerChars = 0
           for (;;) {
             const { done, value } = await reader.read()
             if (done) break
@@ -453,21 +469,21 @@ async function* geminiStream(
               const text = extractGeminiText(p)
               if (text) {
                 any = true
-                answerChars += text.trim().length
+                yieldedChars += text.trim().length
                 yield text
               }
             }
           }
           const tail = extractGeminiText(parseGeminiSse(buffer + '\n\n').payloads[0] ?? [])
           if (tail) {
-            answerChars += tail.trim().length
+            yieldedChars += tail.trim().length
             yield tail
           }
           if (!any) throw new Error('Empty Gemini stream')
           // the stream closed cleanly but the budget ran out during thinking —
           // the "answer" the user saw is 1-2 orphan words. Surface it as a
-          // failure so the caller completes the reply instead of leaving it.
-          if (finishReason === 'MAX_TOKENS' && answerChars < MIN_ANSWER_CHARS) {
+          // failure so the next candidate completes the reply.
+          if (finishReason === 'MAX_TOKENS' && yieldedChars < MIN_ANSWER_CHARS) {
             throw new Error('Gemini hit the token cap during thinking — answer never started')
           }
           stickyModel = model
@@ -483,6 +499,20 @@ async function* geminiStream(
           if (withThinking && isThinkingRejection(err)) {
             lastErr = err instanceof Error ? err : new Error(String(err))
             continue // same model, no thinking config
+          }
+          // fatal (bad key, region block, disabled API) — no candidate can fix it
+          if (err instanceof GeminiFatalError) throw err
+          // Mid-stream connection kills (serverless networks and datacenter
+          // egress drop long-running SSE legs) — when THIS candidate delivered
+          // less than a real answer and failed fast, the NEXT candidate can
+          // still complete the reply. Propagating here is what used to leave
+          // a 1-2 word orphan bubble in the UI. A meaningful partial answer
+          // (or a slow failure that already ate the time budget) propagates —
+          // appending a second full answer would duplicate it.
+          const elapsed = Date.now() - attemptStart
+          if (yieldedChars < MIN_ANSWER_CHARS && elapsed < RETRY_ELAPSED_BUDGET_MS) {
+            lastErr = err instanceof Error ? err : new Error(String(err))
+            break // next candidate appends the missing answer
           }
           throw err
         }

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { aiChatText, __resetGeminiState, type AiMessage } from '../../src/lib/ai-provider'
+import { aiChatText, aiChatStream, __resetGeminiState, type AiMessage } from '../../src/lib/ai-provider'
 import { __resetQuota } from '../../src/lib/ai-quota'
 
 /**
@@ -61,6 +61,7 @@ const listModels = {
 }
 
 const genUrl = (model: string, action = 'generateContent') => `${BASE}/models/${model}:${action}`
+const isStreamGen = (url: string) => url.includes(':streamGenerateContent')
 const isList = (url: string) => url.includes('/models?')
 const isGen = (url: string) => url.includes(':generateContent')
 
@@ -223,4 +224,114 @@ test('all-quota exhaustion produces an actionable message', async () => {
   ])
   assert.ok(error)
   assert.match(error!.message, /quota/i)
+})
+
+/* ------------------------------------------------------------ streaming recovery */
+
+/** Same env + fetch swap as runCase, but drives aiChatStream and collects deltas. */
+async function runStreamCase(handlers: Array<(url: string) => Response>) {
+  const fetchImpl = fakeFetch(handlers)
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = fetchImpl as unknown as typeof fetch
+  __resetGeminiState()
+  __resetQuota()
+  try {
+    const outcome = await withEnv(
+      {
+        GEMINI_API_KEY: 'test-key',
+        GEMINI_BASE_URL: BASE,
+        GEMINI_MODEL: undefined,
+        AI_MODEL: undefined,
+        AI_API_KEY: undefined,
+        OPENAI_API_KEY: undefined,
+        AI_PROVIDER: undefined,
+        GOOGLE_API_KEY: undefined,
+        GOOGLE_GENERATIVE_AI_API_KEY: undefined,
+      },
+      async () => {
+        const chunks: string[] = []
+        let error: Error | null = null
+        try {
+          for await (const d of aiChatStream(MESSAGES)) chunks.push(d)
+        } catch (e) {
+          error = e as Error
+        }
+        return { chunks, error }
+      },
+    )
+    return { ...outcome, calls: fetchImpl.calls }
+  } finally {
+    globalThis.fetch = savedFetch
+    __resetGeminiState()
+  }
+}
+
+const sseChunk = (payload: unknown) =>
+  new Response(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`), {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  })
+
+test('a mid-stream kill before a real answer hands over to the next candidate', async () => {
+  // candidate 1 delivers one tiny fragment, then the connection dies — the
+  // exact serverless egress pattern that used to leave a 1-2 word orphan
+  const cutStream = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Air is ' }] } }] })}\n\n`,
+          ),
+        )
+        // deliver the fragment first, kill the connection afterwards — the
+        // real-world pattern (chunk 1 arrives, then the socket dies)
+        setTimeout(() => controller.error(new Error('terminated')), 5)
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  )
+  const { chunks, error, calls } = await runStreamCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    () => cutStream,
+    (url) => (isStreamGen(url) ? sseChunk(okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
+  ])
+  const joined = chunks.join('')
+  assert.ok(!error, `stream completed without error (got: ${error?.message})`)
+  assert.match(joined, /gemini-9\.8-flash says hi/, 'next candidate completed the answer')
+  assert.ok(calls.filter((c) => isStreamGen(c)).length >= 2, 'chain moved past the killed candidate')
+})
+
+test('a mid-stream kill after a real answer propagates (no duplicated answer)', async () => {
+  const longAnswer = 'x'.repeat(200)
+  const cutAfterAnswer = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: longAnswer }] } }] })}\n\n`,
+          ),
+        )
+        setTimeout(() => controller.error(new Error('terminated')), 5)
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  )
+  const { chunks, error, calls } = await runStreamCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    () => cutAfterAnswer,
+    (url) => (isStreamGen(url) ? sseChunk(okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
+  ])
+  assert.ok(error, 'the failure surfaces instead of appending a second answer')
+  assert.equal(chunks.join('').includes('gemini-9.8-flash says hi'), false, 'no duplicate answer appended')
+  assert.equal(calls.filter((c) => isStreamGen(c)).length, 1, 'only one generate attempt')
+})
+
+test('invalid key fails fast on the first STREAM call too (no chain burn)', async () => {
+  const { error, calls } = await runStreamCase([
+    (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
+    (url) => (isStreamGen(url) ? jsonRes(401, { error: { message: 'API key not valid' } }) : jsonRes(200, listModels)),
+  ])
+  assert.ok(error)
+  assert.match(error!.message, /rejected the API key/i)
+  assert.equal(calls.filter((c) => isStreamGen(c)).length, 1, 'fatal auth stops the chain')
 })
