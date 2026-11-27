@@ -2,6 +2,7 @@ import { NextResponse, after } from 'next/server'
 import { db, ensureSchema } from '@/lib/db'
 import { aiProviderInfo } from '@/lib/ai-provider'
 import { stationEnabled } from '@/lib/air-station'
+import { probeCpcbFeed, getCpcbFeed } from '@/lib/cpcb-server'
 import { istLabel, maybeTick, schedulerSnapshot, TICK_MIN_GAP_MS } from '@/lib/scheduler'
 
 export const dynamic = 'force-dynamic'
@@ -53,6 +54,10 @@ export async function GET() {
     void maybeTick().catch(() => undefined)
   })
 
+  const [cpcbProbe, feed] = await Promise.all([probeCpcbFeed(), getCpcbFeed().catch(() => null)])
+  const feedParsedAt = feed ? Date.parse(feed.fetchedAt) : NaN
+  const feedAgeMin = Number.isFinite(feedParsedAt) ? Math.round((Date.now() - feedParsedAt) / 60000) : null
+
   const body = {
     ok: dbOk,
     service: 'aeroguard',
@@ -68,8 +73,14 @@ export async function GET() {
       model: info.model,
       live: info.live,
     },
+    cpcb: {
+      // official data.gov.in CPCB CAAQMS feed — the keyless primary ground-truth source
+      feed: cpcbProbe.ok ? 'ok' : 'unreachable',
+      latencyMs: cpcbProbe.latencyMs,
+      lastFeedAgeMin: feedAgeMin,
+      waqiFallback: stationEnabled(),
+    },
     channels: {
-      cpcbStationFeed: stationEnabled(), // WAQI token set → real CPCB monitors feed the headline
       telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
       pwaPush: true,
     },

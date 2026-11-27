@@ -71,6 +71,10 @@ export interface CompareRow {
   id: string; name: string; region: string; lat: number; lon: number
   aqi: number; category: { label: string; hex: string }
   dominant: string | null; pm25: number | null; pm10: number | null
+  /** 'cpcb-ground' when an official monitor value exists for this city */
+  aqiSource?: 'cpcb-ground' | 'model'
+  /** the CAMS model-grid value alone (shown for transparency) */
+  modelAqi?: number
 }
 
 export type LocationSel =

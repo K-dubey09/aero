@@ -14,6 +14,27 @@ generated once and reused until the underlying data changes.
 
 ---
 
+## What's new in v3.6 — keyless official CPCB feed (data.gov.in) + compare ground values
+
+- **The ground-truth source now works with zero setup.** The station-first
+  pipeline reads **CPCB's own CAAQMS real-time publication on data.gov.in**
+  (the resource CPCB itself maintains — the same numbers Sameer/aqi.in-style
+  dashboards re-read). No signup needed: it uses data.gov.in's documented
+  public sample key and the whole feed is cached 15 minutes per deployment
+  (memory + Turso DataCache). Register your own free `DATA_GOV_IN_API_KEY`
+  for higher limits; the WAQI token feed remains as an optional secondary
+  source for points data.gov.in does not cover.
+- **Monitor pinning with real coordinates** — CPCB monitor labels are
+  geocoded once via OSM Nominatim and persisted in the backend DB, so a GPS
+  point picks the nearest monitor within 25 km; beyond that the official
+  **city average** of all monitors in that feed city applies.
+- **Compare page runs on ground values too** — city rows show the official
+  CPCB city value where monitors exist (`aqiSource: cpcb-ground`), with the
+  CAMS model value kept alongside (`modelAqi`) for transparency.
+- Quality gates: **180 unit tests** (`npm test`), production build green,
+  E2E verified against a mock CPCB feed (monitor pinning → official NAQI →
+  compare overlay), live Turso write/read roundtrip verified.
+
 ## What's new in v3.5 — station-first CPCB AQI (the 360 vs 572 fix)
 
 - **Real monitors for the headline number** — the dashboard's AQI now comes from
@@ -523,8 +544,10 @@ scheduled minutes.
 ## Data & scale honesty
 
 - **Headline AQI — station-first**: the nearest CPCB/SPCB ground monitor via the
-  free WAQI feed (set `WAQI_API_KEY`), raw concentrations re-indexed on the
-  official CPCB breakpoints (WAQI's own US-EPA number is ignored). Where no
+  **official data.gov.in CPCB CAAQMS feed** (keyless; optional `DATA_GOV_IN_API_KEY`
+  for higher limits), with WAQI (`WAQI_API_KEY`) as an optional secondary source;
+  raw concentrations are re-indexed on the official CPCB breakpoints (WAQI's own
+  US-EPA number is ignored). Where no
   monitor covers the point, a CAMS model estimate is used — the source chip on
   the dashboard always states which of the two fed the headline and why other
   platforms legitimately show different numbers (extrapolation past 500,

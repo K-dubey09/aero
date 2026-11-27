@@ -7,19 +7,27 @@
  * monitor there measured ~3x that. That gap is the whole reason the
  * dashboard once said 360 while aqi.in said 572 and weather.com said 240.
  *
- * Fix: when a WAQI (aqicn.org) token is configured, fetch the nearest
- * real monitor — for NCR these are CPCB / UPPCB / SPGB stations, the very
- * same devices aqi.in reads — and feed the RAW concentrations (µg/m³)
- * through our own CPCB breakpoint engine. The headline number then comes
- * from a real sensor, while the official CPCB 0-500 scale stays intact
- * (WAQI's own `aqi` field is US-EPA based and is deliberately ignored).
+ * Fix: fetch the nearest real monitor and feed the RAW concentrations
+ * (µg/m³) through our own CPCB breakpoint engine. The headline number then
+ * comes from a real sensor, while the official CPCB 0-500 scale stays
+ * intact (WAQI's own `aqi` field is US-EPA based and is deliberately
+ * ignored).
  *
- * WAQI's free token takes ~2 minutes to get at https://aqicn.org/api/ .
- * Without a token this module returns null and the app transparently
- * falls back to the CAMS model estimate, clearly labelled in the UI.
+ * Two sources, in priority order:
+ *   1. data.gov.in CPCB CAAQMS feed (src/lib/cpcb-server.ts) — the official
+ *      CPCB publication, keyless by default, monitor pinned by geocoded
+ *      coordinates within 25 km, official city average beyond it.
+ *   2. WAQI (aqicn.org) nearest-monitor feed — optional, only when a token
+ *      is configured (WAQI_API_KEY / AQICN_API_KEY / WAQI_TOKEN); free
+ *      token takes ~2 minutes to get at https://aqicn.org/api/
+ *
+ * Without any source the app transparently falls back to the CAMS model
+ * estimate, clearly labelled in the UI.
  */
 
 import { computeAqi, categoryFor, type PollutantKey } from './aqi'
+import { officialForCoords } from './cpcb-server'
+import { beyondCpcbIndex, type OfficialAqi } from './cpcb'
 
 const TOKEN_KEYS = ['WAQI_API_KEY', 'AQICN_API_KEY', 'WAQI_TOKEN'] as const
 
@@ -93,16 +101,7 @@ export function normalizeCo(raw: number | null | undefined): number | null {
 }
 
 /** CPCB index range check — true when a raw concentration passes the last breakpoint. */
-export function beyondCpcbIndex(pollutants: Partial<Record<PollutantKey, number>>): boolean {
-  const caps: Partial<Record<PollutantKey, number>> = {
-    pm25: 500, pm10: 800, no2: 1000, so2: 3200, co: 60, o3: 1500, nh3: 2400,
-  }
-  return (Object.keys(caps) as PollutantKey[]).some((k) => {
-    const v = pollutants[k]
-    const cap = caps[k]
-    return v != null && cap != null && v > cap
-  })
-}
+export { beyondCpcbIndex } from './cpcb'
 
 // ------------------------------------------------------------------ fetch
 
@@ -156,10 +155,46 @@ export function parseWaqi(json: WaqiResponse, lat: number, lon: number): Station
 }
 
 /**
- * Nearest-station CPCB reading. Returns null when no token is set, the feed
- * fails, or no usable monitor reading exists — callers fall back to the model.
+ * Official CPCB snapshot → StationReading (the contract air-data-core merges).
+ * Pure and testable.
+ */
+export function officialToReading(official: OfficialAqi): StationReading {
+  const pollutants: Partial<Record<PollutantKey, number>> = {}
+  const subIndices: Partial<Record<PollutantKey, number>> = {}
+  for (const p of official.pollutants) {
+    pollutants[p.key] = p.avg
+    if (p.subIndex != null) subIndices[p.key] = p.subIndex
+  }
+  return {
+    aqi: official.aqi,
+    category: categoryFor(official.aqi),
+    dominant: official.dominantKey ? { key: official.dominantKey, name: official.dominant ?? official.dominantKey.toUpperCase() } : null,
+    pollutants,
+    subIndices,
+    beyondIndex: beyondCpcbIndex(pollutants),
+    stationName: official.station,
+    attribution: `CPCB CAAQMS · data.gov.in${official.stationKm != null ? ` · ${official.stationKm} km` : ''}`,
+    observedAt: official.updatedAt,
+  }
+}
+
+/**
+ * Nearest-station CPCB reading — data.gov.in CPCB feed first (keyless,
+ * official publication), WAQI token feed as fallback. Returns null when no
+ * usable monitor reading exists — callers fall back to the model.
  */
 export async function fetchNearestStation(lat: number, lon: number): Promise<StationReading | null> {
+  try {
+    const official = await officialForCoords(lat, lon)
+    if (official) return officialToReading(official)
+  } catch { /* fail-soft — WAQI / model still cover the point */ }
+  return fetchWaqiStation(lat, lon)
+}
+
+/**
+ * WAQI nearest-station CPCB reading (fallback source; requires a token).
+ */
+export async function fetchWaqiStation(lat: number, lon: number): Promise<StationReading | null> {
   const token = stationToken()
   if (!token) return null
 

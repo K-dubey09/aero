@@ -14,6 +14,8 @@ import {
   type PollutantKey, type CityDef,
 } from './aqi'
 import { fetchNearestStation, beyondCpcbIndex } from './air-station'
+import { getCpcbFeed } from './cpcb-server'
+import { cityAverageAqi, feedCityName, type OfficialAqi } from './cpcb'
 
 // ------------------------------------------------------------------ cache
 
@@ -97,6 +99,10 @@ export interface CompareRow {
   id: string; name: string; region: string; lat: number; lon: number
   aqi: number; category: { label: string; hex: string }
   dominant: string | null; pm25: number | null; pm10: number | null
+  /** 'cpcb-ground' when an official monitor value exists for this city */
+  aqiSource?: 'cpcb-ground' | 'model'
+  /** the CAMS model-grid value alone (shown for transparency) */
+  modelAqi?: number
 }
 
 export interface GeoResult {
@@ -540,6 +546,9 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
   )
   const list: OpenMeteoAirResponse[] = Array.isArray(json) ? json : [json]
 
+  // official CPCB ground values per feed city (one cached feed pull covers all rows)
+  const feed = await getCpcbFeed().catch(() => null)
+
   const rows: CompareRow[] = cities.map((city, i) => {
     const cur = list[i]?.current ?? {}
     const readings: Partial<Record<PollutantKey, number>> = {}
@@ -547,8 +556,18 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
       const v = cur[field]
       if (typeof v === 'number' && Number.isFinite(v)) readings[key] = normalize(key, v)
     }
-    const { aqi, dominant } = computeAqi(readings)
+    const { aqi: modelAqi, dominant: modelDominant } = computeAqi(readings)
+
+    let official: OfficialAqi | null = null
+    if (feed) {
+      const feedCity = feedCityName(city.id, city.name)
+      const cityRows = feed.records.filter((r) => r.city.toLowerCase() === feedCity.toLowerCase())
+      if (cityRows.length) official = cityAverageAqi(cityRows, feedCity, cityRows[0].state)
+    }
+
+    const aqi = official ? official.aqi : modelAqi
     const cat = categoryFor(aqi)
+    const byPollutant = new Map(official?.pollutants.map((p) => [p.key, p.avg]) ?? [])
     return {
       id: city.id,
       name: city.name,
@@ -557,9 +576,11 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
       lon: city.lon,
       aqi,
       category: { label: cat.label, hex: cat.hex },
-      dominant: dominant ? POLLUTANT_META[dominant].name : null,
-      pm25: readings.pm25 ?? null,
-      pm10: readings.pm10 ?? null,
+      dominant: official ? official.dominant : (modelDominant ? POLLUTANT_META[modelDominant].name : null),
+      pm25: byPollutant.get('pm25') ?? (readings.pm25 ?? null),
+      pm10: byPollutant.get('pm10') ?? (readings.pm10 ?? null),
+      aqiSource: official ? 'cpcb-ground' : 'model',
+      modelAqi,
     }
   })
 
