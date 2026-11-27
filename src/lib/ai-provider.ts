@@ -23,6 +23,8 @@ import {
   parseGeminiSse,
   geminiThinkingConfig,
   rankGeminiModels,
+  finishReasonOf,
+  MIN_ANSWER_CHARS,
   type AiMessage,
 } from './gemini'
 import {
@@ -202,7 +204,10 @@ function geminiBody(
 ) {
   const generationConfig: Record<string, unknown> = {
     temperature: opts.temperature ?? 0.7,
-    maxOutputTokens: opts.maxTokens ?? 1024,
+    // Thinking models spend from this same budget on reasoning before the
+    // answer starts — a small cap makes replies die after 1-2 words. 2048
+    // leaves room for thinking plus a full answer on every plan.
+    maxOutputTokens: opts.maxTokens ?? 2048,
   }
   if (opts.json) generationConfig.responseMimeType = 'application/json'
   const thinking = withThinking ? geminiThinkingConfig(model) : null
@@ -355,6 +360,13 @@ async function geminiCall(
           const json = await geminiFetch(model, 'generateContent', body, key, AbortSignal.timeout(timeoutMs))
           const text = extractGeminiText(json)
           if (text.trim()) {
+            // thinking spent the budget before the answer started — this
+            // candidate's cap is unusable, retry without thinking / next model
+            if (finishReasonOf(json) === 'MAX_TOKENS' && text.trim().length < MIN_ANSWER_CHARS) {
+              lastErr = new Error(`Gemini hit the token cap during thinking on ${model} — answer never started`)
+              if (withThinking) continue
+              break
+            }
             stickyModel = model
             fatalFailure = null // a success proves the earlier fatal verdict is stale
             reportGeminiSuccess() // clears any transient quota cooldown
@@ -427,6 +439,8 @@ async function* geminiStream(
           const decoder = new TextDecoder()
           let buffer = ''
           let any = false
+          let finishReason: string | null = null
+          let answerChars = 0
           for (;;) {
             const { done, value } = await reader.read()
             if (done) break
@@ -434,16 +448,28 @@ async function* geminiStream(
             const { payloads, rest } = parseGeminiSse(buffer)
             buffer = rest
             for (const p of payloads) {
+              const fr = finishReasonOf(p)
+              if (fr) finishReason = fr
               const text = extractGeminiText(p)
               if (text) {
                 any = true
+                answerChars += text.trim().length
                 yield text
               }
             }
           }
           const tail = extractGeminiText(parseGeminiSse(buffer + '\n\n').payloads[0] ?? [])
-          if (tail) yield tail
+          if (tail) {
+            answerChars += tail.trim().length
+            yield tail
+          }
           if (!any) throw new Error('Empty Gemini stream')
+          // the stream closed cleanly but the budget ran out during thinking —
+          // the "answer" the user saw is 1-2 orphan words. Surface it as a
+          // failure so the caller completes the reply instead of leaving it.
+          if (finishReason === 'MAX_TOKENS' && answerChars < MIN_ANSWER_CHARS) {
+            throw new Error('Gemini hit the token cap during thinking — answer never started')
+          }
           stickyModel = model
           fatalFailure = null // a success proves the earlier fatal verdict is stale
           reportGeminiSuccess() // clears any transient quota cooldown

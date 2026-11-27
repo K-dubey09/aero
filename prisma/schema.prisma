@@ -107,9 +107,13 @@ model SavedLocation {
 
 /// Telegram bot chat — the queryable air assistant inside Telegram.
 /// One row per chat (private chat or group); preferences are editable
-/// directly from the chat (/alerts, /threshold, /location).
+/// directly from the chat (/alerts, /threshold, /location) AND from the web
+/// app (Telegram section in the alerts menu) — both directions write here.
+/// `userId` links the chat to an AeroGuard account via the "Connect
+/// Telegram" deep-link flow; standalone (unlinked) chats stay supported.
 model TelegramChat {
   chatId        String   @id // Telegram chat id (can exceed int32 → keep TEXT)
+  userId        String?  // linked AeroGuard account (null = standalone chat)
   username      String?  // @handle at first contact
   firstName     String?
   alertsEnabled Boolean  @default(false)
@@ -121,4 +125,20 @@ model TelegramChat {
   createdAt     DateTime @default(now())
   updatedAt     String // ISO timestamp (see DataCache note)
   lastSeenAt    String // ISO timestamp
+
+  @@index([userId])
+}
+
+/// One-time deep-link codes for "Connect Telegram": the web app mints a
+/// short-lived code bound to the signed-in account, the user presses START
+/// on t.me/<bot>?start=<code>, and the webhook consumes it to bind the chat.
+model TelegramLink {
+  code      String   @id // 8-char unambiguous code (A-Z, 2-9)
+  userId    String // account the code belongs to
+  chatId    String? // filled when the code is consumed
+  createdAt String
+  expiresAt String // ISO timestamp — codes live 15 minutes
+  usedAt    String? // ISO timestamp once consumed
+
+  @@index([userId])
 }

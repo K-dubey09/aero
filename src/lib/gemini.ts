@@ -10,10 +10,19 @@
  *  - geminiThinkingConfig()  per-generation thinking configuration
  */
 
+/**
+ * Answers shorter than this when the stream/completion ends are treated as
+ * "the thinking consumed the budget before the answer started" — callers
+ * retry or fall back instead of showing a 1-2 word orphan bubble.
+ */
+export const MIN_ANSWER_CHARS = 40
+
 export interface AiMessage { role: string; content: string }
 
 export interface GeminiPart {
   text?: string
+  /** true on thinking-model reasoning summaries — never shown to the user */
+  thought?: boolean
   /** multimodal payloads pass through untouched, e.g. { inline_data: { mime_type, data } } */
   [key: string]: unknown
 }
@@ -60,22 +69,42 @@ export function toGeminiContents(messages: AiMessage[]): {
   return { system, contents }
 }
 
-/** Pull the joined text out of one generateContent response object. */
+/**
+ * Pull the joined ANSWER text out of one generateContent response object.
+ *
+ * Thinking models emit their reasoning as extra parts marked `thought: true`
+ * (summaries) before/alongside the answer. Those are internal reasoning —
+ * they must never surface as reply text, and counting them as output makes
+ * small token budgets look "cut after 1-2 words". Only real answer parts
+ * are joined here.
+ */
 export function extractGeminiText(json: unknown): string {
   const j = json as {
     candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> }
+      content?: { parts?: Array<GeminiPart> }
       finishReason?: string
     }>
     promptFeedback?: { blockReason?: string }
   }
   const cand = j.candidates?.[0]
   const parts = cand?.content?.parts ?? []
-  const text = parts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('')
+  const text = parts
+    .filter((p) => typeof p?.text === 'string' && p.thought !== true)
+    .map((p) => p.text as string)
+    .join('')
   if (!text.trim() && j.promptFeedback?.blockReason) {
     throw new Error(`Gemini blocked the response (${j.promptFeedback.blockReason})`)
   }
   return text
+}
+
+/**
+ * The candidate's finishReason ('STOP', 'MAX_TOKENS', 'SAFETY', …) — used to
+ * detect a token budget exhausted by thinking before the real answer started.
+ */
+export function finishReasonOf(json: unknown): string | null {
+  const j = json as { candidates?: Array<{ finishReason?: string }> }
+  return j.candidates?.[0]?.finishReason ?? null
 }
 
 /**

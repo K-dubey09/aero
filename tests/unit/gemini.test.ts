@@ -3,10 +3,12 @@ import assert from 'node:assert/strict'
 import {
   toGeminiContents,
   extractGeminiText,
+  finishReasonOf,
   parseGeminiSse,
   extractJson,
   rankGeminiModels,
   geminiThinkingConfig,
+  MIN_ANSWER_CHARS,
 } from '../../src/lib/gemini'
 
 test('toGeminiContents maps leading assistant turns into the system instruction', () => {
@@ -73,6 +75,39 @@ test('extractGeminiText throws on provider-side blocks', () => {
     () => extractGeminiText({ promptFeedback: { blockReason: 'SAFETY' } }),
     /blocked/,
   )
+})
+
+test('extractGeminiText never surfaces thinking summaries as answer text', () => {
+  // thinking models stream reasoning parts marked thought:true before the
+  // real answer — those must not leak into the reply (the "cut after 1-2
+  // words" bug) even when they are the only parts of a chunk
+  const thoughtOnly = extractGeminiText({
+    candidates: [{ content: { parts: [{ text: 'Let me reason about PM2.5...', thought: true }] } }],
+  })
+  assert.equal(thoughtOnly, '')
+  const mixed = extractGeminiText({
+    candidates: [{
+      content: {
+        parts: [
+          { text: 'Reasoning step...', thought: true },
+          { text: 'AQI is ' },
+          { text: '305 today.' },
+        ],
+      },
+    }],
+  })
+  assert.equal(mixed, 'AQI is 305 today.')
+})
+
+test('finishReasonOf reads the candidate verdict for budget-exhaustion detection', () => {
+  assert.equal(finishReasonOf({ candidates: [{ finishReason: 'MAX_TOKENS' }] }), 'MAX_TOKENS')
+  assert.equal(finishReasonOf({ candidates: [{ finishReason: 'STOP' }] }), 'STOP')
+  assert.equal(finishReasonOf({}), null)
+})
+
+test('MIN_ANSWER_CHARS flags orphan answers while letting normal short replies pass', () => {
+  assert.equal(MIN_ANSWER_CHARS >= 20, true)
+  assert.equal(MIN_ANSWER_CHARS < 100, true)
 })
 
 test('parseGeminiSse splits frames and keeps the partial tail', () => {

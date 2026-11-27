@@ -257,7 +257,8 @@ export function ensureSchema(): Promise<void> {
       await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "AlertChannel_userId_idx" ON "AlertChannel"("userId")`)
 
       // v3.6 — Telegram bot chats: the queryable air assistant. One row per
-      // chat; alert preferences are edited straight from the chat commands.
+      // chat; alert preferences are edited straight from the chat commands
+      // AND mirrored from the web app (bidirectional sync).
       await db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "TelegramChat" (
            "chatId"        TEXT     NOT NULL PRIMARY KEY,
@@ -275,12 +276,34 @@ export function ensureSchema(): Promise<void> {
          )`,
       )
 
+      // v3.7 — "Connect Telegram" deep-link flow: chats can be bound to an
+      // AeroGuard account (alerts + preferences sync both ways).
+      await db.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "TelegramLink" (
+           "code"      TEXT     NOT NULL PRIMARY KEY,
+           "userId"    TEXT     NOT NULL,
+           "chatId"    TEXT,
+           "createdAt" TEXT     NOT NULL,
+           "expiresAt" TEXT     NOT NULL,
+           "usedAt"    TEXT
+         )`,
+      )
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "TelegramLink_userId_idx" ON "TelegramLink"("userId")`)
+
       // upgrade: AlertLog rows created before v3.2 have no "kind" column
       try {
         await db.$executeRawUnsafe(`ALTER TABLE "AlertLog" ADD COLUMN "kind" TEXT NOT NULL DEFAULT 'threshold'`)
       } catch {
         /* column already exists — expected on upgraded databases */
       }
+
+      // upgrade: TelegramChat rows created before v3.7 have no account link
+      try {
+        await db.$executeRawUnsafe(`ALTER TABLE "TelegramChat" ADD COLUMN "userId" TEXT`)
+      } catch {
+        /* column already exists — expected on upgraded databases */
+      }
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "TelegramChat_userId_idx" ON "TelegramChat"("userId")`)
 
       // upgrade: databases created before v3.3 hold these tables with
       // INTEGER/BIGINT-declared epoch columns — on libSQL/Turso the Hrana

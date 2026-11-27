@@ -5,6 +5,7 @@ import { readAiEntry, writeAiEntry, aiCacheScope } from '@/lib/ai-store'
 import { AI_LIMITS, rateLimitGlobal, subjectKey } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 import { nlpReply, type NlpContext } from '@/lib/nlp-chat'
+import { MIN_ANSWER_CHARS } from '@/lib/gemini'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -219,7 +220,7 @@ export async function POST(req: NextRequest) {
         // resolve the negotiated model so the chip shows what really answers
         const model = info.provider === 'gemini' ? (await resolvedGeminiModel()) || info.model : info.model
         send({ type: 'meta', provider: info.provider, model, live: info.live })
-        for await (const delta of aiChatStream(messages, { temperature: 0.7, maxTokens: 700 })) {
+        for await (const delta of aiChatStream(messages, { temperature: 0.7, maxTokens: 2048 })) {
           const clean = stripMarkdown(delta)
           if (!clean) continue
           full += clean
@@ -227,6 +228,13 @@ export async function POST(req: NextRequest) {
           send({ type: 'delta', text: clean })
         }
         if (streamed === 0) throw new Error('Empty stream')
+        // thinking models can burn the whole token budget during reasoning —
+        // the visible result is 1-2 orphan words. Treat that as a failure so
+        // the catch completes the answer with the grounded NLP copilot
+        // instead of leaving a bubble that dies mid-thought.
+        if (streamed < MIN_ANSWER_CHARS) {
+          throw new Error('Answer was cut before it started (model token budget)')
+        }
         // remember the finished answer — identical first-turn questions get it
         // instantly from memory on this instance and from SQLite everywhere else
         if (chatCacheKey && full.trim()) {
@@ -245,6 +253,10 @@ export async function POST(req: NextRequest) {
             void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
           }
           send({ type: 'delta', text: reply })
+        } else if (streamed < MIN_ANSWER_CHARS) {
+          // orphan 1-2 word bubble — append the real grounded answer below it
+          const reply = smartFallback(messages, ctx)
+          send({ type: 'delta', text: `\n\n${reply}` })
         } else {
           send({ type: 'delta', text: '\n\n(Connection dipped mid-answer — check the dashboard for the latest numbers.)' })
         }

@@ -150,7 +150,7 @@ export async function resolveBriefing(input: BriefingInput): Promise<BriefingRes
               { role: 'assistant', content: `DATA BLOCK:\n${dataBlock(input)}` },
               { role: 'user', content: 'Generate the daily air briefing now.' },
             ],
-            { temperature: 0.7, maxTokens: 700 },
+            { temperature: 0.7, maxTokens: 1600 }, // thinking models reason out of this budget first
           )
         ).trim()
         if (!text) throw new Error('Empty completion')

@@ -1,20 +1,35 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
-import { Bell, BellRing, MessageSquare, Smartphone } from 'lucide-react'
+import { Bell, BellRing, CheckCircle2, Send, Smartphone } from 'lucide-react'
 import { toast } from 'sonner'
 import { categoryFor } from '@/lib/aqi'
 import { enablePush, disablePush, pushStatus, testPush, type PushStatus } from '@/lib/push-client'
 import type { AlertConfig } from '@/lib/airq-client'
 
-interface ChannelRow {
-  id: string
-  kind: 'telegram'
-  masked: string
+interface TgLinked {
+  chatIdMasked: string
+  username: string | null
+  firstName: string | null
+  alertsEnabled: boolean
+  threshold: number
+  locLabel: string | null
+}
+
+interface TgStatus {
+  bot: { configured: boolean; username: string | null }
+  webhook: { ok: boolean; detail?: string } | null
+  linked: TgLinked | null
+}
+
+interface TgConnect {
+  url: string
+  botUsername: string
+  code: string
 }
 
 interface Props {
@@ -22,7 +37,7 @@ interface Props {
   onChange: (cfg: AlertConfig) => void
   currentAqi: number | null
   locationName: string
-  /** signed-in account (backup channels are per-account) */
+  /** signed-in account (the Telegram link is per-account) */
   user?: boolean
 }
 
@@ -30,11 +45,12 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
   const [threshold, setThreshold] = useState(String(config.threshold))
   const [push, setPush] = useState<PushStatus | null>(null)
   const [pushBusy, setPushBusy] = useState(false)
-  const [channels, setChannels] = useState<ChannelRow[] | null>(null)
-  const [channelEnv, setChannelEnv] = useState<{ telegram: boolean } | null>(null)
-  const [channelKind, setChannelKind] = useState<'telegram'>('telegram')
-  const [channelTarget, setChannelTarget] = useState('')
-  const [channelBusy, setChannelBusy] = useState(false)
+  const [tg, setTg] = useState<TgStatus | null>(null)
+  const [tgBusy, setTgBusy] = useState(false)
+  const [connecting, setConnecting] = useState<TgConnect | null>(null)
+  const [tgThreshold, setTgThreshold] = useState('')
+  const [tgLocation, setTgLocation] = useState('')
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const cat = categoryFor(config.threshold)
 
   const loadStatus = async () => {
@@ -45,43 +61,130 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
     }
   }
 
-  const loadChannels = useCallback(async () => {
-    if (!user) return
+  const loadTg = useCallback(async (): Promise<TgStatus | null> => {
     try {
-      const res = await fetch('/api/channels', { cache: 'no-store' })
-      if (!res.ok) return
-      const json = (await res.json()) as { channels?: ChannelRow[]; env?: { telegram: boolean } }
-      setChannels(json.channels ?? [])
-      setChannelEnv(json.env ?? null)
+      const res = await fetch('/api/telegram/link', { cache: 'no-store' })
+      if (!res.ok) return null
+      const json = (await res.json()) as TgStatus
+      setTg(json)
+      if (json.linked) {
+        setTgThreshold(String(json.linked.threshold))
+        setTgLocation(json.linked.locLabel ?? '')
+      }
+      return json
     } catch {
-      /* best-effort */
+      return null
     }
-  }, [user])
+  }, [])
 
-  useEffect(() => {
-    void loadChannels()
-  }, [loadChannels])
+  const stopPoll = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current)
+      pollRef.current = null
+    }
+  }, [])
 
-  const saveChannel = async () => {
-    setChannelBusy(true)
-    try {
-      const res = await fetch('/api/channels', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: channelKind, target: channelTarget.trim() }),
-      })
-      const json = (await res.json()) as { ok?: boolean; error?: string }
-      if (!res.ok || !json.ok) {
-        toast.error(json.error ?? 'Could not save the channel.')
+  /** While the user presses START in Telegram, poll until the webhook binds the chat. */
+  const startPoll = useCallback(() => {
+    stopPoll()
+    let tries = 0
+    pollRef.current = setInterval(async () => {
+      tries += 1
+      if (tries > 60) {
+        stopPoll()
+        setConnecting(null)
+        toast.error('Connection timed out — press Connect and START again.')
         return
       }
-      toast.success('Telegram backup channel saved (encrypted).')
-      setChannelTarget('')
-      void loadChannels()
+      const json = await loadTg()
+      if (json?.linked) {
+        stopPoll()
+        setConnecting(null)
+        toast.success('Telegram connected — alert settings now sync both ways.')
+      }
+    }, 3000)
+  }, [loadTg, stopPoll])
+
+  useEffect(() => () => stopPoll(), [stopPoll])
+
+  const connectTg = async () => {
+    setTgBusy(true)
+    try {
+      const res = await fetch('/api/telegram/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'connect' }),
+      })
+      const json = (await res.json()) as { ok?: boolean; url?: string; code?: string; botUsername?: string; error?: string; webhook?: { ok: boolean; detail?: string } }
+      if (!res.ok || !json.ok || !json.url || !json.code) {
+        toast.error(json.error ?? 'Could not start the Telegram connection.')
+        return
+      }
+      if (json.webhook && !json.webhook.ok) {
+        toast.warning(`Webhook registration issue: ${json.webhook.detail ?? 'unknown'}`, { duration: 6000 })
+      }
+      setConnecting({ url: json.url, code: json.code, botUsername: json.botUsername ?? '' })
+      window.open(json.url, '_blank', 'noopener')
+      startPoll()
     } catch {
-      toast.error('Could not save the channel.')
+      toast.error('Could not start the Telegram connection.')
     } finally {
-      setChannelBusy(false)
+      setTgBusy(false)
+    }
+  }
+
+  const testTg = async () => {
+    setTgBusy(true)
+    try {
+      const res = await fetch('/api/telegram/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'test' }),
+      })
+      const json = (await res.json()) as { ok?: boolean; detail?: string; error?: string }
+      if (!res.ok || !json.ok) toast.error(json.error ?? 'Test message failed.')
+      else toast.success(json.detail ?? 'Test message sent — check Telegram.')
+    } catch {
+      toast.error('Test message failed.')
+    } finally {
+      setTgBusy(false)
+    }
+  }
+
+  const patchTg = async (patch: { alertsEnabled?: boolean; threshold?: number; location?: string }) => {
+    setTgBusy(true)
+    try {
+      const res = await fetch('/api/telegram/link', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+      const json = (await res.json()) as { ok?: boolean; linked?: TgLinked | null; error?: string }
+      if (!res.ok || !json.ok) {
+        toast.error(json.error ?? 'Could not update Telegram settings.')
+        return
+      }
+      await loadTg()
+      toast.success('Telegram settings updated — the chat is in sync.')
+    } catch {
+      toast.error('Could not update Telegram settings.')
+    } finally {
+      setTgBusy(false)
+    }
+  }
+
+  const disconnectTg = async () => {
+    setTgBusy(true)
+    try {
+      const res = await fetch('/api/telegram/link', { method: 'DELETE' })
+      if (!res.ok) {
+        toast.error('Could not disconnect — try again.')
+        return
+      }
+      toast.success('Telegram disconnected from your account.')
+      await loadTg()
+    } finally {
+      setTgBusy(false)
     }
   }
 
@@ -137,8 +240,11 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
     }
   }
 
+  const tgLinked = tg?.linked ?? null
+  const botLink = tg?.bot.username ? `https://t.me/${tg.bot.username}` : null
+
   return (
-    <Popover onOpenChange={(open) => { if (open) { void loadStatus(); void loadChannels() } }}>
+    <Popover onOpenChange={(open) => { if (open) { void loadStatus(); void loadTg() } else { stopPoll(); setConnecting(null) } }}>
       <PopoverTrigger asChild>
         <Button variant="outline" size="icon" className="h-9 w-9 relative" aria-label="Air quality alerts">
           {config.enabled ? <BellRing className="h-4 w-4 text-primary" aria-hidden /> : <Bell className="h-4 w-4" aria-hidden />}
@@ -223,71 +329,138 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
           )}
         </div>
 
-        {/* ---- backup channel (Telegram) — fires when no browser is reachable ---- */}
+        {/* ---- Telegram assistant — queryable bot + browser-closed alerts ---- */}
         <div className="mt-4 border-t pt-3">
           <div className="flex items-center justify-between mb-1">
             <div className="flex items-center gap-2">
-              <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
-              <p className="text-xs font-semibold">Backup channel</p>
+              <Send className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+              <p className="text-xs font-semibold">Telegram assistant</p>
             </div>
-            {channelEnv && channelEnv.telegram ? (
-              <span className="text-[10px] text-primary">server channel active</span>
-            ) : null}
+            {tgLinked && (
+              <span className="flex items-center gap-1 text-[10px] text-primary">
+                <CheckCircle2 className="h-3 w-3" aria-hidden /> connected
+              </span>
+            )}
           </div>
-          <p className="text-[11px] text-muted-foreground leading-snug mb-2">
-            When no subscribed device can be reached, threshold alerts fall back to Telegram. Sign in to save yours.
-          </p>
-          {user ? (
+
+          {!tgLinked ? (
             <>
-              {(channels?.length ?? 0) > 0 && (
-                <div className="mb-2 space-y-1">
-                  {(channels ?? []).map((c) => (
-                    <div key={c.id} className="flex items-center justify-between rounded-md border px-2 py-1 text-xs">
-                      <span className="capitalize">{c.kind} · <span className="mono">{c.masked}</span></span>
-                      <button
-                        className="text-muted-foreground hover:text-destructive"
-                        onClick={async () => {
-                          await fetch(`/api/channels?id=${c.id}`, { method: 'DELETE' })
-                          void loadChannels()
-                          toast.success('Telegram channel removed.')
-                        }}
-                        aria-label={`Remove ${c.kind} channel`}
-                      >
-                        remove
-                      </button>
+              <p className="text-[11px] text-muted-foreground leading-snug mb-2">
+                Ask air-quality questions in Telegram (English, Hindi, Hinglish), get threshold + predictive alerts and the Sunday report — even with the app closed. Alert settings sync both ways.
+              </p>
+              {user ? (
+                connecting ? (
+                  <div className="space-y-2">
+                    <p className="text-[11px] leading-snug">
+                      Press <span className="font-semibold">START</span> in the Telegram window that just opened — the link completes automatically.
+                    </p>
+                    <div className="rounded-md border px-2 py-1.5 text-center">
+                      <p className="text-[10px] text-muted-foreground">manual fallback code</p>
+                      <p className="mono text-sm font-semibold tracking-widest select-all">{connecting.code}</p>
+                      <p className="text-[10px] text-muted-foreground">send it as /start {connecting.code} to @{connecting.botUsername}</p>
                     </div>
-                  ))}
-                </div>
+                    <div className="flex gap-1.5">
+                      <Button variant="outline" size="sm" className="h-7 flex-1 text-xs" onClick={() => window.open(connecting.url, '_blank', 'noopener')}>
+                        Open Telegram
+                      </Button>
+                      <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => { stopPoll(); setConnecting(null) }}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button
+                    size="sm"
+                    className="h-8 w-full text-xs"
+                    onClick={connectTg}
+                    disabled={tgBusy || !tg?.bot.configured}
+                  >
+                    {tg?.bot.configured ? 'Connect Telegram' : 'Bot not configured on server'}
+                  </Button>
+                )
+              ) : (
+                <p className="text-[11px] text-muted-foreground leading-snug">
+                  Sign in to link the bot to your account. Not signed in but curious?{' '}
+                  {botLink ? (
+                    <a className="text-primary underline underline-offset-2" href={botLink} target="_blank" rel="noopener noreferrer">
+                      Talk to the bot directly
+                    </a>
+                  ) : (
+                    'the bot answers anyone who messages it.'
+                  )}
+                </p>
               )}
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={channelKind}
-                  onChange={(e) => setChannelKind(e.target.value as 'telegram')}
-                  className="h-7 rounded-md border bg-background px-1.5 text-xs"
-                  aria-label="Backup channel type"
-                >
-                  <option value="telegram">Telegram</option>
-                </select>
-                <Input
-                  value={channelTarget}
-                  onChange={(e) => setChannelTarget(e.target.value)}
-                  placeholder="numeric chat id (@userinfobot)"
-                  className="h-7 flex-1 text-xs mono"
-                  inputMode="text"
+            </>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium">
+                  {tgLinked.username ? `@${tgLinked.username}` : tgLinked.firstName ?? 'This chat'} · <span className="mono">{tgLinked.chatIdMasked}</span>
+                </span>
+                <button className="text-muted-foreground hover:text-destructive underline underline-offset-2" onClick={disconnectTg} disabled={tgBusy}>
+                  disconnect
+                </button>
+              </div>
+
+              <label className="flex items-center justify-between text-sm">
+                <span>Alerts in Telegram</span>
+                <Switch
+                  checked={tgLinked.alertsEnabled}
+                  disabled={tgBusy}
+                  onCheckedChange={(on) => patchTg({ alertsEnabled: on })}
+                  aria-label="Toggle Telegram alerts"
                 />
+              </label>
+
+              <div className="flex items-center gap-1.5">
+                <div className="flex-1">
+                  <label className="text-[10px] font-medium text-muted-foreground" htmlFor="tg-threshold">Telegram threshold</label>
+                  <Input
+                    id="tg-threshold"
+                    value={tgThreshold}
+                    onChange={(e) => setTgThreshold(e.target.value.replace(/[^0-9]/g, ''))}
+                    onBlur={() => {
+                      const n = Number(tgThreshold)
+                      if (Number.isFinite(n) && n >= 30 && n <= 480 && n !== tgLinked.threshold) patchTg({ threshold: n })
+                    }}
+                    inputMode="numeric"
+                    className="h-7 w-20 mono text-xs"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="text-[10px] font-medium text-muted-foreground" htmlFor="tg-location">Home area</label>
+                  <Input
+                    id="tg-location"
+                    value={tgLocation}
+                    onChange={(e) => setTgLocation(e.target.value)}
+                    placeholder={tgLinked.locLabel ?? 'e.g. Ghaziabad'}
+                    className="h-7 text-xs"
+                  />
+                </div>
                 <Button
                   variant="outline"
                   size="sm"
                   className="h-7 px-2 text-xs"
-                  disabled={channelBusy || !channelTarget.trim()}
-                  onClick={saveChannel}
+                  disabled={tgBusy || !tgLocation.trim() || tgLocation === (tgLinked.locLabel ?? '')}
+                  onClick={() => patchTg({ location: tgLocation.trim() })}
                 >
-                  Save
+                  Set
                 </Button>
               </div>
-            </>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">Sign in to attach a Telegram chat for browser-closed alerts.</p>
+
+              <p className="text-[10px] text-muted-foreground leading-snug">
+                Changes apply to the chat instantly — and /alerts, /threshold, /location inside Telegram update this panel too.
+              </p>
+              <Button variant="outline" size="sm" className="h-7 w-full text-xs" onClick={testTg} disabled={tgBusy}>
+                Send test message
+              </Button>
+            </div>
+          )}
+
+          {tg?.webhook && !tg.webhook.ok && (
+            <p className="mt-2 text-[10px] text-amber-600 dark:text-amber-400 leading-snug">
+              Webhook: {tg.webhook.detail ?? 'not registered'} — the bot self-heals within a minute; reconnect to retry now.
+            </p>
           )}
         </div>
       </PopoverContent>

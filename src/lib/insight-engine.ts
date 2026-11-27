@@ -270,7 +270,7 @@ export async function resolveInsight(body: InsightBody): Promise<ResolvedInsight
         const raw = await aiChatText(messages, {
           json: true,
           temperature: 0.6,
-          maxTokens: 800,
+          maxTokens: 2048, // thinking models reason out of this budget first
           onMeta: (m) => { model = m.model },
         })
         const parsed = extractJson<Partial<InsightResult>>(raw)

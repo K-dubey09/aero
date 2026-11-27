@@ -33,23 +33,39 @@ import { getAirQuality } from './data-store'
 import { aiChatText, aiProviderInfo, type AiMessage } from './ai-provider'
 import { nlpReply } from './nlp-chat'
 import { sendTelegramText } from './messaging'
+import { decryptField, encryptField } from './crypto'
 
 /* ------------------------------------------------------------ webhook config */
 
-/** Public base URL of this deployment (for the webhook registration). */
-export function appBaseUrl(): string {
+/**
+ * Public base URL of this deployment (for the webhook registration).
+ *
+ * Resolution order:
+ *   1. TELEGRAM_WEBHOOK_URL — optional explicit override
+ *   2. the actual request origin (passed by routes that serve a user —
+ *      makes preview deployments register their own webhook)
+ *   3. VERCEL_PROJECT_PRODUCTION_URL / VERCEL_URL — injected by Vercel on
+ *      every deployment automatically, so no manual env var is needed
+ *   4. NEXT_PUBLIC_APP_URL — self-hosted override
+ *   5. the production deployment (last-resort constant)
+ */
+export function appBaseUrl(originOverride?: string): string {
   const explicit = process.env.TELEGRAM_WEBHOOK_URL?.trim()
   if (explicit) return explicit.replace(/\/+$/, '')
+  if (originOverride && /^https?:\/\//i.test(originOverride)) {
+    return originOverride.replace(/\/+$/, '')
+  }
   const fromVercel = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+    process.env.VERCEL_URL?.trim() ||
     process.env.NEXT_PUBLIC_APP_URL?.trim()
   if (fromVercel) {
     return (fromVercel.startsWith('http') ? fromVercel : `https://${fromVercel}`).replace(/\/+$/, '')
   }
-  return 'https://nitra-2026.vercel.app'
+  return 'https://h2-s-air-mitra-2026.vercel.app'
 }
 
-export function telegramWebhookEndpoint(): string {
-  return `${appBaseUrl()}/api/telegram/webhook`
+export function telegramWebhookEndpoint(originOverride?: string): string {
+  return `${appBaseUrl(originOverride)}/api/telegram/webhook`
 }
 
 export function telegramBotConfigured(): boolean {
@@ -62,11 +78,11 @@ let ensuredAt = 0
  * Registers the webhook with Telegram (idempotent; refreshed daily). Never
  * throws — a Telegram outage must not take /health down.
  */
-export async function ensureTelegramWebhook(force = false): Promise<{ ok: boolean; detail?: string }> {
+export async function ensureTelegramWebhook(force = false, originOverride?: string): Promise<{ ok: boolean; detail?: string }> {
   const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
   if (!token) return { ok: false, detail: 'TELEGRAM_BOT_TOKEN missing' }
   if (!force && Date.now() - ensuredAt < 24 * 60 * 60_000) return { ok: true, detail: 'recent' }
-  const url = telegramWebhookEndpoint()
+  const url = telegramWebhookEndpoint(originOverride)
   const secret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || undefined
   try {
     const info = await tgApi(token, 'getWebhookInfo', {}, 8000)
@@ -97,6 +113,28 @@ async function tgApi(token: string, method: string, body: Record<string, unknown
   })
   if (!res.ok) throw new Error(`Telegram ${method} ${res.status}`)
   return res.json()
+}
+
+/* ------------------------------------------------------------ bot identity */
+
+let botUsernameCache: { name: string; at: number } | null = null
+
+/**
+ * The bot's @username (needed to build t.me deep links). Cached 10 minutes;
+ * never throws — callers degrade to a friendly "bot not reachable" state.
+ */
+export async function telegramBotUsername(): Promise<string | null> {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
+  if (!token) return null
+  if (botUsernameCache && Date.now() - botUsernameCache.at < 10 * 60_000) return botUsernameCache.name
+  try {
+    const res = (await tgApi(token, 'getMe', {}, 8000)) as { result?: { username?: string } }
+    const name = res.result?.username ?? null
+    if (name) botUsernameCache = { name, at: Date.now() }
+    return name
+  } catch {
+    return botUsernameCache?.name ?? null
+  }
 }
 
 /* ------------------------------------------------------------ DataCache helpers */
@@ -147,6 +185,124 @@ async function upsertChatMeta(chatId: string, username?: string, firstName?: str
     locLabel: row.locLabel,
     locLat: row.locLat,
     locLon: row.locLon,
+  }
+}
+
+/* ------------------------------------------------------------ account linking */
+
+export interface LinkedChatInfo {
+  chatId: string
+  username: string | null
+  firstName: string | null
+  alertsEnabled: boolean
+  threshold: number
+  locLabel: string | null
+  lastSeenAt: string
+}
+
+const LINK_CODE_TTL_MS = 15 * 60_000
+/** no 0/O/1/I — codes are read aloud and typed from a phone screen */
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+function randomCode(len = 8): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(len))
+  let out = ''
+  for (const b of bytes) out += CODE_ALPHABET[b % CODE_ALPHABET.length]
+  return out
+}
+
+/**
+ * App side of "Connect Telegram": mint a one-time code bound to the signed-in
+ * account. The UI deep-links the user to t.me/<bot>?start=<code>; the webhook
+ * consumes it (below) and binds the chat. Expired/used rows are pruned on
+ * every mint so the table stays tiny.
+ */
+export async function createTelegramLinkCode(userId: string): Promise<{ code: string; expiresAt: string }> {
+  await ensureSchema()
+  const nowIso = new Date().toISOString()
+  try {
+    await db.telegramLink.deleteMany({ where: { expiresAt: { lt: nowIso } } })
+  } catch { /* housekeeping is best-effort */ }
+  const code = randomCode()
+  const expiresAt = new Date(Date.now() + LINK_CODE_TTL_MS).toISOString()
+  await db.telegramLink.create({ data: { code, userId, createdAt: nowIso, expiresAt } })
+  return { code, expiresAt }
+}
+
+export type LinkConsumeReason = 'unknown-code' | 'expired' | 'already-used'
+
+/**
+ * Webhook side of "Connect Telegram": validate the deep-link code and bind
+ * the chat to the account. One chat per account — linking a new chat clears
+ * the previous binding (that chat keeps its own prefs, just unlinked). The
+ * linked chat is also registered (encrypted) as the account's browser-closed
+ * Telegram alert channel, so the existing account-alert pipeline reaches it.
+ */
+export async function consumeTelegramLinkCode(
+  code: string,
+  chatId: string,
+): Promise<{ ok: boolean; reason?: LinkConsumeReason }> {
+  await ensureSchema()
+  const clean = code.trim().toUpperCase()
+  const row = await db.telegramLink.findUnique({ where: { code: clean } })
+  if (!row) return { ok: false, reason: 'unknown-code' }
+  if (row.usedAt) return { ok: false, reason: 'already-used' }
+  if (Date.parse(row.expiresAt) < Date.now()) return { ok: false, reason: 'expired' }
+
+  const now = new Date().toISOString()
+  await db.telegramLink.update({ where: { code: clean }, data: { chatId, usedAt: now } })
+
+  // one chat per account — release any previous binding
+  await db.telegramChat.updateMany({ where: { userId: row.userId, NOT: { chatId } }, data: { userId: null } })
+  await upsertChatMeta(chatId) // make sure the row exists (prefs preserved)
+  await db.telegramChat.update({ where: { chatId }, data: { userId: row.userId, updatedAt: now } })
+
+  await db.alertChannel.deleteMany({ where: { userId: row.userId, kind: 'telegram' } })
+  await db.alertChannel.create({ data: { userId: row.userId, kind: 'telegram', target: encryptField(chatId) } })
+
+  return { ok: true }
+}
+
+/** Deletes this account's Telegram channel rows whose decrypted target is `chatId`. */
+async function removeTelegramChannelFor(userId: string, chatId: string): Promise<void> {
+  try {
+    const rows = await db.alertChannel.findMany({ where: { userId, kind: 'telegram' } })
+    for (const r of rows) {
+      try {
+        if (decryptField(r.target) === chatId) await db.alertChannel.delete({ where: { id: r.id } })
+      } catch { /* malformed ciphertext — leave it alone */ }
+    }
+  } catch { /* channel cleanup is best-effort */ }
+}
+
+/** App-side disconnect: clear the account binding on every linked chat (prefs survive). */
+export async function unlinkAccountTelegram(userId: string): Promise<{ chats: number }> {
+  await ensureSchema()
+  const rows = await db.telegramChat.findMany({ where: { userId } })
+  for (const r of rows) {
+    await db.telegramChat.update({ where: { chatId: r.chatId }, data: { userId: null, updatedAt: new Date().toISOString() } })
+    await removeTelegramChannelFor(userId, r.chatId)
+    void sendTelegramText(
+      r.chatId,
+      'AeroGuard account disconnected from this chat. The bot still answers questions here — reconnect any time from the web app (bell icon → Telegram assistant).',
+    ).catch(() => undefined)
+  }
+  return { chats: rows.length }
+}
+
+/** The account's linked chat (if any) — read by the web app for the sync view. */
+export async function linkedChatFor(userId: string): Promise<LinkedChatInfo | null> {
+  await ensureSchema()
+  const row = await db.telegramChat.findFirst({ where: { userId }, orderBy: { updatedAt: 'desc' } })
+  if (!row) return null
+  return {
+    chatId: row.chatId,
+    username: row.username,
+    firstName: row.firstName,
+    alertsEnabled: row.alertsEnabled,
+    threshold: row.threshold,
+    locLabel: row.locLabel,
+    lastSeenAt: row.lastSeenAt,
   }
 }
 
@@ -331,7 +487,7 @@ async function answerNatural(chatId: string, text: string, snap: AirSnapshot | n
         ...history,
       ]
       try {
-        reply = (await aiChatText(messages, { temperature: 0.7, maxTokens: 650 })).trim()
+        reply = (await aiChatText(messages, { temperature: 0.7, maxTokens: 1200 })).trim()
       } catch {
         reply = '' // fall through to NLP
       }
@@ -412,6 +568,8 @@ function helpText(): string {
     '/digest — your weekly air report now',
     '/help — this menu',
     '',
+    'Connected from the app? Alert settings sync both ways — change them here (/alerts, /threshold, /location) or in the web app, they stay in step.',
+    '',
     'Or just ask in plain words: "kya mask pehnu?", "bacche bahar khel sakte hain?", "how is Noida today?" — English, Hindi, Hinglish all work.',
     '',
     'First time? Set your area once: /location Ghaziabad — then /alerts on.',
@@ -424,15 +582,40 @@ async function replyForCommand(chat: ChatRow, raw: string): Promise<string | nul
   const arg = rest.join(' ').trim()
 
   switch (cmd) {
-    case '/start':
+    case '/start': {
+      // deep link from the web app: /start <CODE> binds this chat to the account
+      const argCode = arg.trim()
+      if (/^[A-Z0-9]{6,10}$/i.test(argCode)) {
+        const res = await consumeTelegramLinkCode(argCode, chat.chatId)
+        if (res.ok) {
+          return [
+            'Connected! This chat is now linked to your AeroGuard account.',
+            '',
+            'What you get:',
+            '- Threshold + predictive alerts and the Sunday weekly report arrive here (turn on with /alerts on)',
+            '- Alert settings edited in the web app show up in this chat — and /alerts, /threshold, /location here update the app',
+            '- Ask anything, any style: "aqi abhi kaisa hai?", "forecast for tomorrow", "should the kids play outside?"',
+          ].join('\n')
+        }
+        const why =
+          res.reason === 'expired'
+            ? 'That connect code expired (codes live 15 minutes).'
+            : res.reason === 'already-used'
+              ? 'That connect code was already used.'
+              : 'I could not match that connect code.'
+        return `${why} Open the AeroGuard web app → bell icon → Telegram assistant → Connect, and try again.`
+      }
       return [
         'AeroGuard at your service — pinpoint CPCB air quality for any place in India, right here in chat.',
         '',
         'Quick setup: /location <your area>  then  /alerts on',
         'Then simply ask: "aqi abhi kaisa hai?", "forecast for tomorrow", "should the kids play outside?"',
         '',
+        'Tip: connect this chat to your AeroGuard account from the web app (bell icon → Telegram assistant) and your alert settings sync both ways.',
+        '',
         helpText(),
       ].join('\n')
+    }
     case '/help':
       return helpText()
     case '/aqi': {
