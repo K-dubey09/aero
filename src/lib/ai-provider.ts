@@ -232,6 +232,8 @@ interface GeminiOpts {
   maxTokens?: number
   temperature?: number
   json?: boolean
+  /** fires once per completed attempt — the LAST call names the model that actually answered */
+  onMeta?: (meta: { provider: ProviderKind; model: string }) => void
 }
 
 function geminiBody(
@@ -548,6 +550,9 @@ async function* geminiStream(
           noteModelSuccess(model)
           fatalFailure = null // a success proves the earlier fatal verdict is stale
           reportGeminiSuccess() // clears any transient quota cooldown
+          // report the model that ACTUALLY answered (a pinned model may have
+          // 404'd and the chain skipped — the UI chip should correct itself)
+          opts.onMeta?.({ provider: 'gemini', model })
           yield* smoothChunks(text)
           return
         } catch (err) {

@@ -22,14 +22,16 @@
  *   - predictive ("AQI will cross your limit within ~2 hours")
  *   - Sunday IST weekly digest for opted-in chats
  *
- * Secrets: TELEGRAM_BOT_TOKEN + TELEGRAM_WEBHOOK_SECRET (env only, never in
- * the repo). Chats are identified by Telegram chat id — no accounts needed.
+ * Secrets: TELEGRAM_BOT_TOKEN (env) + a webhook secret — TELEGRAM_WEBHOOK_SECRET
+ * (env) when the operator sets one, otherwise a random secret generated once
+ * and persisted in the database (zero manual setup). Chats are identified by
+ * Telegram chat id — no accounts needed.
  */
 
 import { db, ensureSchema } from './db'
 import { CITIES, categoryFor } from './aqi'
 import { buildGeocode } from './air-data-core'
-import { getAirQuality } from './data-store'
+import { getAirQuality, airCacheKey } from './data-store'
 import { aiChatText, aiProviderInfo, type AiMessage } from './ai-provider'
 import { nlpReply } from './nlp-chat'
 import { sendTelegramText } from './messaging'
@@ -74,20 +76,86 @@ export function telegramBotConfigured(): boolean {
 
 let ensuredAt = 0
 
+const WEBHOOK_SECRET_KEY = 'tg:webhook-secret'
+const WEBHOOK_REGISTERED_KEY = 'tg:webhook-registered'
+
+/** One-way FNV fingerprint — lets us compare "was THIS secret registered?" without storing it twice. */
+function hashSecret(s: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(16)
+}
+
+/**
+ * The secret Telegram echoes back in the X-Telegram-Bot-Api-Secret-Token
+ * header on every webhook delivery. Resolution:
+ *   1. TELEGRAM_WEBHOOK_SECRET env (explicit operator override), else
+ *   2. a random secret generated ONCE and persisted in the Setting table —
+ *      zero manual env setup, survives redeploys, and never leaves the server
+ *      except inside Telegram's own setWebhook call over HTTPS.
+ * Returns null only if the database itself is unreachable — in that case the
+ * webhook still registers (without a header requirement) so the bot keeps
+ * working; validation is disabled while the secret is unknown.
+ */
+export async function webhookSecretValue(): Promise<string | null> {
+  const env = process.env.TELEGRAM_WEBHOOK_SECRET?.trim()
+  if (env) return env
+  try {
+    await ensureSchema()
+    const row = await db.setting.findUnique({ where: { key: WEBHOOK_SECRET_KEY } })
+    if (row?.value) return row.value
+    const bytes = crypto.getRandomValues(new Uint8Array(32))
+    let secret = ''
+    for (const b of bytes) secret += CODE_ALPHABET[b % CODE_ALPHABET.length]
+    await db.setting.upsert({
+      where: { key: WEBHOOK_SECRET_KEY },
+      create: { key: WEBHOOK_SECRET_KEY, value: secret },
+      update: { value: secret },
+    })
+    return secret
+  } catch {
+    return null
+  }
+}
+
+/** Timing-safe comparison for the incoming header vs the expected secret. */
+export function webhookSecretMatches(expected: string | null, received: string | null): boolean {
+  if (!expected) return true // no secret configured — header validation disabled
+  if (!received || received.length !== expected.length) return false
+  let diff = 0
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ received.charCodeAt(i)
+  return diff === 0
+}
+
 /**
  * Registers the webhook with Telegram (idempotent; refreshed daily). Never
  * throws — a Telegram outage must not take /health down.
+ *
+ * The skip check compares the URL *and* a fingerprint of the secret the
+ * registration was made with (persisted in the DB). That is what makes the
+ * auto-generated secret safe: the very first run after this feature ships
+ * re-registers once WITH the secret, so Telegram starts sending the header
+ * before the route begins enforcing it — the bot can never lock itself out.
  */
 export async function ensureTelegramWebhook(force = false, originOverride?: string): Promise<{ ok: boolean; detail?: string }> {
   const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
   if (!token) return { ok: false, detail: 'TELEGRAM_BOT_TOKEN missing' }
   if (!force && Date.now() - ensuredAt < 24 * 60 * 60_000) return { ok: true, detail: 'recent' }
   const url = telegramWebhookEndpoint(originOverride)
-  const secret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || undefined
+  const secret = (await webhookSecretValue()) ?? undefined
+  const fingerprint = `${url}#${secret ? hashSecret(secret) : 'none'}`
   try {
     const info = await tgApi(token, 'getWebhookInfo', {}, 8000)
     const current = (info as { result?: { url?: string } }).result?.url ?? ''
-    if (current === url && !force) {
+    let marker: string | null = null
+    try {
+      const row = await db.setting.findUnique({ where: { key: WEBHOOK_REGISTERED_KEY } })
+      marker = row?.value ?? null
+    } catch { /* marker unknown — err on the safe side and re-register */ }
+    if (current === url && marker === fingerprint && !force) {
       ensuredAt = Date.now()
       return { ok: true, detail: 'already-registered' }
     }
@@ -99,6 +167,13 @@ export async function ensureTelegramWebhook(force = false, originOverride?: stri
       drop_pending_updates: false,
     }, 8000)
     ensuredAt = Date.now()
+    try {
+      await db.setting.upsert({
+        where: { key: WEBHOOK_REGISTERED_KEY },
+        create: { key: WEBHOOK_REGISTERED_KEY, value: fingerprint },
+        update: { value: fingerprint },
+      })
+    } catch { /* marker is an optimization — best effort */ }
     return { ok: true, detail: current ? 're-registered' : 'registered' }
   } catch (err) {
     return { ok: false, detail: err instanceof Error ? err.message : 'webhook registration failed' }
@@ -186,6 +261,31 @@ async function upsertChatMeta(chatId: string, username?: string, firstName?: str
     locLabel: row.locLabel,
     locLat: row.locLat,
     locLon: row.locLon,
+  }
+}
+
+/**
+ * Chat state that never blocks an answer: if the database hiccups, the bot
+ * still replies with sensible defaults (alerts off, threshold 200) instead of
+ * going silent — a transient Turso error must not eat the user's question.
+ */
+const DEFAULT_CHAT: Omit<ChatRow, 'chatId'> = {
+  alertsEnabled: false,
+  threshold: 200,
+  locLabel: null,
+  locLat: null,
+  locLon: null,
+}
+
+async function chatStateFor(chatId: string, username?: string, firstName?: string): Promise<ChatRow> {
+  try {
+    return await upsertChatMeta(chatId, username, firstName)
+  } catch (err) {
+    console.error(
+      '[telegram-bot] chat state unavailable, answering with defaults:',
+      err instanceof Error ? err.message : 'db',
+    )
+    return { chatId, ...DEFAULT_CHAT }
   }
 }
 
@@ -350,7 +450,7 @@ export async function linkedChatFor(userId: string): Promise<LinkedChatInfo | nu
 
 export interface ResolvedPlace { lat: number; lon: number; label: string; region: string }
 
-const NOISE = /\b(aqi|air\s*quality|pollution|hawa|index|level|right\s*now|now|today|current|current(ly)|kya|hai|hain|ka|ki|ke|kya\s*hota|kaisa|kaisi|kaise|kitna|kitne|abhi|batao|dedo|dena|please|pls|mein|me|what'?s|whats|the|is|are|how|will|going|to)\b/gi
+const NOISE = /\b(aqi|air\s*quality|pollution|hawa|index|level|right\s*now|now|today|current|current(ly)|kya|hai|hain|ka|ki|ke|kya\s*hota|kaisa|kaisi|kaise|kitna|kitne|abhi|batao|dedo|dena|please|pls|mein|me|what'?s|whats|the|is|are|how|will|going|to|here|yaha|yahan|idhar|idher|my\s*area|my\s*place|my\s*location)\b/gi
 
 /**
  * "aqi in Ghaziabad", "ghaziabad ka aqi kya hai", "aqi for Noida Sector 62
@@ -423,6 +523,10 @@ export interface AirSnapshot {
   sourceLabel: string
   hourly: Array<{ time: string; aqi: number }>
   daily: Array<{ date: string; label: string; aqi: number; max: number; isPast: boolean }>
+  /** true when served from the backend cache after the live read failed — grounded, but labeled */
+  stale?: boolean
+  /** minutes since the cached snapshot was written (stale answers only) */
+  cachedAgeMin?: number
 }
 
 /** Reads the backend's own store (never the upstream) for one place. */
@@ -475,9 +579,68 @@ async function snapshotFor(place: ResolvedPlace): Promise<AirSnapshot | null> {
   }
 }
 
+/**
+ * Last-resort grounding: when the live read fails but the backend's own
+ * DataCache still holds an earlier snapshot for this place, serve it clearly
+ * labeled as cached — an AQI answer that says its age beats a capability
+ * dump. Parses the cache row directly (no upstream call, no refresh storm).
+ */
+async function staleSnapshotFor(place: ResolvedPlace): Promise<AirSnapshot | null> {
+  try {
+    await ensureSchema()
+    const row = await db.dataCache.findUnique({ where: { key: airCacheKey(place.lat, place.lon) } })
+    if (!row) return null
+    const ageMin = Math.round((Date.now() - Date.parse(row.updatedAt)) / 60_000)
+    if (!Number.isFinite(ageMin) || ageMin < 0 || ageMin > 24 * 60) return null
+    const p = JSON.parse(row.payload) as {
+      aqi?: number
+      category?: { label?: string }
+      dominant?: { name?: string } | null
+      pollutants?: Array<{ name: string; value: number | null; unit: string }>
+      weather?: { temperature?: number | null; humidity?: number | null; windSpeed?: number | null }
+      trend?: { direction?: string; deltaPct?: number }
+      bestWindow?: { pretty?: string } | null
+      analysis?: { dispersion?: { note?: string } }
+      source?: { label?: string }
+      hourly?: Array<{ time: string; aqi: number }>
+      daily?: Array<{ date: string; label: string; aqi: number; max: number; isPast: boolean }>
+    }
+    if (!Number.isFinite(p?.aqi)) return null
+    const w = p.weather ?? {}
+    return {
+      label: `${place.label}${place.region ? `, ${place.region}` : ''}`,
+      aqi: p.aqi as number,
+      category: p.category?.label ?? categoryFor(p.aqi as number).label,
+      dominant: p.dominant?.name ?? null,
+      pollutants: (p.pollutants ?? [])
+        .filter((x) => x.value != null)
+        .map((x) => `${x.name} ${Math.round(x.value as number)}${x.unit}`)
+        .join(', ') || 'not reported',
+      weather: [
+        w.temperature != null ? `${Math.round(w.temperature)}°C` : null,
+        w.humidity != null ? `${w.humidity}% humidity` : null,
+        w.windSpeed != null ? `wind ${w.windSpeed.toFixed(1)} km/h` : null,
+      ].filter(Boolean).join(', ') || 'unavailable',
+      trend: p.trend?.direction
+        ? `${p.trend.direction} (${(p.trend.deltaPct ?? 0) > 0 ? '+' : ''}${p.trend.deltaPct ?? 0}% next 6h)`
+        : 'stable',
+      bestWindow: p.bestWindow?.pretty ?? null,
+      dispersion: p.analysis?.dispersion?.note ?? '',
+      sourceLabel: p.source?.label ?? 'CPCB NAQI (0-500)',
+      hourly: (p.hourly ?? []).map((h) => ({ time: h.time, aqi: h.aqi })),
+      daily: (p.daily ?? []).map((d) => ({ date: d.date, label: d.label, aqi: d.aqi, max: d.max, isPast: d.isPast })),
+      stale: ageMin >= 15,
+      cachedAgeMin: ageMin,
+    }
+  } catch {
+    return null
+  }
+}
+
 function liveDataBlock(s: AirSnapshot): string {
+  const ageNote = s.stale && s.cachedAgeMin ? ` (cached, ${s.cachedAgeMin} min old)` : ''
   const lines = [
-    `Location: ${s.label}`,
+    `Location: ${s.label}${ageNote}`,
     `Current AQI (CPCB 0-500): ${s.aqi} — category "${s.category}"`,
     s.dominant ? `Dominant pollutant: ${s.dominant}` : null,
     `Readings: ${s.pollutants}`,
@@ -737,33 +900,33 @@ export interface TelegramUpdate {
 }
 
 /**
- * One webhook update → one reply (sent via the Bot API). Never throws;
- * returns what happened for the route's log line.
+ * One webhook update → the reply text (no sending). Never throws.
+ * Exported so the E2E/unit harness can assert on the FULL pipeline —
+ * routing, grounding, NLP, commands — without sending real Telegram messages.
  */
-export async function handleTelegramUpdate(update: TelegramUpdate): Promise<{ handled: boolean; detail?: string }> {
-  const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
-  if (!token) return { handled: false, detail: 'bot token missing' }
+export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: string | null; reply: string | null; detail?: string }> {
   const msg = update.message ?? update.edited_message
   const chatId = msg?.chat?.id != null ? String(msg.chat.id) : null
   const text = msg?.text?.trim()
-  if (!chatId || !text) return { handled: false, detail: 'no text message' }
+  if (!chatId || !text) return { chatId, reply: null, detail: 'no text message' }
 
   // Telegram retries webhook deliveries it did not acknowledge fast enough —
   // this dedupe makes a retry a no-op instead of a double reply.
   if (update.update_id != null && (await cacheSeen(`tg:upd:${update.update_id}`, UPDATE_TTL_MS))) {
-    return { handled: false, detail: 'duplicate update — skipped' }
+    return { chatId, reply: null, detail: 'duplicate update — skipped' }
   }
 
-  let chat: ChatRow
-  try {
-    chat = await upsertChatMeta(chatId, msg?.chat?.username, msg?.chat?.first_name)
-  } catch (err) {
-    return { handled: false, detail: `chat state error: ${err instanceof Error ? err.message : 'db'}` }
-  }
+  const chat = await chatStateFor(chatId, msg?.chat?.username, msg?.chat?.first_name)
 
   let reply: string | null = null
   if (text.startsWith('/')) {
-    reply = (await replyForCommand(chat, text)) ?? helpText()
+    try {
+      reply = (await replyForCommand(chat, text)) ?? helpText()
+    } catch (err) {
+      // a failed prefs write must still answer — explain, don't go silent
+      console.error('[telegram-bot] command failed:', err instanceof Error ? err.message : 'db')
+      reply = 'I could not save that setting just now (the database blinked). Please try the same command again in a few seconds.'
+    }
   } else {
     // natural language: resolve a place from the message, ground the answer
     const placeQuery = extractPlaceQuery(text)
@@ -772,9 +935,24 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<{ ha
     let snap: AirSnapshot | null = null
     try {
       if (place) snap = await snapshotFor(place)
-    } catch { /* NLP still answers */ }
+    } catch { /* fall through to the cached copy */ }
+    if (!snap && place) snap = await staleSnapshotFor(place) // labeled cached copy — better than a capability dump
     reply = await answerNatural(chatId, text, snap)
   }
+
+  return { chatId, reply, detail: 'ok' }
+}
+
+/**
+ * One webhook update → one reply (sent via the Bot API). Never throws;
+ * returns what happened for the route's log line.
+ */
+export async function handleTelegramUpdate(update: TelegramUpdate): Promise<{ handled: boolean; detail?: string }> {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
+  if (!token) return { handled: false, detail: 'bot token missing' }
+
+  const { chatId, reply, detail } = await replyForUpdate(update)
+  if (!chatId || !reply) return { handled: false, detail: detail ?? 'no reply' }
 
   const sent = await sendTelegramText(chatId, reply)
   return { handled: true, detail: sent.ok ? 'replied' : `send failed: ${sent.detail ?? ''}` }
@@ -914,10 +1092,12 @@ export async function runTelegramAlerts(): Promise<TelegramAlertsSummary> {
 }
 
 /** Used by /health + webhook GET — one-line ops status. */
-export function telegramStatus(): { token: boolean; webhookSecret: boolean; endpoint: string } {
+export function telegramStatus(): { token: boolean; webhookSecretMode: 'env' | 'auto'; endpoint: string } {
   return {
     token: telegramBotConfigured(),
-    webhookSecret: Boolean(process.env.TELEGRAM_WEBHOOK_SECRET?.trim()),
+    // 'env' — operator-provided TELEGRAM_WEBHOOK_SECRET; 'auto' — a random
+    // secret generated once, persisted in the DB and enforced on every delivery
+    webhookSecretMode: process.env.TELEGRAM_WEBHOOK_SECRET?.trim() ? 'env' : 'auto',
     endpoint: telegramWebhookEndpoint(),
   }
 }

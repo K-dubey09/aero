@@ -59,3 +59,34 @@ test('forecastCrossing fires only when the forecast crosses the limit', () => {
   const calm: AirSnapshot = { ...base, aqi: 120, hourly: [hour(0, 120), hour(1, 130), hour(2, 125), hour(3, 118)] }
   assert.equal(forecastCrossing(calm, 200), null)
 })
+
+test('extractPlaceQuery: home references never geocode as places', () => {
+  assert.equal(extractPlaceQuery("how's aqi here"), null)
+  assert.equal(extractPlaceQuery('aqi here'), null)
+  assert.equal(extractPlaceQuery('aqi yahan kaisa hai'), null)
+  assert.equal(extractPlaceQuery('idhar ka aqi'), null)
+  assert.equal(extractPlaceQuery('air quality my area'), null)
+  // a real place alongside filler still extracts
+  assert.equal(extractPlaceQuery('how is the air quality in Noida today'), 'Noida')
+})
+
+test('webhook secret: timing-safe match, length guard, disabled-when-absent', async () => {
+  const { webhookSecretMatches } = await import('../../src/lib/telegram-bot')
+  assert.equal(webhookSecretMatches('secret123', 'secret123'), true)
+  assert.equal(webhookSecretMatches('secret123', 'secret124'), false)
+  assert.equal(webhookSecretMatches('secret123', ''), false)
+  assert.equal(webhookSecretMatches('secret123', null), false)
+  // no secret configured → header validation disabled (degraded DB case)
+  assert.equal(webhookSecretMatches(null, null), true)
+  assert.equal(webhookSecretMatches(null, 'anything'), true)
+})
+
+test('databaseUrlCandidates: hosted URLs list before any file: URL', async () => {
+  const { databaseUrlCandidates } = await import('../../src/lib/db')
+  const candidates = databaseUrlCandidates()
+  const firstFileIdx = candidates.findIndex((u) => u.startsWith('file:'))
+  const firstRemoteIdx = candidates.findIndex((u) => /^libsql:|^https?:/i.test(u))
+  if (firstRemoteIdx !== -1 && firstFileIdx !== -1) {
+    assert.ok(firstRemoteIdx < firstFileIdx, 'remote URL must win over a file: URL')
+  }
+})

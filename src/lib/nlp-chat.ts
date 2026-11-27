@@ -75,7 +75,12 @@ export type NlpIntent =
 
 const INTENT_KEYWORDS: Record<NlpIntent, Array<[RegExp, number]>> = {
   greeting: [[/^(hi|hello|hey|namaste|namaskar|good\s*(morning|afternoon|evening|day))\b/i, 6], [/kaise\s*ho|how\s*are\s*you/i, 4]],
-  aqi_now: [[/\b(aqi|air\s*quality|pollution\s*level|pollution\s*index)\b/i, 5], [/\b(current|right\s*now|abhi|now|today\s*ka|aaj\s*ka)\b/i, 2], [/\b(how\s*(bad|good|is\s*it)|kitna|kaisa|kaisi)\b/i, 2], [/\b(hawa|air)\b/i, 2]],
+  aqi_now: [
+    [/\b(aqi|air\s*quality|pollution\s*level|pollution\s*index)\b/i, 5],
+    [/\b(current|right\s*now|abhi|now|today\s*ka|aaj\s*ka)\b/i, 2],
+    [/\b(how'?s|how\s*is|whats|what'?s|kitna|kitne|kaisa|kaisi|status|update|check|bata|batao|report)\b/i, 2],
+    [/\b(hawa|air|smog|here|yaha|yahan|idhar|pollution)\b/i, 2],
+  ],
   explain_air: [[/explain.*(like.*five|simple)|eli5|samjhao/i, 7], [/\b(what.*happening|kya.*hal|smog|situation)\b/i, 3]],
   definition: [[/\bwhat\s*(is|are)\s*(aqi|pm2\.?5|pm10|the\s*index)\b/i, 7], [/\b(meaning|means|matlab|define|definition|kya\s*hota)\b/i, 4], [/\b(pm2\.?5|pm10|particulate)\b/i, 3]],
   health_effects: [[/\b(health|healthy|harm|unsafe|dangerous|danger|safe|risk|affect|effect|asar|khatra|sehat|tabiyat)\b/i, 4], [/\b(breath|breathing|lungs|heart|cough|throat|eyes|burning|saans|jalan)\b/i, 4], [/\b(ill|sick|bimari|bimar)\b/i, 4]],
@@ -170,6 +175,15 @@ function trendLine(ctx: NlpContext): string {
   return 'Levels should hold roughly steady for the next few hours.'
 }
 
+/**
+ * True when the live snapshot never arrived (upstream hiccup, cache cold) —
+ * every number-quoting reply must degrade honestly instead of printing
+ * "AQI 0 — unknown", which reads like a sensor reading of zero.
+ */
+function noData(ctx: NlpContext): boolean {
+  return ctx.aqi == null || !Number.isFinite(ctx.aqi) || (ctx.aqi === 0 && !ctx.category)
+}
+
 function windowLine(ctx: NlpContext): string {
   return ctx.bestWindow ? `Cleanest window ahead: ${ctx.bestWindow}.` : 'Check the dashboard for the cleanest 3-hour window before planning.'
 }
@@ -190,6 +204,46 @@ function maskRec(ctx: NlpContext, hi: boolean): string {
   return hi ? 'Is level par mask ki zaroorat nahi.' : 'No mask needed at this level.'
 }
 
+/* ------------------------------------------------- degraded (no live data) */
+
+/**
+ * Honest, still-useful answers for when the live snapshot never arrived.
+ * Never quotes a number ("AQI 0" is a bug, not a reading) — explains the
+ * hiccup in one line and gives the level-agnostic advice for the intent.
+ */
+function degradedReply(intent: NlpIntent, ctx: NlpContext, hi: boolean): string | null {
+  const loc = place(ctx)
+  const dataLine = hi
+    ? `Live sensors se reading abhi nahi mil pa rahi ${loc} ke liye — ek minute mein "aqi" phir se poochho, cache refresh ho jayega.`
+    : `I can't reach the live reading for ${loc} this second — ask "aqi" again in a minute and I will have the refreshed numbers.`
+  switch (intent) {
+    case 'greeting':
+      return hi
+        ? `Namaste! Main AERO hoon. Live data thoda busy hai is seconds — ek minute mein aqi poochh lena, turant number mil jayega.`
+        : `Hello! AERO here. The live data feed is catching its breath this second — ask "aqi" in a minute and you will get exact numbers.`
+    case 'aqi_now':
+    case 'explain_air':
+      return `${dataLine} Jab tak wo aata hai: ${hi ? 'subah aur late night mein windows band rakho, heavy outdoor exertion sirf cleanest window mein karo' : 'keep windows shut in early-morning and late-night smog hours, and push heavy outdoor exertion into the cleanest window shown on the dashboard'}.`
+    case 'mask':
+      return `${dataLine} ${hi ? 'Rule of thumb: hawa dikhe ya smell aaye to N95/FFP2 pehno — surgical mask PM2.5 nahi rokta.' : 'Rule of thumb: if the air looks hazy or smells of smoke, wear an N95/FFP2 — surgical masks do not stop PM2.5.'}`
+    case 'outdoor_activity':
+      return `${dataLine} ${hi ? 'General rule: AQI 100 se neeche bahar theek, 200 ke upar exertion andar — dashboard par exact level check kar lo.' : 'General rule: outdoors is fine under AQI 100, keep exertion indoors above 200 — the dashboard shows the exact live level.'}`
+    case 'family_kids':
+    case 'asthma_condition':
+      return `${dataLine} ${hi ? 'Sensitive members (bacche, buzurg, asthma) ke liye 101-200 par bhi outdoor time kaato, 200+ par andar rakho.' : 'Sensitive members (kids, seniors, asthma) should cut outdoor time from AQI 101-200 and stay indoors above 200.'}`
+    case 'forecast_trend':
+      return `${dataLine} ${hi ? 'Pattern usually: raat ko peak, dopahar mein cleanest — dashboard ka hourly chart par exact numbers hain.' : 'Typical pattern: peaks overnight, cleanest mid-afternoon — the dashboard hourly chart has the exact numbers.'}`
+    case 'health_effects':
+    case 'indoor_purifier':
+    case 'ventilation_window':
+    case 'travel_commute':
+    case 'tips_general':
+      return `${dataLine} ${hi ? 'Tab tak: AQI 200+ par N95 + windows band + HEPA purifier — dashboard par live level dikhta hai.' : 'Meanwhile the safe default: above AQI 200 use an N95, keep windows shut and run a HEPA purifier — the dashboard shows the live level.'}`
+    default:
+      return null // definition/plants/thanks/capabilities/off_topic degrade fine below
+  }
+}
+
 /* ------------------------------------------------------------ replies */
 
 function replyFor(intent: NlpIntent, ctx: NlpContext, lang: NlpLang, seed: string): string {
@@ -201,6 +255,12 @@ function replyFor(intent: NlpIntent, ctx: NlpContext, lang: NlpLang, seed: strin
   const hasAsthma = members.some((m) => /asthma|copd|lung/i.test(m.conditions ?? ''))
   const who = worstFor(ctx)
   const loc = place(ctx)
+
+  // live snapshot missing → honest degraded answers, never "AQI 0"
+  if (noData(ctx)) {
+    const degraded = degradedReply(intent, ctx, hi)
+    if (degraded) return degraded
+  }
 
   switch (intent) {
     case 'greeting':

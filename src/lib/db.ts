@@ -5,41 +5,47 @@ import { PrismaLibSQL } from '@prisma/adapter-libsql'
 
 /**
  * Resolves the database location without requiring a correct .env file:
- * - honours DATABASE_URL when set AND its directory actually exists (guards
- *   against broken inherited environments pointing at missing paths — in that
- *   case it warns and auto-resolves instead of crashing every request)
- * - falls back to the Vercel x Turso integration variable names
- *   (TURSO_DATABASE_URL / TURSO_AUTH_TOKEN) and the older libSQL ones
- *   (LIBSQL_URL / LIBSQL_AUTH_TOKEN) — the app picks a hosted database up
- *   with ZERO configuration the moment the integration is connected
+ * - a HOSTED database always wins: TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (the
+ *   Vercel x Turso integration names), the older LIBSQL_URL / LIBSQL_AUTH_TOKEN,
+ *   or a remote-shaped DATABASE_URL — the app picks a hosted database up with
+ *   ZERO configuration the moment the integration is connected. A file:-style
+ *   DATABASE_URL is IGNORED whenever a remote URL exists (a stray local path
+ *   must never silently downgrade storage to something ephemeral — that was
+ *   the "all users vanish after every deploy" bug).
  * - serverless platforms (Vercel / Netlify / Lambda): only /tmp is writable
- *   and the repo's db/custom.db is not bundled into the lambda, so point the
- *   client at a writable temp file instead. Data lives for the warm instance
- *   (see ensureSchema) — set a hosted database URL for permanence.
+ *   and the repo's db/custom.db is not bundled into the lambda, so without a
+ *   hosted database the client falls back to a writable temp file (data lives
+ *   only for the warm instance) — loudly logged and reported by /health as
+ *   kind "file-ephemeral" so the situation is never silent.
  * - otherwise locates the bundled db file across every plausible base
  *   directory, because the cwd differs between `next dev`, `next start`, the
  *   standalone server and its worker processes.
+ *
+ * dbTargetInfo() exposes the resolved target for /health (kind + host +
+ * which env var won) and db write-probes prove persistence end to end.
  */
 
 /**
- * Every accepted spelling of the database URL, in priority order.
- * DATABASE_URL is the classic Prisma name; TURSO_* / LIBSQL_* are what the
- * hosting integrations inject automatically.
+ * Every accepted spelling of the database URL. REMOTE candidates come first
+ * (TURSO_* / LIBSQL_* integration names), DATABASE_URL last — a stray
+ * file:-style DATABASE_URL must never silently downgrade a deployment with a
+ * working hosted database to an ephemeral local file (the "all users vanish
+ * after a deploy" class of bug).
  */
 export function databaseUrlCandidates(): string[] {
   return [
-    process.env.DATABASE_URL,
     process.env.TURSO_DATABASE_URL,
     process.env.LIBSQL_URL,
+    process.env.DATABASE_URL,
   ].filter((u): u is string => Boolean(u && u.trim()))
 }
 
 /** Same for the auth token that unlocks a hosted libSQL/Turso database. */
 function authTokenCandidates(): string[] {
   return [
-    process.env.DATABASE_AUTH_TOKEN,
     process.env.TURSO_AUTH_TOKEN,
     process.env.LIBSQL_AUTH_TOKEN,
+    process.env.DATABASE_AUTH_TOKEN,
   ].filter((t): t is string => Boolean(t && t.trim()))
 }
 
@@ -50,9 +56,14 @@ const IS_SERVERLESS =
   process.env.CF_PAGES === '1'
 
 function resolveDatabaseUrl(): string {
-  const explicit = databaseUrlCandidates()[0]
+  // 1. a hosted database ALWAYS wins — prefer the integration names (TURSO_*,
+  //    LIBSQL_*), then a remote-shaped DATABASE_URL. A file:-style
+  //    DATABASE_URL is only considered when no remote URL exists at all.
+  const remote = remoteCandidate()
+  if (remote) return remote.url
+
+  const explicit = databaseUrlCandidates().find((u) => u.startsWith('file:'))
   if (explicit) {
-    if (!explicit.startsWith('file:')) return explicit // libsql:/postgres/mysql/etc. pass through
     const filePath = explicit.slice(5)
     if (existsSync(path.dirname(filePath))) return explicit
     console.warn(
@@ -61,7 +72,14 @@ function resolveDatabaseUrl(): string {
     )
   }
 
-  if (IS_SERVERLESS) return 'file:/tmp/aeroguard-family.db'
+  if (IS_SERVERLESS) {
+    console.error(
+      '[db] NO hosted database configured — falling back to an EPHEMERAL /tmp ' +
+      'SQLite file. Users, chats and caches will be LOST on every redeploy/cold start. ' +
+      'Set TURSO_DATABASE_URL + TURSO_AUTH_TOKEN (Vercel Turso integration) to make storage permanent.',
+    )
+    return 'file:/tmp/aeroguard-family.db'
+  }
 
   const candidates = [
     path.join(process.cwd(), 'db', 'custom.db'),
@@ -84,6 +102,7 @@ function resolveDatabaseUrl(): string {
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
   schemaReady: Promise<void> | undefined
+  dbTarget: DbTarget | undefined
 }
 
 /** A remote libSQL/Turso endpoint (permanent storage) instead of a local file. */
@@ -91,25 +110,70 @@ function isRemoteLibsql(url: string): boolean {
   return /^libsql:/i.test(url) || /^https?:\/\//i.test(url)
 }
 
-function createPrismaClient(): PrismaClient {
-  const url = resolveDatabaseUrl()
-  if (isRemoteLibsql(url)) {
-    // Hosted Turso (libSQL) — family data and the backend caches survive
-    // cold starts, new instances and redeploys. The auth token may arrive
-    // as DATABASE_AUTH_TOKEN, as the Turso integration's TURSO_AUTH_TOKEN,
-    // the legacy LIBSQL_AUTH_TOKEN, or appended to the URL (?authToken=…).
-    let authToken = authTokenCandidates()[0] || undefined
+export interface DbTarget {
+  /** turso-remote = permanent hosted storage; file-ephemeral = data dies with the instance */
+  kind: 'turso-remote' | 'file-ephemeral' | 'file-local'
+  /** database host (Turso) — no token material, safe for /health */
+  host?: string
+  /** which env var supplied the URL */
+  envSource: string
+}
+
+/**
+ * Picks the hosted-database candidate together with its auth token, pairing
+ * each URL variable with its matching token variable first (TURSO_ url ↔
+ * TURSO_ token, LIBSQL_ url ↔ LIBSQL_ token, DATABASE_URL ↔ DATABASE_AUTH_TOKEN)
+ * and falling back to whichever token exists. An ?authToken=… query parameter
+ * on the URL itself is honoured too.
+ */
+function remoteCandidate(): { url: string; token?: string; source: string } | null {
+  const urlVars: Array<[string | undefined, string | undefined, string]> = [
+    [process.env.TURSO_DATABASE_URL, process.env.TURSO_AUTH_TOKEN, 'TURSO_DATABASE_URL'],
+    [process.env.LIBSQL_URL, process.env.LIBSQL_AUTH_TOKEN, 'LIBSQL_URL'],
+    [process.env.DATABASE_URL, process.env.DATABASE_AUTH_TOKEN, 'DATABASE_URL'],
+  ]
+  for (const [u, pairedToken, name] of urlVars) {
+    const url = u?.trim()
+    if (!url || !isRemoteLibsql(url)) continue
+    let token = pairedToken?.trim() || authTokenCandidates()[0] || undefined
     let cleanUrl = url
     const q = url.indexOf('?')
     if (q !== -1) {
       cleanUrl = url.slice(0, q)
-      if (!authToken) {
-        authToken = new URLSearchParams(url.slice(q + 1)).get('authToken') || undefined
+      if (!token) token = new URLSearchParams(url.slice(q + 1)).get('authToken') || undefined
+    }
+    return { url: cleanUrl, token, source: name }
+  }
+  return null
+}
+
+/** Where the data actually lives — surfaced by /health so storage problems are visible, not mysterious. */
+export function dbTargetInfo(): DbTarget {
+  if (!globalForPrisma.dbTarget) {
+    const remote = remoteCandidate()
+    if (remote) {
+      let host = remote.url
+      try { host = new URL(remote.url.replace(/^libsql:/i, 'https://')).host } catch { /* keep raw */ }
+      globalForPrisma.dbTarget = { kind: 'turso-remote', host, envSource: remote.source }
+    } else {
+      const url = resolveDatabaseUrl()
+      globalForPrisma.dbTarget = {
+        kind: IS_SERVERLESS ? 'file-ephemeral' : 'file-local',
+        envSource: process.env.DATABASE_URL?.startsWith('file:') ? 'DATABASE_URL (file)' : 'auto-resolved',
       }
     }
-    return new PrismaClient({ adapter: new PrismaLibSQL({ url: cleanUrl, authToken }) })
   }
-  return new PrismaClient({ datasourceUrl: url })
+  return globalForPrisma.dbTarget
+}
+
+function createPrismaClient(): PrismaClient {
+  const remote = remoteCandidate()
+  if (remote) {
+    // Hosted Turso (libSQL) — family data and the backend caches survive
+    // cold starts, new instances and redeploys.
+    return new PrismaClient({ adapter: new PrismaLibSQL({ url: remote.url, authToken: remote.token }) })
+  }
+  return new PrismaClient({ datasourceUrl: resolveDatabaseUrl() })
 }
 
 export const db = globalForPrisma.prisma ?? createPrismaClient()

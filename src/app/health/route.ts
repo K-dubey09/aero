@@ -1,5 +1,5 @@
 import { NextResponse, after } from 'next/server'
-import { db, ensureSchema } from '@/lib/db'
+import { db, ensureSchema, dbTargetInfo } from '@/lib/db'
 import { aiProviderInfo } from '@/lib/ai-provider'
 import { stationEnabled } from '@/lib/air-station'
 import { probeCpcbFeed, getCpcbFeed } from '@/lib/cpcb-server'
@@ -9,13 +9,52 @@ import { telegramStatus, ensureTelegramWebhook } from '@/lib/telegram-bot'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-const APP_VERSION = '3.6.0'
+const APP_VERSION = '3.9.0'
+
+/** Write probe — proves persistence END TO END: a real upsert + delete on the
+ *  resolved store. A read-only or wrong-target database (e.g. a stray file DB)
+ *  shows up here as an error, not as a mystery. */
+async function writeProbe(): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+  const key = `health:probe`
+  const t0 = Date.now()
+  try {
+    const value = new Date().toISOString()
+    await db.setting.upsert({
+      where: { key },
+      create: { key, value },
+      update: { value },
+    })
+    const readBack = await db.setting.findUnique({ where: { key } })
+    await db.setting.delete({ where: { key } })
+    return { ok: Boolean(readBack?.value), latencyMs: Date.now() - t0, error: readBack?.value ? undefined : 'write not read back' }
+  } catch (err) {
+    return { ok: false, latencyMs: Date.now() - t0, error: err instanceof Error ? err.message.slice(0, 140) : 'write failed' }
+  }
+}
+
+/** Where the personal data lives — row counts prove users/chats survived the deploy. */
+async function storageCounts(): Promise<{ users: number; telegramChats: number; familyMembers: number; dataCache: number } | { error: string }> {
+  try {
+    await ensureSchema()
+    const [users, chats, members, cache] = await Promise.all([
+      db.user.count(),
+      db.telegramChat.count(),
+      db.familyMember.count(),
+      db.dataCache.count(),
+    ])
+    return { users, telegramChats: chats, familyMembers: members, dataCache: cache }
+  } catch (err) {
+    return { error: err instanceof Error ? err.message.slice(0, 140) : 'counts failed' }
+  }
+}
 
 /**
  * /health — the single URL an external scheduler bot pings (every 1-5 min).
  *
  * It is deliberately cheap and PUBLIC (uptime monitors cannot send secrets):
- *   1. verifies the backend database (the permanent Turso store) answers
+ *   1. verifies the backend database (the permanent Turso store) answers,
+ *      reports WHICH store was resolved (kind + host + env var) and probes a
+ *      real WRITE — persistence is proven, never assumed
  *   2. reports the AI subsystem state (env-level, no model call)
  *   3. reports every built-in scheduled job's IST schedule + last run + due
  *      state — the whole ops picture in one JSON
@@ -57,7 +96,12 @@ export async function GET() {
     void ensureTelegramWebhook().catch(() => undefined)
   })
 
-  const [cpcbProbe, feed] = await Promise.all([probeCpcbFeed(), getCpcbFeed().catch(() => null)])
+  const [probe, counts, cpcbProbe, feed] = await Promise.all([
+    dbOk ? writeProbe() : Promise.resolve({ ok: false, latencyMs: 0, error: 'db unreachable' }),
+    dbOk ? storageCounts() : Promise.resolve({ error: 'db unreachable' } as { error: string }),
+    probeCpcbFeed(),
+    getCpcbFeed().catch(() => null),
+  ])
   const feedParsedAt = feed ? Date.parse(feed.fetchedAt) : NaN
   const feedAgeMin = Number.isFinite(feedParsedAt) ? Math.round((Date.now() - feedParsedAt) / 60000) : null
 
@@ -71,6 +115,9 @@ export async function GET() {
       timezone: 'UTC+05:30',
     },
     db: dbOk ? 'ok' : `error: ${dbError}`,
+    dbTarget: dbTargetInfo(),
+    dbWriteProbe: probe,
+    storage: counts,
     ai: {
       provider: info.provider,
       model: info.model,

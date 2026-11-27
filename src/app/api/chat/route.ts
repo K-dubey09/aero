@@ -220,7 +220,14 @@ export async function POST(req: NextRequest) {
         // resolve the negotiated model so the chip shows what really answers
         const model = info.provider === 'gemini' ? (await resolvedGeminiModel()) || info.model : info.model
         send({ type: 'meta', provider: info.provider, model, live: info.live })
-        for await (const delta of aiChatStream(messages, { temperature: 0.7, maxTokens: 2048 })) {
+        // corrected when the chain skips a pinned/retired model — the done
+        // event carries the model that ACTUALLY answered
+        let answeredModel: string | null = null
+        for await (const delta of aiChatStream(messages, {
+          temperature: 0.7,
+          maxTokens: 2048,
+          onMeta: (m) => { answeredModel = m.model },
+        })) {
           const clean = stripMarkdown(delta)
           if (!clean) continue
           full += clean
@@ -241,7 +248,7 @@ export async function POST(req: NextRequest) {
           putCached(chatCacheKey, full.trim())
           void writeAiEntry(chatCacheKey, full.trim()).catch(() => undefined)
         }
-        send({ type: 'done', degraded: false })
+        send({ type: 'done', degraded: false, model: answeredModel ?? model })
       } catch (err) {
         // provider failure — the NLP copilot keeps the chat useful, and the real
         // reason is surfaced so misconfiguration is never silent

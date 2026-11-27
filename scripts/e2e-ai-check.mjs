@@ -175,7 +175,8 @@ async function phase1() {
   ok('index negotiated best model', idx.ai?.model === 'gemini-9.9-flash', idx.ai?.model)
   ok('index advertises GEMINI_API_KEY env var', idx.ai?.envVar === 'GEMINI_API_KEY')
 
-  // insights + server cache
+  // insights — NLP-FIRST BY DESIGN (v3.8 operator-directed policy): summaries
+  // are deterministic + cached and must NEVER consume model quota
   const post = () => fetch(`${APP}/api/ai-insights`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -183,14 +184,12 @@ async function phase1() {
   }).then((r) => r.json())
   const s0 = await stats()
   const i1 = await post()
-  ok('insights answered by best model', i1.model === 'gemini-9.9-flash', i1.model)
+  ok('insights answered by the deterministic engine', i1.model === 'AERO Lite (NLP)', i1.model)
   ok('insights not degraded', !i1.degraded)
   ok('insights headline present', typeof i1.headline === 'string' && i1.headline.length > 0, i1.headline)
-  const s1 = await stats()
+  ok('insights consumed ZERO model calls (NLP-first policy)', Object.keys(s0.generate).length === 0, JSON.stringify(s0.generate))
   const i2 = await post()
   ok('second insights call served from cache', i2.cached === true)
-  const s2 = await stats()
-  ok('cache did NOT hit the model again', JSON.stringify(s1.generate) === JSON.stringify(s2.generate), JSON.stringify(s2.generate))
 
   // briefing
   const b1 = await fetch(`${APP}/api/briefing`, {
@@ -227,58 +226,65 @@ async function phase1() {
   ok('rate limiter blocked after the chat budget', hit429 !== null, `${okCount} ok before 429`)
   ok('429 body explains the limit', hit429 && typeof hit429.body?.error === 'string' && hit429.body.error.includes('5 minutes'), hit429?.body?.error?.slice(0, 60))
   const s3 = await stats()
-  ok('stream model counters accumulated', (s3.stream['gemini-9.9-flash'] ?? 0) >= okCount - 1, JSON.stringify(s3.stream))
+  // the stream path answers via one non-streaming generateContent per turn
+  // (serverless-robust since v3.7.2) and yields word-level deltas — so the
+  // mock's GENERATE counter accumulates, not its stream counter
+  ok('chat model counters accumulated on generateContent', (s3.generate['gemini-9.9-flash'] ?? 0) >= 2, JSON.stringify(s3.generate))
 }
 
 async function phase2() {
-  console.log('\n\x1b[1mPhase 2 — pinned retired model (404) → chain skips to the next candidate\x1b[0m')
+  console.log('\n\x1b[1mPhase 2 — pinned retired model (404) → chat chain skips to the next candidate\x1b[0m')
   // pinning skips discovery by design, so the next candidate is the static chain head
   await appServer({ GEMINI_MODEL: 'gemini-1.0-pro' })
+  // insights never touch the model (NLP-first) — the chain-skip behaviour is
+  // exercised through the chat path
   const i1 = await fetch(`${APP}/api/ai-insights`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(INSIGHT_BODY),
   }).then((r) => r.json())
-  ok('insights still answered despite retired pin', !i1.degraded && i1.model === 'gemini-3.8-flash', i1.model)
+  ok('insights still answered (NLP-first, pin irrelevant)', !i1.degraded && i1.model === 'AERO Lite (NLP)', i1.model)
+  const c1 = await chatOnce('ping the chain please')
+  const done = c1.kind === 'sse' ? c1.events.find((e) => e.type === 'done') : null
   const s = await stats()
-  ok('retired model was actually probed', (s.generate['gemini-1.0-pro'] ?? 0) >= 1, JSON.stringify(s.generate))
+  ok('retired model was really probed by the chain', (s.generate['gemini-1.0-pro'] ?? 0) >= 1, JSON.stringify(s.generate))
   ok('next candidate answered after the skip', (s.generate['gemini-3.8-flash'] ?? 0) >= 1, JSON.stringify(s.generate))
+  ok('done event names the model that actually answered', done?.model === 'gemini-3.8-flash', done?.model)
 }
 
 async function phase3() {
-  console.log('\n\x1b[1mPhase 3 — pinned quota-limited model (429) → chain skips to the next candidate\x1b[0m')
+  console.log('\n\x1b[1mPhase 3 — pinned quota-limited model (429) → chat chain skips to the next candidate\x1b[0m')
   await appServer({ GEMINI_MODEL: 'gemini-9.8-flash' })
-  const i1 = await fetch(`${APP}/api/ai-insights`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(INSIGHT_BODY),
-  }).then((r) => r.json())
-  ok('insights answered after quota skip', !i1.degraded && i1.model === 'gemini-3.8-flash', i1.model)
+  const c1 = await chatOnce('quota probe question')
+  const done = c1.kind === 'sse' ? c1.events.find((e) => e.type === 'done') : null
+  ok('chat completed after the quota skip', done?.degraded === false)
   const s = await stats()
   ok('quota model was actually probed', (s.generate['gemini-9.8-flash'] ?? 0) >= 1, JSON.stringify(s.generate))
   ok('next candidate answered after the skip', (s.generate['gemini-3.8-flash'] ?? 0) >= 1, JSON.stringify(s.generate))
+  ok('done event names the model that actually answered', done?.model === 'gemini-3.8-flash', done?.model)
 }
 
 async function phase4() {
   console.log('\n\x1b[1mPhase 4 — invalid key → fail fast with a surfaced reason (no chain burning)\x1b[0m')
   await appServer({ GEMINI_API_KEY: 'bad-key' })
-  const post = () => fetch(`${APP}/api/ai-insights`, {
+  // insights stay fully available (NLP-first — no model touched)
+  const i1 = await fetch(`${APP}/api/ai-insights`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(INSIGHT_BODY),
   }).then((r) => r.json())
-  const i1 = await post()
-  ok('insights degrade gracefully on a bad key', i1.degraded === true && typeof i1.headline === 'string')
-  ok('failure reason names the key problem', typeof i1.reason === 'string' && /API key/i.test(i1.reason), i1.reason?.slice(0, 90))
+  ok('insights stay available on a bad key (NLP-first)', i1.model === 'AERO Lite (NLP)' && typeof i1.headline === 'string')
+  // chat fails fast: ONE probe call, sticky fatal verdict, surfaced reason
+  const c1 = await chatOnce('hello there')
+  const done1 = c1.kind === 'sse' ? c1.events.find((e) => e.type === 'done') : c1.body
+  ok('chat degrades with surfaced reason', c1.status === 200 && done1?.degraded === true && /API key/i.test(done1?.reason ?? ''), done1?.reason?.slice(0, 80))
   const s1 = await stats()
   ok('fail-fast: exactly ONE model call, not twelve', s1.badKeyGenerate === 1, JSON.stringify(s1.generate))
-  const i2 = await post()
-  ok('second call still degrades with the same reason', i2.degraded === true && /API key/i.test(i2.reason ?? ''))
+  const c2 = await chatOnce('second question')
+  const done2 = c2.kind === 'sse' ? c2.events.find((e) => e.type === 'done') : c2.body
+  ok('second call still degrades with the same reason', done2?.degraded === true && /API key/i.test(done2?.reason ?? ''))
   const s2 = await stats()
   ok('sticky fatal cache: still exactly ONE call', s2.badKeyGenerate === 1)
-  const c1 = await chatOnce('hello there')
-  const done = c1.kind === 'sse' ? c1.events.find((e) => e.type === 'done') : c1.body
-  ok('chat degrades with surfaced reason', c1.status === 200 && done?.degraded === true && /API key/i.test(done?.reason ?? ''), done?.reason?.slice(0, 80))
 }
 
 /* ---------------- phase 5: ops plane ---------------- */

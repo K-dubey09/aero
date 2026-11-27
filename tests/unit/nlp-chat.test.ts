@@ -124,3 +124,43 @@ test('nlpReply: no CJK or other non-target scripts leak into replies', () => {
     }
   }
 })
+
+test('degraded context: never quotes "AQI 0" or "unknown" as a reading', () => {
+  const empty: NlpContext = { location: 'Ghaziabad, Uttar Pradesh' }
+  const questions = [
+    "how's aqi here",
+    'Aqi abhi kaisa hai',
+    'what is the air quality',
+    'kya mask pehnu',
+    'should I go outside',
+    'tips for today',
+    'what about tomorrow',
+  ]
+  for (const q of questions) {
+    const reply = nlpReply([{ role: 'user', content: q }], empty)
+    assert.ok(reply.length > 0, `degraded reply missing for "${q}"`)
+    assert.ok(!/AQI 0\b/.test(reply), `"AQI 0" leaked for "${q}": ${reply}`)
+    assert.ok(!/category "unknown"/.test(reply), `unknown category leaked for "${q}": ${reply}`)
+  }
+})
+
+test('degraded aqi_now answers honestly and points to a retry', () => {
+  const reply = nlpReply([{ role: 'user', content: "How's aqi here" }], { location: 'Delhi (central)' })
+  assert.match(reply, /Delhi \(central\)/)
+  assert.match(reply, /minute|busy|can't reach/i)
+})
+
+test('"how\'s aqi here" classifies as aqi_now (regression: NLP intro dump)', () => {
+  assert.equal(classifyIntent("How's aqi here"), 'aqi_now')
+  assert.equal(classifyIntent('how is the air'), 'aqi_now')
+  assert.equal(classifyIntent('whats the aqi'), 'aqi_now')
+  assert.equal(classifyIntent('air quality here'), 'aqi_now')
+  assert.equal(classifyIntent('smog kaisa hai'), 'aqi_now')
+  assert.equal(classifyIntent('hawa kaisi hai'), 'aqi_now')
+})
+
+test('grounded context still quotes real numbers after the degraded-path change', () => {
+  const reply = nlpReply([{ role: 'user', content: 'aqi abhi kaisa hai' }], CTX)
+  assert.match(reply, /342/)
+  assert.match(reply, /Very Poor/)
+})
