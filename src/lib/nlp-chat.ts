@@ -35,6 +35,10 @@ export interface NlpContext {
   whoNote?: string
   activities?: string
   members?: NlpMember[]
+  /** true when no location could be resolved at all (no place in the message,
+   *  no home area on the chat and none on the linked account) — the honest
+   *  answer is a "set your home area" prompt, never a fake network error */
+  noLocation?: boolean
 }
 
 export type NlpLang = 'en' | 'hinglish'
@@ -212,6 +216,13 @@ function maskRec(ctx: NlpContext, hi: boolean): string {
  * hiccup in one line and gives the level-agnostic advice for the intent.
  */
 function degradedReply(intent: NlpIntent, ctx: NlpContext, hi: boolean): string | null {
+  // no home area known — say exactly that, never pretend the network blinked
+  // ("I can't reach the live reading" for a location we were never told was WRONG)
+  if (ctx.noLocation && intent !== 'greeting' && intent !== 'capabilities' && intent !== 'thanks') {
+    return hi
+      ? `Abhi main aapka home area nahi jaanta — /location <area> bhejo (jaise "/location Crossing Republik"), phir wahan ka live AQI, forecast aur alerts sab yahin chat mein mil jayega.`
+      : `I don't have your home area yet — send /location <your area> (like "/location Crossing Republik") and from then on its live AQI, forecast and alerts all work right here in this chat.`
+  }
   const loc = place(ctx)
   const dataLine = hi
     ? `Live sensors se reading abhi nahi mil pa rahi ${loc} ke liye — ek minute mein "aqi" phir se poochho, cache refresh ho jayega.`

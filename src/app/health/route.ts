@@ -9,7 +9,7 @@ import { telegramStatus, ensureTelegramWebhook } from '@/lib/telegram-bot'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-const APP_VERSION = '3.9.0'
+const APP_VERSION = '3.9.2'
 
 /** Write probe — proves persistence END TO END: a real upsert + delete on the
  *  resolved store. A read-only or wrong-target database (e.g. a stray file DB)
@@ -118,6 +118,9 @@ export async function GET() {
     dbTarget: dbTargetInfo(),
     dbWriteProbe: probe,
     storage: counts,
+    authSecret: process.env.AUTH_SECRET?.trim() || process.env.NEXTAUTH_SECRET?.trim()
+      ? 'set'
+      : 'default (sessions forgeable + field encryption shared across deployments — set AUTH_SECRET in Vercel → Environment Variables)',
     ai: {
       provider: info.provider,
       model: info.model,

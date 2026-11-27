@@ -164,3 +164,32 @@ test('grounded context still quotes real numbers after the degraded-path change'
   assert.match(reply, /342/)
   assert.match(reply, /Very Poor/)
 })
+
+/* ------------------------------------------------------------ no-location honesty (v3.9.2) */
+
+test('noLocation: "What\'s the aqi here" asks for /location instead of a fake network error', () => {
+  const reply = nlpReply([{ role: 'user', content: "What's the aqi here" }], { noLocation: true })
+  assert.match(reply, /\/location/i)
+  assert.match(reply, /home area/i)
+  assert.doesNotMatch(reply, /can'?t reach/i, 'must never fake a network failure when the location is simply unknown')
+  assert.doesNotMatch(reply, /AQI 0/, 'never quote a placeholder number')
+})
+
+test('noLocation: Hinglish "aqi yahan kaisa hai" gets the Hinglish prompt', () => {
+  const reply = nlpReply([{ role: 'user', content: 'Aqi yahan kaisa hai' }], { noLocation: true })
+  assert.match(reply, /\/location/i)
+  assert.match(reply, /home area|bata/i)
+})
+
+test('noLocation: greetings and identity questions still answer normally', () => {
+  const greeting = nlpReply([{ role: 'user', content: 'hello' }], { noLocation: true })
+  assert.doesNotMatch(greeting, /\/location/i)
+  const who = nlpReply([{ role: 'user', content: 'who are you?' }], { noLocation: true })
+  assert.doesNotMatch(who, /\/location/i)
+})
+
+test('degraded data (location known, feed down) keeps the honest fetch-failure line', () => {
+  const reply = nlpReply([{ role: 'user', content: 'Aqi' }], { location: 'Ghaziabad, Uttar Pradesh' })
+  assert.match(reply, /can'?t reach the live reading/i)
+  assert.doesNotMatch(reply, /\/location/i)
+})

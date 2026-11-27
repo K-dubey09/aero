@@ -121,3 +121,15 @@ test('dbTargetInfo warns on per-deployment (dpl-) Turso hosts', async () => {
   const pick = remoteCandidate(env)
   assert.ok(pick && /^dpl-/i.test(new URL(pick.url.replace(/^libsql:/i, 'https://')).host), 'dpl- host detected')
 })
+
+test('mentionsHomeArea: home pronouns detected, real places not', async () => {
+  const { mentionsHomeArea } = await import('../../src/lib/telegram-bot')
+  // the exact transcript bug: English here-questions must read as home-area asks
+  assert.equal(mentionsHomeArea("What's the aqi here"), true)
+  assert.equal(mentionsHomeArea('Aqi'), false)
+  assert.equal(mentionsHomeArea('aqi yahan kaisa hai'), true)
+  assert.equal(mentionsHomeArea('idhar ka aqi'), true)
+  assert.equal(mentionsHomeArea('aqi in Ghaziabad'), false)
+  assert.equal(mentionsHomeArea('mera area ka aqi batao'), true)
+  assert.equal(mentionsHomeArea('ghar ke pass ka aqi'), true)
+})

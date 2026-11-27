@@ -169,9 +169,10 @@ export function dbTargetInfo(): DbTarget {
       let host = remote.url
       try { host = new URL(remote.url.replace(/^libsql:/i, 'https://')).host } catch { /* keep raw */ }
       // per-deployment branch databases (Vercel Turso integration branching)
-      // are wiped on every redeploy — surface it instead of losing data silently
+      // are wiped on every redeploy — surface it with the EXACT fix instead of
+      // losing data silently
       const warning = /^dpl-/i.test(host)
-        ? 'per-deployment branch database — data will NOT survive redeploys. Set DATABASE_URL + DATABASE_AUTH_TOKEN (or the integration\'s Production database) to the main database for permanence.'
+        ? 'per-deployment branch database — data will NOT survive redeploys. Fix: add DATABASE_URL + DATABASE_AUTH_TOKEN (pointing at your MAIN Turso database) in Vercel → Settings → Environment Variables, then redeploy. They win over the integration-injected TURSO_DATABASE_URL. Alternative: Vercel → Storage → Turso → point the Production environment at the main database.'
         : undefined
       globalForPrisma.dbTarget = { kind: 'turso-remote', host, envSource: remote.source, ...(warning ? { warning } : {}) }
     } else {
@@ -188,6 +189,19 @@ export function dbTargetInfo(): DbTarget {
 function createPrismaClient(): PrismaClient {
   const remote = remoteCandidate()
   if (remote) {
+    try {
+      const host = new URL(remote.url.replace(/^libsql:/i, 'https://')).host
+      if (/^dpl-/i.test(host)) {
+        console.error(
+          `[db] the resolved database "${host}" is a PER-DEPLOYMENT BRANCH — all users, chats and caches ` +
+          'are wiped on every redeploy. Fix (2 minutes): in Vercel → Settings → Environment Variables add\n' +
+          '       DATABASE_URL      = your MAIN Turso database URL   (libsql://… — from the Turso dashboard, NOT a dpl-* branch)\n' +
+          '       DATABASE_AUTH_TOKEN = a token for that main database (turso db tokens create <db>)\n' +
+          '     then redeploy. DATABASE_URL wins over the integration-injected TURSO_DATABASE_URL, so storage becomes permanent.\n' +
+          '     (Alternative: Vercel → Storage → your Turso store → set the Production environment to the main database.)',
+        )
+      }
+    } catch { /* host parse — the /health probe still reports it */ }
     // Hosted Turso (libSQL) — family data and the backend caches survive
     // cold starts, new instances and redeploys.
     return new PrismaClient({ adapter: new PrismaLibSQL({ url: remote.url, authToken: remote.token }) })

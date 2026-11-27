@@ -244,6 +244,8 @@ interface ChatRow {
   locLabel: string | null
   locLat: number | null
   locLon: number | null
+  /** linked AeroGuard account ("Connect Telegram") — enables the saved-home fallback */
+  userId: string | null
 }
 
 async function upsertChatMeta(chatId: string, username?: string, firstName?: string): Promise<ChatRow> {
@@ -261,6 +263,7 @@ async function upsertChatMeta(chatId: string, username?: string, firstName?: str
     locLabel: row.locLabel,
     locLat: row.locLat,
     locLon: row.locLon,
+    userId: row.userId,
   }
 }
 
@@ -275,6 +278,7 @@ const DEFAULT_CHAT: Omit<ChatRow, 'chatId'> = {
   locLabel: null,
   locLat: null,
   locLon: null,
+  userId: null,
 }
 
 async function chatStateFor(chatId: string, username?: string, firstName?: string): Promise<ChatRow> {
@@ -452,6 +456,11 @@ export interface ResolvedPlace { lat: number; lon: number; label: string; region
 
 const NOISE = /\b(aqi|air\s*quality|pollution|hawa|index|level|right\s*now|now|today|current|current(ly)|kya|hai|hain|ka|ki|ke|kya\s*hota|kaisa|kaisi|kaise|kitna|kitne|abhi|batao|dedo|dena|please|pls|mein|me|what'?s|whats|the|is|are|how|will|going|to|here|yaha|yahan|idhar|idher|my\s*area|my\s*place|my\s*location)\b/gi
 
+/** "How's aqi here", "aqi yahan kaisa hai" — a place pronoun, never a geocodable place. */
+export function mentionsHomeArea(text: string): boolean {
+  return /\b(here|yaha|yahan|idhar|idher|my\s*area|my\s*place|my\s*location|mera\s*area|meri\s*location|ghar\s*ke\s*(pass|paas))\b/i.test(text)
+}
+
 /**
  * "aqi in Ghaziabad", "ghaziabad ka aqi kya hai", "aqi for Noida Sector 62
  * right now" → "Ghaziabad" / "Noida Sector 62". Strip-first (filler words
@@ -504,6 +513,21 @@ async function placeFor(chat: ChatRow, argText: string | null): Promise<Resolved
   }
   if (chat.locLat != null && chat.locLon != null) {
     return { lat: chat.locLat, lon: chat.locLon, label: chat.locLabel ?? 'your saved location', region: '' }
+  }
+  // linked chat without its own home area → fall back to the account's newest
+  // saved place, so "aqi here" works right after Connect even before /location
+  if (chat.userId) {
+    try {
+      const saved = await db.savedLocation.findFirst({
+        where: { userId: chat.userId },
+        orderBy: { createdAt: 'desc' },
+      })
+      if (saved && Number.isFinite(saved.lat) && Number.isFinite(saved.lon)) {
+        let label = saved.label
+        try { label = decryptField(saved.label) } catch { /* label stored in plain text */ }
+        return { lat: saved.lat, lon: saved.lon, label: label || 'your saved location', region: '' }
+      }
+    } catch { /* best-effort fallback — degraded state handled by the caller */ }
   }
   return null
 }
@@ -637,6 +661,23 @@ async function staleSnapshotFor(place: ResolvedPlace): Promise<AirSnapshot | nul
   }
 }
 
+/**
+ * Live read with ONE gentle retry — a single upstream blip (Open-Meteo burst
+ * 429, momentary DNS hiccup) must not turn a grounded answer into a degraded
+ * "can't reach" reply. The kv-cache has no negative caching, so a retry after
+ * a short pause genuinely re-fetches.
+ */
+async function snapshotWithRetry(place: ResolvedPlace, attempts = 2): Promise<AirSnapshot | null> {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const snap = await snapshotFor(place)
+      if (snap) return snap
+    } catch { /* transient upstream error — retry once */ }
+    if (i < attempts - 1) await new Promise((r) => setTimeout(r, 1200))
+  }
+  return null
+}
+
 function liveDataBlock(s: AirSnapshot): string {
   const ageNote = s.stale && s.cachedAgeMin ? ` (cached, ${s.cachedAgeMin} min old)` : ''
   const lines = [
@@ -675,7 +716,7 @@ STYLE
 const HISTORY = new Map<string, Array<{ role: string; content: string }>>()
 const HISTORY_MAX = 10
 
-async function answerNatural(chatId: string, text: string, snap: AirSnapshot | null): Promise<string> {
+async function answerNatural(chatId: string, text: string, snap: AirSnapshot | null, noPlace = false): Promise<string> {
   const history = HISTORY.get(chatId) ?? []
   history.push({ role: 'user', content: text })
   if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)
@@ -706,7 +747,7 @@ async function answerNatural(chatId: string, text: string, snap: AirSnapshot | n
       bestWindow: snap.bestWindow,
       weather: snap.weather,
       dispersion: snap.dispersion,
-    } : {}) || 'Ask me about air quality — "aqi in Ghaziabad", "kya mask pehnu", "forecast for tomorrow", "alerts on".'
+    } : (noPlace ? { noLocation: true } : {})) || 'Ask me about air quality — "aqi in Ghaziabad", "kya mask pehnu", "forecast for tomorrow", "alerts on".'
   }
   history.push({ role: 'assistant', content: reply })
   if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)
@@ -832,13 +873,13 @@ async function replyForCommand(chat: ChatRow, raw: string): Promise<string | nul
     case '/aqi': {
       const place = await placeFor(chat, extractPlaceQuery(arg) ?? (arg.trim() || null))
       if (!place) return 'Tell me a place — try "/aqi Ghaziabad" or "/aqi in Noida Sector 62".'
-      const snap = await snapshotFor(place)
+      const snap = await snapshotWithRetry(place)
       return snap ? snapSummary(snap) : `Could not read air data for ${place.label} right now — try again in a minute.`
     }
     case '/forecast': {
       const place = await placeFor(chat, extractPlaceQuery(arg) ?? (arg.trim() || null))
       if (!place) return 'Tell me a place — try "/forecast Ghaziabad".'
-      const snap = await snapshotFor(place)
+      const snap = await snapshotWithRetry(place)
       return snap ? forecastSummary(snap) : `Could not read air data for ${place.label} right now.`
     }
     case '/alerts': {
@@ -875,7 +916,7 @@ async function replyForCommand(chat: ChatRow, raw: string): Promise<string | nul
     case '/digest': {
       const place = await placeFor(chat, null)
       if (!place) return 'Set a home location first: /location <place>.'
-      const snap = await snapshotFor(place)
+      const snap = await snapshotWithRetry(place)
       return snap ? digestSummary(snap) : 'Air data is not answering right now — try again shortly.'
     }
     case '/stop':
@@ -928,16 +969,21 @@ export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: 
       reply = 'I could not save that setting just now (the database blinked). Please try the same command again in a few seconds.'
     }
   } else {
-    // natural language: resolve a place from the message, ground the answer
+    // natural language: resolve a place from the message, ground the answer.
+    // "here"-style questions ("What's the aqi here", "aqi yahan kaisa hai",
+    // see mentionsHomeArea) never geocode — extractPlaceQuery already strips
+    // them to null, so they fall straight through to the chat's home area.
+    // When NO home area is known anywhere (chat row empty AND the linked
+    // account has no saved place) the honest answer is a /location prompt,
+    // not a fake network error.
     const placeQuery = extractPlaceQuery(text)
     let place = placeQuery ? await resolvePlace(placeQuery) : null
-    if (!place) place = await placeFor(chat, null)
+    if (!place) place = await placeFor(chat, null) // chat home → linked account's saved place
+    const noPlace = !place
     let snap: AirSnapshot | null = null
-    try {
-      if (place) snap = await snapshotFor(place)
-    } catch { /* fall through to the cached copy */ }
+    if (place) snap = await snapshotWithRetry(place)
     if (!snap && place) snap = await staleSnapshotFor(place) // labeled cached copy — better than a capability dump
-    reply = await answerNatural(chatId, text, snap)
+    reply = await answerNatural(chatId, text, snap, noPlace)
   }
 
   return { chatId, reply, detail: 'ok' }
@@ -1011,6 +1057,7 @@ export async function runTelegramAlerts(): Promise<TelegramAlertsSummary> {
       locLabel: r.locLabel,
       locLat: r.locLat,
       locLon: r.locLon,
+      userId: r.userId,
     }))
   } catch {
     return summary
