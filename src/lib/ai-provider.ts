@@ -20,7 +20,6 @@
 import {
   toGeminiContents,
   extractGeminiText,
-  parseGeminiSse,
   geminiThinkingConfig,
   rankGeminiModels,
   finishReasonOf,
@@ -478,7 +477,37 @@ async function geminiCall(
   }
 }
 
-/** Gemini SSE stream; yields text deltas. Falls through model candidates once. */
+/**
+ * Word-level split used to stream a completed answer to the client smoothly
+ * ("streaming, not chunking"): the model call completes in ONE request (no
+ * fragile serverless SSE leg to Google), then the text is released in small
+ * deltas the browser renders progressively.
+ */
+export function smoothChunks(text: string, maxWords = 3): string[] {
+  const words = text.split(/(\s+)/) // keep whitespace tokens for exact join
+  const out: string[] = []
+  let buf = ''
+  let wordsInBuf = 0
+  for (const tok of words) {
+    buf += tok
+    if (/\S/.test(tok)) wordsInBuf++
+    if (wordsInBuf >= maxWords) {
+      out.push(buf)
+      buf = ''
+      wordsInBuf = 0
+    }
+  }
+  if (buf) out.push(buf)
+  return out.length ? out : [text]
+}
+
+/**
+ * Gemini streaming for callers: one non-streaming generateContent request per
+ * candidate (empirically far more robust from serverless than an SSE leg,
+ * which Google/networks kill mid-answer after a long silent thinking
+ * preamble), then the finished answer is yielded as smooth word-level
+ * deltas. Falls through model candidates with the same typed-error rules.
+ */
 async function* geminiStream(
   system: string | null,
   contents: ReturnType<typeof toGeminiContents>['contents'],
@@ -497,66 +526,29 @@ async function* geminiStream(
       const variants = thinking ? [true, false] : [false]
       for (const withThinking of variants) {
         const attemptStart = Date.now()
-        let yieldedChars = 0 // THIS candidate's delivered answer length (visible to catch)
         try {
-          const res = await fetch(
-            `${geminiBase()}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-              body: JSON.stringify(geminiBody(model, system, contents, opts, withThinking)),
-              signal: AbortSignal.timeout(55_000),
-            },
-          )
-          if (!res.ok) {
-            const detail = scrubKey(await res.text().catch(() => '')).slice(0, 2000)
-            reportGeminiFailure(res.status, detail)
-            throw typedGeminiFailure(res.status, detail)
-          }
-          if (!res.body) throw new Error('Gemini stream returned no body')
-
-          const reader = res.body.getReader()
-          const decoder = new TextDecoder()
-          let buffer = ''
-          let any = false
-          let finishReason: string | null = null
-          for (;;) {
-            const { done, value } = await reader.read()
-            if (done) break
-            buffer += decoder.decode(value, { stream: true })
-            const { payloads, rest } = parseGeminiSse(buffer)
-            buffer = rest
-            for (const p of payloads) {
-              const fr = finishReasonOf(p)
-              if (fr) finishReason = fr
-              const text = extractGeminiText(p)
-              if (text) {
-                any = true
-                yieldedChars += text.trim().length
-                yield text
-              }
-            }
-          }
-          const tail = extractGeminiText(parseGeminiSse(buffer + '\n\n').payloads[0] ?? [])
-          if (tail) {
-            yieldedChars += tail.trim().length
-            yield tail
-          }
-          if (!any) {
+          const body = geminiBody(model, system, contents, opts, withThinking)
+          const json = await geminiFetch(model, 'generateContent', body, key, AbortSignal.timeout(55_000))
+          const text = extractGeminiText(json)
+          if (!text.trim()) {
             noteModelFailure(model)
-            throw new Error('Empty Gemini stream')
+            lastErr = new Error(`Gemini returned an empty completion from ${model}`)
+            if (withThinking) continue
+            break
           }
-          // the stream closed cleanly but the budget ran out during thinking —
-          // the "answer" the user saw is 1-2 orphan words. Surface it as a
-          // failure so the next candidate completes the reply.
-          if (finishReason === 'MAX_TOKENS' && yieldedChars < MIN_ANSWER_CHARS) {
+          // thinking spent the budget before the answer started — this
+          // candidate's cap is unusable, retry without thinking / next model
+          if (finishReasonOf(json) === 'MAX_TOKENS' && text.trim().length < MIN_ANSWER_CHARS) {
             noteModelFailure(model)
-            throw new Error('Gemini hit the token cap during thinking — answer never started')
+            lastErr = new Error(`Gemini hit the token cap during thinking on ${model} — answer never started`)
+            if (withThinking) continue
+            break
           }
           stickyModel = model
           noteModelSuccess(model)
           fatalFailure = null // a success proves the earlier fatal verdict is stale
           reportGeminiSuccess() // clears any transient quota cooldown
+          yield* smoothChunks(text)
           return
         } catch (err) {
           // this candidate is unusable — fall through to the next one
@@ -572,21 +564,15 @@ async function* geminiStream(
           }
           // fatal (bad key, region block, disabled API) — no candidate can fix it
           if (err instanceof GeminiFatalError) throw err
-          // Mid-stream connection kills (serverless networks and datacenter
-          // egress drop long-running SSE legs) — when THIS candidate delivered
-          // less than a real answer and failed fast, the NEXT candidate can
-          // still complete the reply. Propagating here is what used to leave
-          // a 1-2 word orphan bubble in the UI. A meaningful partial answer
-          // (or a slow failure that already ate the time budget) propagates —
-          // appending a second full answer would duplicate it.
-          const elapsed = Date.now() - attemptStart
-          if (yieldedChars < MIN_ANSWER_CHARS && elapsed < RETRY_ELAPSED_BUDGET_MS) {
+          // fast transient failures (killed body, reset connection) — the next
+          // candidate can still deliver a full answer within the time budget
+          if (Date.now() - attemptStart < Math.min(RETRY_ELAPSED_BUDGET_MS, 27_500)) {
             noteModelFailure(model)
             lastErr = err instanceof Error ? err : new Error(String(err))
-            break // next candidate appends the missing answer
+            break
           }
-          noteModelFailure(model) // slow failure — strike the model, then surface
-          throw err
+          noteModelFailure(model) // slow failure — strike the model too, then surface
+          throw err // slow transient / unknown — surface immediately
         }
       }
     }

@@ -2,15 +2,13 @@
  * Briefing engine — shared by the /api/briefing route and the cron prefetch.
  *
  * A briefing is generated at most once per (location, AQI band, trend, hour):
- *  1. read the persistent AiCache (SQLite) — fresh hits cost zero model calls
- *  2. miss → ONE governor-paced Gemini call, result written back to SQLite
- *  3. provider failure → stale copy, else the deterministic template
- *
- * The NLP copilot is the last-resort brain: when Gemini is unavailable and no
- * cached copy exists, a grounded, language-aware fallback keeps the card useful.
+ *  1. read the persistent AiCache — fresh hits cost zero compute
+ *  2. miss → the grounded NLP engine answers directly (BY DESIGN summaries
+ *     never consume model quota — only the AERO chat and the Telegram bot
+ *     may call Gemini), result written back for every later reader
+ *  3. engine hiccup → stale copy, else the deterministic template
  */
-import { aiChatText } from './ai-provider'
-import { readAiEntry, writeAiEntry, providerHealthy, aiCacheScope } from './ai-store'
+import { readAiEntry, writeAiEntry } from './ai-store'
 import { cached, subtleTtlMs, aiTimeBucket } from './ai-cache'
 
 export interface BriefingInput {
@@ -41,20 +39,6 @@ const TTL_BASE_MS = 150 * 60_000 // 2.5 h
 const TTL_JITTER_MS = 30 * 60_000 // +0-30 min, deterministic per key
 const STALE_MS = 48 * 60 * 60 * 1000 // failure safety net: yesterday's answer
 
-const SYSTEM = `You are AERO, the briefing officer of AeroGuard — an air-quality command center for India.
-
-Write a DAILY AIR BRIEFING: a tight situation report for a household operator.
-
-FORMAT (plain text, no markdown syntax, no headings, no tables):
-- Exactly 3 short paragraphs separated by blank lines.
-- Paragraph 1 "SITUATION": current AQI, category, dominant pollutant and what the atmosphere is doing (wind/humidity/rain), grounded ONLY in the data.
-- Paragraph 2 "OUTLOOK": the next-hours trend, the cleanest window, and one pattern from the past week (morning vs evening peaks) if provided.
-- Paragraph 3 "ORDERS": exactly 2-3 concrete directives, prioritised for the family members listed (name them if present). Mention masks/purifier/ventilation only where warranted by the AQI level.
-
-RULES
-- Use ONLY numbers and facts from the provided data block. Never invent events or sources.
-- Max 220 words total. Precise, calm, mission-control tone. Simple English.`
-
 /** Deterministic mission-control template — the floor that never breaks. */
 export function template(input: BriefingInput): string {
   const p1 = `SITUATION — ${input.location} is at AQI ${input.aqi} (${input.category}); the dominant pollutant is ${input.dominant}. ${input.weather}. ${input.dispersion}.`
@@ -63,7 +47,10 @@ export function template(input: BriefingInput): string {
   return `${p1}\n\n${p2}\n\n${p3}`
 }
 
-/** N95-grade NLP fallback when no AI provider answers and no cache exists. */
+/**
+ * Grounded NLP briefing — the designed summary path: same mission-control
+ * format, zero model quota.
+ */
 function nlpBriefing(input: BriefingInput): string {
   const aqi = input.aqi
   const worsens = /worsen/i.test(input.trend)
@@ -92,24 +79,6 @@ export function briefingCacheKey(input: Pick<BriefingInput, 'location' | 'aqi' |
   ].join(':')
 }
 
-function dataBlock(input: BriefingInput): string {
-  return [
-    `Location: ${input.location}`,
-    `Current AQI (CPCB): ${input.aqi} — ${input.category}`,
-    `Dominant pollutant: ${input.dominant}`,
-    `Readings: ${input.readings}`,
-    `Weather now: ${input.weather}`,
-    `Dispersal: ${input.dispersion}`,
-    `Next-hours trend: ${input.trend}`,
-    `Cleanest window: ${input.bestWindow ?? 'not available'}`,
-    `Past 24h: ${input.past24h}`,
-    `Next 24h forecast: ${input.next24h}`,
-    `Weekly pattern: ${input.weekly}`,
-    `WHO comparison: ${input.whoNote}`,
-    `Activity verdicts: ${input.activities}`,
-    input.members ? `Family: ${input.members}` : 'Family: not set',
-  ].join('\n')
-}
 
 export interface BriefingResult {
   briefing: string
@@ -122,75 +91,52 @@ export interface BriefingResult {
 }
 
 /**
- * Resolve a briefing: DB cache → Gemini (governor-paced, memory-deduped) →
- * stale DB copy → NLP grounding → deterministic template. Never throws.
+ * Resolve a briefing: DB cache → grounded NLP engine (NLP-first BY DESIGN) →
+ * stale DB copy → deterministic template. Never throws.
  */
 export async function resolveBriefing(input: BriefingInput): Promise<BriefingResult> {
-  // scoped by provider+key so a key rotation invalidates cached answers
-  const key = `${aiCacheScope()}:${briefingCacheKey(input)}`
+  const key = briefingCacheKey(input)
   const ttlMs = subtleTtlMs(key, TTL_BASE_MS, TTL_JITTER_MS)
 
-  // 1. persistent cache — fresh copies answer instantly, zero model calls
+  // 1. persistent cache — fresh copies answer instantly, zero compute
   const stored = await readAiEntry(key, ttlMs, STALE_MS)
   if (stored && stored.source !== 'db-degraded') {
     return { briefing: stored.text, degraded: false, cached: true, source: stored.source, model: stored.model }
   }
 
-  // 2. one model call per key per refresh period (memory cache dedupes concurrent loads)
+  // 2. NLP-first by design — one engine pass per key per refresh period
+  //    (memory cache dedupes concurrent loads), persisted for every reader
   try {
     const { value, state } = await cached<{ text: string; model?: string }>(key, {
       ttlMs,
       staleMs: STALE_MS,
       max: 200,
-      fn: async () => {
-        const text = (
-          await aiChatText(
-            [
-              { role: 'assistant', content: SYSTEM },
-              { role: 'assistant', content: `DATA BLOCK:\n${dataBlock(input)}` },
-              { role: 'user', content: 'Generate the daily air briefing now.' },
-            ],
-            { temperature: 0.7, maxTokens: 1600 }, // thinking models reason out of this budget first
-          )
-        ).trim()
-        if (!text) throw new Error('Empty completion')
-        return { text }
-      },
+      fn: async () => ({ text: nlpBriefing(input), model: 'AERO Lite (NLP)' }),
     })
-    await writeAiEntry(key, value.text)
+    await writeAiEntry(key, value.text, { model: value.model })
     return {
       briefing: value.text,
       degraded: false,
       cached: state === 'hit',
       source: state === 'hit' ? 'memory' : undefined,
-      ...(value.model ? { model: value.model } : {}),
+      model: value.model,
     }
   } catch (err) {
-    const reason = err instanceof Error ? err.message : 'AI provider unavailable'
+    const reason = err instanceof Error ? err.message : 'NLP engine unavailable'
 
-    // 3. stale copy from an earlier run — keep its degraded flag honest so a
-    //    stored NLP answer is never mistaken for a real model briefing
+    // 3. stale copy from an earlier run keeps the card alive
     if (stored) {
-      const storedDegraded = stored.source === 'db-degraded'
       return {
         briefing: stored.text,
-        degraded: storedDegraded,
+        degraded: stored.source === 'db-degraded',
         cached: true,
         stale: true,
         source: stored.source,
         model: stored.model,
-        ...(storedDegraded ? { reason } : {}),
       }
     }
 
-    // 4. NLP fallback — grounded in the live data block, language-aware
-    if (!providerHealthy()) {
-      const text = nlpBriefing(input)
-      await writeAiEntry(key, text, { degraded: true })
-      return { briefing: text, degraded: true, cached: false, source: 'db-degraded', reason }
-    }
-
-    // 5. deterministic floor
+    // 4. deterministic floor
     return { briefing: template(input), degraded: true, cached: false, reason }
   }
 }

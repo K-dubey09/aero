@@ -135,13 +135,38 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
       const ctype = res.headers.get('content-type') ?? ''
 
       if (ctype.includes('text/event-stream') && res.body) {
-        // real token streaming from Gemini / OpenAI-compatible providers
+        // real token streaming from Gemini / OpenAI-compatible providers —
+        // buffered and flushed on a short interval so the reply always renders
+        // smoothly (typewriter), never as one chunk, regardless of how the
+        // server delivers the deltas (model stream, NLP fallback, cache)
         setMessages((m) => [...m, { role: 'assistant', content: '' }])
         const reader = res.body.getReader()
         const decoder = new TextDecoder()
         let buf = ''
         let full = ''
+        let pending = '' // un-flushed text — drained by the reveal timer
         let done = false
+        let drainDone = false
+        const flushTimer = revealTimer.current = setInterval(() => {
+          if (!pending) {
+            if (drainDone) {
+              clearInterval(flushTimer)
+              setBusy(false)
+            }
+            return
+          }
+          // release a few words at a time for a smooth reveal
+          const take = pending.slice(0, 14)
+          pending = pending.slice(14)
+          full += take
+          const snapshot = full
+          setMessages((m) => {
+            const copy = [...m]
+            copy[copy.length - 1] = { role: 'assistant', content: snapshot }
+            return copy
+          })
+        }, 16)
+        const pushDelta = (text: string) => { pending += text }
         for (;;) {
           const { done: rdDone, value } = await reader.read()
           if (rdDone) break
@@ -158,13 +183,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
             if (ev.type === 'meta') {
               setMeta({ provider: ev.provider, model: ev.model, live: ev.live })
             } else if (ev.type === 'delta' && typeof ev.text === 'string') {
-              full += ev.text
-              const snapshot = full
-              setMessages((m) => {
-                const copy = [...m]
-                copy[copy.length - 1] = { role: 'assistant', content: snapshot }
-                return copy
-              })
+              pushDelta(ev.text)
             } else if (ev.type === 'done') {
               setDegraded(Boolean(ev.degraded))
               if (ev.engine === 'nlp') setEngine('nlp')
@@ -173,9 +192,9 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
             }
           }
         }
-        if (!done && !full.trim()) throw new Error('Empty reply')
-        if (!full.trim()) throw new Error('Empty reply')
-        setBusy(false)
+        if (!done && !full.trim() && !pending.trim()) throw new Error('Empty reply')
+        if (!full.trim() && !pending.trim()) throw new Error('Empty reply')
+        drainDone = true // timer drains the rest, then clears busy
       } else {
         // JSON reply (cached instant answer or compatibility path)
         const json = (await res.json()) as { reply?: string; degraded?: boolean; cached?: boolean; engine?: string; reason?: string }
@@ -186,6 +205,12 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
         reveal(json.reply)
       }
     } catch (e) {
+      // stop any in-flight typewriter drain before writing the error bubble —
+      // otherwise pending deltas would be appended onto the wrong message
+      if (revealTimer.current) {
+        clearInterval(revealTimer.current)
+        revealTimer.current = null
+      }
       if (e instanceof DOMException && e.name === 'AbortError') {
         setBusy(false)
         return
@@ -205,6 +230,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   const stop = useCallback(() => {
     abortRef.current?.abort()
     if (revealTimer.current) clearInterval(revealTimer.current)
+    revealTimer.current = null
     setBusy(false)
   }, [])
 

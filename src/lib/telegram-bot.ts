@@ -94,7 +94,8 @@ export async function ensureTelegramWebhook(force = false, originOverride?: stri
     await tgApi(token, 'setWebhook', {
       url,
       ...(secret ? { secret_token: secret } : {}),
-      allowed_updates: JSON.stringify(['message']),
+      // real array — Telegram's JSON API expects the list itself here
+      allowed_updates: ['message'],
       drop_pending_updates: false,
     }, 8000)
     ensuredAt = Date.now()
@@ -231,17 +232,30 @@ export async function createTelegramLinkCode(userId: string): Promise<{ code: st
 
 export type LinkConsumeReason = 'unknown-code' | 'expired' | 'already-used'
 
+export interface LinkConsumeResult {
+  ok: boolean
+  reason?: LinkConsumeReason
+  /** home area seeded from the account's saved location (or already set) */
+  location?: string | null
+  /** alerts switched on automatically during linking */
+  alertsOn?: boolean
+  threshold?: number
+}
+
 /**
  * Webhook side of "Connect Telegram": validate the deep-link code and bind
  * the chat to the account. One chat per account — linking a new chat clears
  * the previous binding (that chat keeps its own prefs, just unlinked). The
  * linked chat is also registered (encrypted) as the account's browser-closed
  * Telegram alert channel, so the existing account-alert pipeline reaches it.
+ *
+ * "Start working directly": if the chat has no home area yet, the account's
+ * saved location is seeded and alerts switch ON immediately.
  */
 export async function consumeTelegramLinkCode(
   code: string,
   chatId: string,
-): Promise<{ ok: boolean; reason?: LinkConsumeReason }> {
+): Promise<LinkConsumeResult> {
   await ensureSchema()
   const clean = code.trim().toUpperCase()
   const row = await db.telegramLink.findUnique({ where: { code: clean } })
@@ -254,13 +268,39 @@ export async function consumeTelegramLinkCode(
 
   // one chat per account — release any previous binding
   await db.telegramChat.updateMany({ where: { userId: row.userId, NOT: { chatId } }, data: { userId: null } })
-  await upsertChatMeta(chatId) // make sure the row exists (prefs preserved)
+  const chat = await upsertChatMeta(chatId) // make sure the row exists (prefs preserved)
   await db.telegramChat.update({ where: { chatId }, data: { userId: row.userId, updatedAt: now } })
 
   await db.alertChannel.deleteMany({ where: { userId: row.userId, kind: 'telegram' } })
   await db.alertChannel.create({ data: { userId: row.userId, kind: 'telegram', target: encryptField(chatId) } })
 
-  return { ok: true }
+  // start working directly: seed the home area from the account's saved
+  // locations when the chat has none, and switch alerts on
+  let location: string | null = chat.locLabel
+  let alertsOn = chat.alertsEnabled
+  if (chat.locLat == null || chat.locLon == null) {
+    try {
+      const saved = await db.savedLocation.findFirst({
+        where: { userId: row.userId },
+        orderBy: { createdAt: 'desc' },
+      })
+      if (saved) {
+        let label = saved.label
+        try { label = decryptField(saved.label) } catch { /* label stored in plain text */ }
+        await db.telegramChat.update({
+          where: { chatId },
+          data: { locLabel: label, locLat: saved.lat, locLon: saved.lon, updatedAt: new Date().toISOString() },
+        })
+        location = label
+      }
+    } catch { /* seeding is best-effort */ }
+  }
+  if (location && !alertsOn) {
+    await db.telegramChat.update({ where: { chatId }, data: { alertsEnabled: true, updatedAt: new Date().toISOString() } })
+    alertsOn = true
+  }
+
+  return { ok: true, location, alertsOn, threshold: chat.threshold }
 }
 
 /** Deletes this account's Telegram channel rows whose decrypted target is `chatId`. */
@@ -588,14 +628,22 @@ async function replyForCommand(chat: ChatRow, raw: string): Promise<string | nul
       if (/^[A-Z0-9]{6,10}$/i.test(argCode)) {
         const res = await consumeTelegramLinkCode(argCode, chat.chatId)
         if (res.ok) {
-          return [
-            'Connected! This chat is now linked to your AeroGuard account.',
-            '',
-            'What you get:',
-            '- Threshold + predictive alerts and the Sunday weekly report arrive here (turn on with /alerts on)',
-            '- Alert settings edited in the web app show up in this chat — and /alerts, /threshold, /location here update the app',
-            '- Ask anything, any style: "aqi abhi kaisa hai?", "forecast for tomorrow", "should the kids play outside?"',
-          ].join('\n')
+          const lines = ['Connected! This chat is now linked to your AeroGuard account.', '']
+          if (res.location && res.alertsOn) {
+            lines.push(
+              `Watching ${res.location} right now — alerts are ON (threshold ${res.threshold ?? 200}).`,
+              '',
+            )
+          } else if (res.location) {
+            lines.push(`Home area: ${res.location}. Send /alerts on to start watching it.`, '')
+          } else {
+            lines.push('Set your home area once: /location <your area> — then /alerts on.', '')
+          }
+          lines.push(
+            'Alert settings edited in the web app show up in this chat — and /alerts, /threshold, /location here update the app.',
+            'Ask anything, any style: "aqi abhi kaisa hai?", "forecast for tomorrow", "should the kids play outside?"',
+          )
+          return lines.join('\n')
         }
         const why =
           res.reason === 'expired'

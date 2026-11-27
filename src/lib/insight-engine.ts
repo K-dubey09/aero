@@ -11,10 +11,8 @@
  * time bucket, with a stale-while-error safety net — the model is hit about
  * once per AI refresh period per place, never per page load.
  */
-import { aiChatText, type AiMessage } from './ai-provider'
-import { extractJson } from './gemini'
 import { cached, subtleTtlMs, aiTimeBucket } from './ai-cache'
-import { readAiEntry, writeAiEntry, aiCacheScope } from './ai-store'
+import { writeAiEntry } from './ai-store'
 
 export interface MemberInsightCtx {
   name: string
@@ -65,77 +63,6 @@ export interface InsightResult {
   reason?: string
 }
 
-const SHARED_RULES = `
-RULES
-- Ground EVERY number in the DATA BLOCK. Never invent events, sources or measurements.
-- General meteorology (calm wind traps haze, rain scrubs air) is fine when consistent with the data.
-- PLAIN TEXT only: no markdown syntax, no bold, no headings, no backticks.
-- Concrete, mission-control tone; simple English; max ~28 words per point/action.
-- Health guidance only — for severe symptoms direct the user to a doctor.`
-
-const MODES: Record<InsightBody['mode'], string> = {
-  situation: `You are AERO, air-quality analyst of AeroGuard (India, CPCB scale).
-Produce a SITUATION ANALYSIS for the user's location.
-Return JSON exactly like:
-{"headline": "<=12 words, the single most important takeaway",
- "points": [3 or 4 analytical observations: current state, dominant pollutant implications, day pattern (morning/evening peaks), what the atmosphere will do next],
- "actions": [2 or 3 smart moves for the rest of the day, using the cleanest window if given],
- "watch": "<=20 words early-warning sign to monitor, or null"}${SHARED_RULES}`,
-  health: `You are AERO, the household health officer of AeroGuard (India, CPCB scale).
-Produce PERSONALISED guidance for the family in the DATA BLOCK (name members explicitly; consider each member's age, conditions, outdoor hours and — when present — the AQI at their own location).
-If no members are listed, give household-level advice and include one action telling the user to add family members in the Health tab for per-person guidance.
-Return JSON exactly like:
-{"headline": "<=12 words, the family's headline risk or reassurance",
- "points": [3 or 4 observations about who is most exposed and why],
- "actions": [3 or 4 prioritised, member-specific actions (masks, timing, inhalers, indoor swaps, ventilation window)],
- "watch": "<=20 words symptom or sign to watch, or null"}${SHARED_RULES}`,
-  compare: `You are AERO, analyst of AeroGuard's city CPCB ranking.
-The reader is on the city comparison page. Explain what this city's rank means.
-Return JSON exactly like:
-{"headline": "<=12 words on how this city's air compares to the network",
- "points": [3 observations: where the city stands (rank), how its reading compares to the dirtiest and cleanest cities, what the delta means for residents today],
- "actions": [2 or 3 practical moves tied to the rank and AQI],
- "watch": "<=20 words, or null"}${SHARED_RULES}`,
-}
-
-function dataBlock(b: InsightBody): string {
-  const lines: string[] = [`Mode: ${b.mode}`]
-  if (b.location) lines.push(`Location: ${b.location}`)
-  if (b.aqi != null) lines.push(`Current AQI (CPCB): ${b.aqi} — category "${b.category ?? 'unknown'}"`)
-  if (b.dominant) lines.push(`Dominant pollutant: ${b.dominant}`)
-  if (b.readings) lines.push(`Readings: ${b.readings}`)
-  if (b.whoNote) lines.push(`WHO comparison: ${b.whoNote}`)
-  if (b.cigarettes != null) lines.push(`PM2.5 cigarette equivalence: ~${b.cigarettes} cigarettes/day`)
-  if (b.weather) lines.push(`Weather now: ${b.weather}`)
-  if (b.dispersion) lines.push(`Dispersal: ${b.dispersion}`)
-  if (b.trend) lines.push(`Trend: ${b.trend}`)
-  if (b.bestWindow) lines.push(`Cleanest window ahead: ${b.bestWindow}`)
-  if (b.weekly) lines.push(`Weekly pattern: ${b.weekly}`)
-  if (b.activities) lines.push(`Activity verdicts: ${b.activities}`)
-  if (b.members?.length) {
-    lines.push(
-      'FAMILY: ' +
-        b.members
-          .map((m) => {
-            const bits = [m.name, m.ageGroup]
-            if (m.conditions && m.conditions !== 'none') bits.push(m.conditions.replace(',', ', '))
-            if (m.outdoorHours != null) bits.push(`~${m.outdoorHours}h outdoors/day`)
-            if (m.location) bits.push(`at ${m.location}${m.aqi != null ? ` (AQI ${m.aqi})` : ''}`)
-            if (m.risk) bits.push(m.risk)
-            return bits.join(', ')
-          })
-          .join('; '),
-    )
-  }
-  if (b.compare) {
-    const c = b.compare
-    if (c.rank != null && c.total) lines.push(`User rank: #${c.rank} of ${c.total} cities (1 = dirtiest)`)
-    if (c.dirtiest) lines.push(`Dirtiest right now: ${c.dirtiest.name} (AQI ${c.dirtiest.aqi})`)
-    if (c.cleanest) lines.push(`Cleanest right now: ${c.cleanest.name} (AQI ${c.cleanest.aqi})`)
-    if (c.myAqi != null) lines.push(`User pinpoint AQI: ${c.myAqi}`)
-  }
-  return lines.join('\n')
-}
 
 /* ---------------- deterministic fallback (model unavailable) ---------------- */
 
@@ -206,18 +133,9 @@ function hashString(s: string): string {
   return (h >>> 0).toString(36)
 }
 
-function sanitize(s: unknown): string {
-  return typeof s === 'string' ? s.replace(/\*\*|__|`{1,3}/g, '').trim() : ''
-}
-
-/**
- * Cache key — identical between the route, the cron pre-warm and repeat
- * readers, so a warmed verdict is a hit for every later visitor of the page.
- */
 export function insightCacheKey(body: InsightBody): string {
   return [
-    aiCacheScope(), // provider+key fingerprint — rotations invalidate cached answers
-    'ins',
+    'ins', // NLP-first by design — no provider scope needed; stable across key rotations
     body.mode,
     body.location ?? 'unknown',
     Math.round((body.aqi ?? 0) / 25), // AQI band — small changes don't bust the cache
@@ -238,77 +156,30 @@ export interface ResolvedInsight extends InsightResult {
 }
 
 /**
- * Resolve one insight: persistent cache → model (memory-deduped) → stale
- * copy → deterministic fallback. Never throws.
+ * Resolve one insight: NLP-FIRST BY DESIGN — summaries must never consume
+ * model quota (the deterministic grounded engine answers directly), with the
+ * same subtle-TTL caching as before so repeat readers are instant.
  */
 export async function resolveInsight(body: InsightBody): Promise<ResolvedInsight> {
   const key = insightCacheKey(body)
   const ttlMs = subtleTtlMs(key, TTL_BASE_MS, TTL_JITTER_MS)
 
-  // 1. persistent AI cache — a fresh copy answers with ZERO model calls
-  try {
-    const stored = await readAiEntry(key, ttlMs, STALE_MS)
-    if (stored && stored.source !== 'db-degraded') {
-      const parsed = JSON.parse(stored.text) as InsightResult
-      if (parsed && typeof parsed.headline === 'string') {
-        return { ...parsed, cached: true, source: stored.source, ...(stored.model ? { model: stored.model } : {}) }
+  const { value, state } = await cached<InsightResult>(key, {
+    ttlMs,
+    staleMs: STALE_MS,
+    fn: async () => {
+      const nlp = fallback(body)
+      return {
+        headline: nlp.headline,
+        points: nlp.points,
+        actions: nlp.actions,
+        watch: nlp.watch,
+        model: 'AERO Lite (NLP)',
       }
-    }
-  } catch { /* malformed persisted copy — recompute below */ }
+    },
+  })
 
-  try {
-    const { value, state } = await cached<InsightResult>(key, {
-      ttlMs,
-      staleMs: STALE_MS,
-      fn: async () => {
-        const messages: AiMessage[] = [
-          { role: 'assistant', content: MODES[body.mode] },
-          { role: 'assistant', content: `DATA BLOCK:\n${dataBlock(body)}` },
-          { role: 'user', content: 'Produce the JSON analysis now. Return ONLY the JSON object.' },
-        ]
-        let model: string | undefined
-        const raw = await aiChatText(messages, {
-          json: true,
-          temperature: 0.6,
-          maxTokens: 2048, // thinking models reason out of this budget first
-          onMeta: (m) => { model = m.model },
-        })
-        const parsed = extractJson<Partial<InsightResult>>(raw)
-        if (!parsed || typeof parsed.headline !== 'string' || !Array.isArray(parsed.points)) {
-          throw new Error('Model returned unparseable insight JSON')
-        }
-        return {
-          headline: sanitize(parsed.headline).slice(0, 120),
-          points: parsed.points.map(sanitize).filter(Boolean).slice(0, 4),
-          actions: (Array.isArray(parsed.actions) ? parsed.actions : []).map(sanitize).filter(Boolean).slice(0, 4),
-          watch: sanitize(parsed.watch) || null,
-          model,
-        } as InsightResult
-      },
-    })
-
-    // 2. persist for every later reader (other instances, cold starts, cron)
-    await writeAiEntry(key, JSON.stringify(value), { model: value.model })
-    return { ...value, cached: state === 'hit' }
-  } catch (err) {
-    // 3. provider failed — a stale persisted copy keeps the card alive
-    try {
-      const stored = await readAiEntry(key, ttlMs, STALE_MS)
-      if (stored && stored.source !== 'db-degraded') {
-        const parsed = JSON.parse(stored.text) as InsightResult
-        if (parsed && typeof parsed.headline === 'string') {
-          return {
-            ...parsed,
-            cached: true,
-            stale: true,
-            source: stored.source,
-            reason: err instanceof Error ? err.message : 'AI provider unavailable',
-          }
-        }
-      }
-    } catch { /* fall through to the deterministic fallback */ }
-    const reason = err instanceof Error ? err.message : 'AI provider unavailable'
-    const fb = fallback(body)
-    return { ...fb, degraded: true, cached: false, reason }
-  }
+  // persist for every later reader (other instances, cold starts, cron)
+  await writeAiEntry(key, JSON.stringify(value), { model: value.model }).catch(() => undefined)
+  return { ...value, cached: state === 'hit', source: state === 'hit' ? 'memory' : 'nlp' }
 }

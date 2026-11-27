@@ -126,7 +126,12 @@ export async function POST(req: NextRequest) {
   const { code, expiresAt } = await createTelegramLinkCode(session.uid)
   return NextResponse.json({
     ok: true,
+    // https link — works everywhere (desktop fallback opens t.me, which hands
+    // off to the installed app)
     url: `https://t.me/${username}?start=${code}`,
+    // native app deep link — opens the BOT CHAT directly inside the installed
+    // Telegram app (mobile) with the start payload prefilled
+    tgUrl: `tg://resolve?domain=${username}&start=${code}`,
     botUsername: username,
     code,
     expiresAt,

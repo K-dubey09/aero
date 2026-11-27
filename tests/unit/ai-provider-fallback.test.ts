@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { aiChatText, aiChatStream, __resetGeminiState, type AiMessage } from '../../src/lib/ai-provider'
+import { aiChatText, aiChatStream, smoothChunks, __resetGeminiState, type AiMessage } from '../../src/lib/ai-provider'
 import { __resetQuota } from '../../src/lib/ai-quota'
 
 /**
@@ -266,74 +266,46 @@ async function runStreamCase(handlers: Array<(url: string) => Response>) {
   }
 }
 
-const sseChunk = (payload: unknown) =>
-  new Response(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`), {
-    status: 200,
-    headers: { 'Content-Type': 'text/event-stream' },
-  })
+test('smoothChunks releases a completed answer as word-level deltas', async () => {
+  const text = 'AQI 352 today. Stay indoors, keep windows shut, and use the cleanest window for any outdoor work.'
+  const chunks = smoothChunks(text)
+  assert.ok(chunks.length >= 4, `several deltas, got ${chunks.length}`)
+  assert.equal(chunks.join(''), text, 'lossless join')
+})
 
-test('a mid-stream kill before a real answer hands over to the next candidate', async () => {
-  // candidate 1 delivers one tiny fragment, then the connection dies — the
-  // exact serverless egress pattern that used to leave a 1-2 word orphan
-  const cutStream = new Response(
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(
-          new TextEncoder().encode(
-            `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Air is ' }] } }] })}\n\n`,
-          ),
-        )
-        // deliver the fragment first, kill the connection afterwards — the
-        // real-world pattern (chunk 1 arrives, then the socket dies)
-        setTimeout(() => controller.error(new Error('terminated')), 5)
-      },
-    }),
-    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-  )
+test('a fast transient failure on the first candidate hands over to the next', async () => {
   const { chunks, error, calls } = await runStreamCase([
     (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
-    () => cutStream,
-    (url) => (isStreamGen(url) ? sseChunk(okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
+    () => { throw new Error('terminated') }, // candidate 1: connection dies instantly
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
   ])
   const joined = chunks.join('')
   assert.ok(!error, `stream completed without error (got: ${error?.message})`)
   assert.match(joined, /gemini-9\.8-flash says hi/, 'next candidate completed the answer')
-  assert.ok(calls.filter((c) => isStreamGen(c)).length >= 2, 'chain moved past the killed candidate')
+  assert.ok(calls.filter((c) => isGen(c)).length >= 2, 'chain moved past the killed candidate')
 })
 
-test('a mid-stream kill after a real answer propagates (no duplicated answer)', async () => {
-  const longAnswer = 'x'.repeat(200)
-  const cutAfterAnswer = new Response(
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(
-          new TextEncoder().encode(
-            `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: longAnswer }] } }] })}\n\n`,
-          ),
-        )
-        setTimeout(() => controller.error(new Error('terminated')), 5)
-      },
-    }),
-    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-  )
-  const { chunks, error, calls } = await runStreamCase([
+test('MAX_TOKENS with a tiny answer retries on the next candidate', async () => {
+  const tiny = {
+    candidates: [{ content: { role: 'model', parts: [{ text: 'Hi' }] }, finishReason: 'MAX_TOKENS' }],
+  }
+  const { chunks, error } = await runStreamCase([
     (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
-    () => cutAfterAnswer,
-    (url) => (isStreamGen(url) ? sseChunk(okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
+    (url) => (isGen(url) ? jsonRes(200, tiny) : jsonRes(200, listModels)),
+    (url) => (isGen(url) ? jsonRes(200, okBody('gemini-9.8-flash')) : jsonRes(200, listModels)),
   ])
-  assert.ok(error, 'the failure surfaces instead of appending a second answer')
-  assert.equal(chunks.join('').includes('gemini-9.8-flash says hi'), false, 'no duplicate answer appended')
-  assert.equal(calls.filter((c) => isStreamGen(c)).length, 1, 'only one generate attempt')
+  assert.ok(!error, 'recovered via the next candidate')
+  assert.match(chunks.join(''), /gemini-9\.8-flash says hi/)
 })
 
 test('invalid key fails fast on the first STREAM call too (no chain burn)', async () => {
   const { error, calls } = await runStreamCase([
     (url) => (isList(url) ? jsonRes(200, listModels) : jsonRes(500, { error: { message: 'unexpected' } })),
-    (url) => (isStreamGen(url) ? jsonRes(401, { error: { message: 'API key not valid' } }) : jsonRes(200, listModels)),
+    (url) => (isGen(url) ? jsonRes(401, { error: { message: 'API key not valid' } }) : jsonRes(200, listModels)),
   ])
   assert.ok(error)
   assert.match(error!.message, /rejected the API key/i)
-  assert.equal(calls.filter((c) => isStreamGen(c)).length, 1, 'fatal auth stops the chain')
+  assert.equal(calls.filter((c) => isGen(c)).length, 1, 'fatal auth stops the chain')
 })
 
 test('free-tier daily exhaustion fails fast with a truthful message (no chain burn)', async () => {
@@ -368,9 +340,6 @@ test('per-minute RPM stays transient (no fatal stickiness)', async () => {
 })
 
 test("Google's 'billing details' wording on a FreeTier 429 still classifies as daily quota", async () => {
-  // real observed body: the MESSAGE says "check your plan and billing
-  // details" even for plain free-tier daily exhaustion — the quotaId is
-  // the reliable signal and it sits deeper in the JSON
   const body = {
     error: {
       code: 429,

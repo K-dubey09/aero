@@ -28,6 +28,7 @@ interface TgStatus {
 
 interface TgConnect {
   url: string
+  tgUrl: string
   botUsername: string
   code: string
 }
@@ -107,6 +108,15 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
 
   useEffect(() => () => stopPoll(), [stopPoll])
 
+  const openTelegram = useCallback((connect: TgConnect) => {
+    // open the BOT CHAT directly: native tg:// deep link on mobile (the app
+    // receives the start payload and self-registers on START), t.me handoff
+    // on desktop
+    const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    if (isMobile) window.location.href = connect.tgUrl
+    else window.open(connect.url, '_blank', 'noopener')
+  }, [])
+
   const connectTg = async () => {
     setTgBusy(true)
     try {
@@ -115,7 +125,7 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'connect' }),
       })
-      const json = (await res.json()) as { ok?: boolean; url?: string; code?: string; botUsername?: string; error?: string; webhook?: { ok: boolean; detail?: string } }
+      const json = (await res.json()) as { ok?: boolean; url?: string; tgUrl?: string; code?: string; botUsername?: string; error?: string; webhook?: { ok: boolean; detail?: string } }
       if (!res.ok || !json.ok || !json.url || !json.code) {
         toast.error(json.error ?? 'Could not start the Telegram connection.')
         return
@@ -123,8 +133,9 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
       if (json.webhook && !json.webhook.ok) {
         toast.warning(`Webhook registration issue: ${json.webhook.detail ?? 'unknown'}`, { duration: 6000 })
       }
-      setConnecting({ url: json.url, code: json.code, botUsername: json.botUsername ?? '' })
-      window.open(json.url, '_blank', 'noopener')
+      const connect: TgConnect = { url: json.url, tgUrl: json.tgUrl ?? json.url, code: json.code, botUsername: json.botUsername ?? '' }
+      setConnecting(connect)
+      openTelegram(connect)
       startPoll()
     } catch {
       toast.error('Could not start the Telegram connection.')
@@ -360,7 +371,7 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
                       <p className="text-[10px] text-muted-foreground">send it as /start {connecting.code} to @{connecting.botUsername}</p>
                     </div>
                     <div className="flex gap-1.5">
-                      <Button variant="outline" size="sm" className="h-7 flex-1 text-xs" onClick={() => window.open(connecting.url, '_blank', 'noopener')}>
+                      <Button variant="outline" size="sm" className="h-7 flex-1 text-xs" onClick={() => openTelegram(connecting)}>
                         Open Telegram
                       </Button>
                       <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => { stopPoll(); setConnecting(null) }}>
