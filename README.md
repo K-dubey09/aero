@@ -14,6 +14,29 @@ generated once and reused until the underlying data changes.
 
 ---
 
+## What's new in v3.5 — station-first CPCB AQI (the 360 vs 572 fix)
+
+- **Real monitors for the headline number** — the dashboard's AQI now comes from
+  the nearest **CPCB/SPCB ground station** wherever one covers the point (free
+  WAQI feed, token = 2-minute signup at aqicn.org/api). Raw concentrations are
+  re-indexed on the official CPCB breakpoints; WAQI's own US-EPA number is
+  ignored. Why: the CAMS satellite model read **PM2.5 184 µg/m³ (AQI 349)** at
+  Crossing Republik while the real station measured ~3× that — the exact reason
+  the app said **360**, aqi.in said **572** (same monitors, extrapolated past
+  the official 500 cap) and a weather app said **240** (US EPA scale, 24-h
+  city-wide average) for the same hour. With no token configured the app falls
+  back to the model and says so.
+- **Source chip + "why numbers differ" tooltip** on the gauge — states which
+  source fed the headline (CPCB monitor · <station name> vs CAMS model
+  estimate), the scale in use, and the three bullets above, so the app can
+  never silently disagree with another platform again.
+- **Beyond-index honesty** — CPCB's National AQI is officially 0-500. When a
+  station's raw reading exceeds the top breakpoints the index is shown capped
+  at 500 (Severe) with a raw-concentration note, instead of inventing 572.
+- **`/api/health`** now reports the station-feed + channel readiness next to
+  DB driver/latency and AI provider — one glance tells you exactly what the
+  deployment is serving.
+
 ## What's new in v3.4 — zero-minutes ops: built-in IST scheduler, /health, Turso-integration aliases
 
 - **The scheduler lives inside the app now** (`src/lib/scheduler.ts`) — every
@@ -499,10 +522,19 @@ scheduled minutes.
 
 ## Data & scale honesty
 
-- Source: Open-Meteo Air Quality API (CAMS global model, ~11 km grid) — readings are
-  model-grid estimates, ideal for hyperlocal awareness; for regulatory decisions refer
-  CPCB/SPCB reference monitors.
-- Index: CPCB National AQI (sub-index per pollutant, overall = max), categories Good → Severe.
+- **Headline AQI — station-first**: the nearest CPCB/SPCB ground monitor via the
+  free WAQI feed (set `WAQI_API_KEY`), raw concentrations re-indexed on the
+  official CPCB breakpoints (WAQI's own US-EPA number is ignored). Where no
+  monitor covers the point, a CAMS model estimate is used — the source chip on
+  the dashboard always states which of the two fed the headline and why other
+  platforms legitimately show different numbers (extrapolation past 500,
+  US EPA scale, 24-h city averages).
+- Hourly chart / daily aggregates / forecast: Open-Meteo Air Quality API (CAMS
+  global model) — during severe NCR episodes the model reads 1.5–3× below the
+  real monitors.
+- Index: CPCB National AQI (sub-index per pollutant, overall = max), capped at
+  the official 500 — raw concentrations past the top breakpoints are flagged
+  "beyond index" rather than extrapolated.
 - Health guidance is informational, not medical advice.
 
 ## Feature tour

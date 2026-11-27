@@ -13,6 +13,7 @@ import {
   CITIES, findCity, computeAqi, categoryFor, nearestCity, POLLUTANT_META,
   type PollutantKey, type CityDef,
 } from './aqi'
+import { fetchNearestStation, beyondCpcbIndex } from './air-station'
 
 // ------------------------------------------------------------------ cache
 
@@ -246,6 +247,22 @@ function trendOf(hourly: Array<{ time: string; aqi: number }>, nowIso: string) {
 
 // ------------------------------------------------------------------ /air-quality
 
+/**
+ * Why the dashboard can legitimately disagree with aqi.in / weather.com —
+ * three different sources, scales, windows and points. Shown verbatim in the
+ * dashboard's data-source tooltip.
+ */
+const CROSS_CHECK_STATION = [
+  'aqi.in / CPCB bulletins read the same ground monitors — in severe episodes some platforms extrapolate past the official 500 cap (that is what a 572 means).',
+  'Global weather apps usually show the US EPA index on 24-hour city-wide averages — a different scale and a different window, so 240 there can mean the same air as ~350 here.',
+  'This dashboard always uses the official CPCB National AQI (0–500) for your exact point: live monitor readings for the headline, CAMS for the hourly forecast.',
+]
+const CROSS_CHECK_MODEL = [
+  'No ground monitor covers this exact point right now, so the headline is a satellite-assimilated CAMS model estimate (Open-Meteo).',
+  'Models systematically under-estimate peak smog: during severe episodes real monitors can read 1.5–3× higher.',
+  'This dashboard always uses the official CPCB National AQI (0–500); weather apps often show the US EPA scale instead, which numbers lower for the same air.',
+]
+
 export function resolveLocation(cityId: string | null, latRaw: string | null, lonRaw: string | null): { lat: number; lon: number; city: CityDef; km: number | null } {
   if (latRaw != null && lonRaw != null) {
     const lat = Number(latRaw)
@@ -321,8 +338,17 @@ export async function buildAirQuality(params: URLSearchParams) {
     const v = cur[field]
     if (typeof v === 'number' && Number.isFinite(v)) curReadings[key] = normalize(key, v)
   }
-  const { aqi, dominant, subIndices } = computeAqi(curReadings)
+
+  // -------- station-first AQI: real CPCB monitor overrides the model grid
+  // (CAMS under-estimates NCR winter smog — e.g. 2026-11-27 09:30 IST it read
+  // PM2.5 184 µg/m³ at Crossing Republik while the monitor measured ~3x that.
+  // The WAQI feed serves the actual CPCB/SPCB stations; raw µg/m³ go through
+  // OUR CPCB engine — scale stays official, only the source improves.)
+  const station = await fetchNearestStation(lat, lon)
+  const merged: Partial<Record<PollutantKey, number>> = { ...curReadings, ...(station?.pollutants ?? {}) }
+  const { aqi, dominant, subIndices } = computeAqi(merged)
   const category = categoryFor(aqi)
+  const beyondIndex = beyondCpcbIndex(merged)
 
   const pollutantKeys: PollutantKey[] = ['pm25', 'pm10', 'no2', 'so2', 'co', 'o3', 'nh3']
   const pollutants = pollutantKeys.map((key) => ({
@@ -330,7 +356,7 @@ export async function buildAirQuality(params: URLSearchParams) {
     name: POLLUTANT_META[key].name,
     full: POLLUTANT_META[key].full,
     unit: POLLUTANT_META[key].unit,
-    value: curReadings[key] ?? null,
+    value: merged[key] ?? null,
     subIndex: subIndices[key] ?? null,
     who: POLLUTANT_META[key].who > 0 ? POLLUTANT_META[key].who : null,
   }))
@@ -434,6 +460,28 @@ export async function buildAirQuality(params: URLSearchParams) {
     ? (namedRegion ?? city.region)
     : (rg?.region || (km != null && km > 15 ? `near ${city.name}` : city.region))
 
+  const source = station
+    ? {
+        kind: 'station' as const,
+        label: `CPCB monitor · ${station.stationName}`,
+        detail: station.attribution,
+        observedAt: station.observedAt,
+        scale: 'CPCB National AQI (0–500)',
+        hourlySource: 'CAMS model (Open-Meteo)',
+        beyondIndex,
+        crossCheck: CROSS_CHECK_STATION,
+      }
+    : {
+        kind: 'model' as const,
+        label: 'CAMS model estimate (Open-Meteo)',
+        detail: 'Satellite-assimilated estimate for this exact point',
+        observedAt: null,
+        scale: 'CPCB National AQI (0–500)',
+        hourlySource: 'CAMS model (Open-Meteo)',
+        beyondIndex,
+        crossCheck: CROSS_CHECK_MODEL,
+      }
+
   const payload = {
     city: {
       id: city.id,
@@ -458,6 +506,7 @@ export async function buildAirQuality(params: URLSearchParams) {
       : null,
     daily,
     trend,
+    source,
   }
 
   cacheSet(cacheKey, payload)

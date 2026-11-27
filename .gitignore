@@ -61,3 +61,6 @@ server.log
 /*.tar
 /*.tar.gzreset-turso.mjs
 probe-alertlog.mjs
+
+# sandbox tooling (local only, never shipped)
+.zscripts/

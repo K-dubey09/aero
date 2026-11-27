@@ -1,12 +1,13 @@
 import { NextResponse, after } from 'next/server'
 import { db, ensureSchema } from '@/lib/db'
 import { aiProviderInfo } from '@/lib/ai-provider'
+import { stationEnabled } from '@/lib/air-station'
 import { istLabel, maybeTick, schedulerSnapshot, TICK_MIN_GAP_MS } from '@/lib/scheduler'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-const APP_VERSION = '3.4.0'
+const APP_VERSION = '3.5.0'
 
 /**
  * /health — the single URL an external scheduler bot pings (every 1-5 min).
@@ -66,6 +67,11 @@ export async function GET() {
       provider: info.provider,
       model: info.model,
       live: info.live,
+    },
+    channels: {
+      cpcbStationFeed: stationEnabled(), // WAQI token set → real CPCB monitors feed the headline
+      telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+      pwaPush: true,
     },
     scheduler: scheduler ?? null,
     tick: {

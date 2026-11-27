@@ -17,8 +17,8 @@ import type { AirQualityData, MemberProfile } from '@/lib/airq-types'
 import { assessFamily } from '@/lib/health'
 import {
   Activity, ArrowRight, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudSnow,
-  Clock, Cigarette, Droplets, Flame, Gauge, HeartPulse, Home, Minus,
-  ShieldCheck, Sun, Thermometer, TrendingDown, TrendingUp, UserRound, Users, Wind,
+  Clock, Cigarette, Droplets, Flame, Gauge, HeartPulse, Home, Info, Minus,
+  RadioTower, Satellite, ShieldCheck, Sun, Thermometer, TrendingDown, TrendingUp, UserRound, Users, Wind,
 } from 'lucide-react'
 
 function WeatherIcon({ code, className }: { code: number | null; className?: string }) {
@@ -40,6 +40,42 @@ function Chip({ icon, label, value }: { icon: React.ReactNode; label: string; va
         <p className="text-xs font-semibold mono">{value}</p>
       </div>
     </div>
+  )
+}
+
+/* ------------------------------------------------------------------ source chip */
+
+function SourceChip({ source }: { source: NonNullable<AirQualityData['source']> }) {
+  const Icon = source.kind === 'station' ? RadioTower : Satellite
+  return (
+    <TooltipProvider delayDuration={150}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            className="mt-2 flex max-w-full items-center gap-1.5 rounded-md border bg-background/40 px-2 py-1 text-[10px] text-muted-foreground hover:text-foreground"
+            aria-label="Data source and scale details"
+          >
+            <Icon className="h-3 w-3 shrink-0 text-primary/80" aria-hidden />
+            <span className="truncate">{source.label}</span>
+            <Info className="h-3 w-3 shrink-0" aria-hidden />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" className="max-w-[320px]">
+          <p className="text-xs font-semibold">Scale: {source.scale}</p>
+          <ul className="mt-1.5 list-disc space-y-1 pl-3.5 text-[11px] leading-snug text-muted-foreground">
+            {source.crossCheck?.map((line, i) => <li key={i}>{line}</li>)}
+          </ul>
+          {source.beyondIndex && (
+            <p className="mt-1.5 text-[11px] leading-snug text-destructive">
+              Raw readings exceed the official CPCB range — the index is shown capped at 500 (Severe).
+            </p>
+          )}
+          {source.hourlySource && (
+            <p className="mt-1.5 text-[11px] text-muted-foreground">Hourly chart &amp; forecast: {source.hourlySource}</p>
+          )}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 
@@ -74,6 +110,9 @@ function Hero({ data, now }: { data: AirQualityData; now: Date }) {
             <TrendIcon className="h-3.5 w-3.5" aria-hidden /> {trendText}
           </span>
         </div>
+        {data.source && (
+          <SourceChip source={data.source} />
+        )}
         <p className="mt-2 text-[11px] text-muted-foreground">
           {data.city.name}{data.city.region ? ` · ${data.city.region}` : ''} · updated {timeAgo(data.updatedAt, now)}
         </p>

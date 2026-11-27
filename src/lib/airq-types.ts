@@ -28,6 +28,19 @@ export interface CityMeta {
   nearestKm?: number | null
 }
 
+/** Where the headline number comes from — shown verbatim on the dashboard. */
+export interface AirSourceInfo {
+  kind: 'station' | 'model'
+  label: string
+  detail?: string | null
+  observedAt?: string | null
+  scale: string
+  hourlySource?: string
+  /** raw reading exceeded the official CPCB 0-500 range (index capped at 500) */
+  beyondIndex?: boolean
+  crossCheck?: string[]
+}
+
 export interface AirQualityData {
   city: CityMeta
   updatedAt: string
@@ -42,6 +55,7 @@ export interface AirQualityData {
   bestWindow: { start: string; end: string; aqi: number; pretty: string } | null
   daily: Array<{ date: string; label: string; aqi: number; max: number; category: string; hex: string; isPast: boolean }>
   trend: { direction: 'improving' | 'worsening' | 'stable'; deltaPct: number; pastMean: number | null; nextMean: number | null }
+  source?: AirSourceInfo
   analysis: {
     who: WhoRow[]
     cigarettes: number | null

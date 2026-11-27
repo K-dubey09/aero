@@ -7,6 +7,7 @@ import {
   type HourlyPoint, type WeatherNow,
 } from '@/lib/analytics'
 import type { PollutantKey } from '@/lib/aqi'
+import type { AirSourceInfo } from '@/lib/airq-types'
 
 export const dynamic = 'force-dynamic'
 // keep AQI loads comfortably inside any plan's function-timeout window
@@ -26,6 +27,7 @@ interface RawPayload {
   bestWindow: { start: string; end: string; aqi: number; pretty: string } | null
   daily: Array<{ date: string; label: string; aqi: number; max: number; category: string; hex: string; isPast: boolean }>
   trend: { direction: 'improving' | 'worsening' | 'stable'; deltaPct: number; pastMean: number | null; nextMean: number | null }
+  source?: AirSourceInfo
 }
 
 function enrich(raw: RawPayload) {
