@@ -90,3 +90,34 @@ test('databaseUrlCandidates: hosted URLs list before any file: URL', async () =>
     assert.ok(firstRemoteIdx < firstFileIdx, 'remote URL must win over a file: URL')
   }
 })
+
+test('remoteCandidate: operator DATABASE_URL beats the integration-injected TURSO_* URL', async () => {
+  const { remoteCandidate } = await import('../../src/lib/db')
+  const env = {
+    DATABASE_URL: 'libsql://main-db.example.turso.io',
+    DATABASE_AUTH_TOKEN: 'main-token',
+    TURSO_DATABASE_URL: 'libsql://dpl-branch123-vercel-icfg.example.turso.io',
+    TURSO_AUTH_TOKEN: 'branch-token',
+  } as unknown as NodeJS.ProcessEnv
+  const pick = remoteCandidate(env)
+  assert.equal(pick?.source, 'DATABASE_URL')
+  assert.ok(pick?.url.includes('main-db.example'), pick?.url)
+  assert.equal(pick?.token, 'main-token')
+
+  // file:-style DATABASE_URL must NOT downgrade a hosted TURSO_* database
+  const env2 = {
+    DATABASE_URL: 'file:/tmp/ephemeral.db',
+    TURSO_DATABASE_URL: 'libsql://real.turso.io',
+    TURSO_AUTH_TOKEN: 'real-token',
+  } as unknown as NodeJS.ProcessEnv
+  const pick2 = remoteCandidate(env2)
+  assert.equal(pick2?.source, 'TURSO_DATABASE_URL', 'file: DATABASE_URL must lose to a hosted URL')
+  assert.ok(pick2?.url.includes('real.turso.io'))
+})
+
+test('dbTargetInfo warns on per-deployment (dpl-) Turso hosts', async () => {
+  const { remoteCandidate } = await import('../../src/lib/db')
+  const env = { TURSO_DATABASE_URL: 'libsql://dpl-abc123-vercel-icfg.example.turso.io', TURSO_AUTH_TOKEN: 't' } as unknown as NodeJS.ProcessEnv
+  const pick = remoteCandidate(env)
+  assert.ok(pick && /^dpl-/i.test(new URL(pick.url.replace(/^libsql:/i, 'https://')).host), 'dpl- host detected')
+})

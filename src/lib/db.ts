@@ -26,26 +26,28 @@ import { PrismaLibSQL } from '@prisma/adapter-libsql'
  */
 
 /**
- * Every accepted spelling of the database URL. REMOTE candidates come first
- * (TURSO_* / LIBSQL_* integration names), DATABASE_URL last — a stray
- * file:-style DATABASE_URL must never silently downgrade a deployment with a
- * working hosted database to an ephemeral local file (the "all users vanish
- * after a deploy" class of bug).
+ * Every accepted spelling of the database URL, in RESOLUTION priority order:
+ * the winning remote URL first (DATABASE_URL override > TURSO_* > LIBSQL_*),
+ * then any file: candidates. A file:-style DATABASE_URL must never silently
+ * downgrade a deployment with a working hosted database to an ephemeral
+ * local file (the "all users vanish after a deploy" class of bug).
  */
 export function databaseUrlCandidates(): string[] {
-  return [
+  const remote = remoteCandidate()?.url
+  const files = [
+    process.env.DATABASE_URL,
     process.env.TURSO_DATABASE_URL,
     process.env.LIBSQL_URL,
-    process.env.DATABASE_URL,
-  ].filter((u): u is string => Boolean(u && u.trim()))
+  ].filter((u): u is string => Boolean(u && u.trim() && u.startsWith('file:')))
+  return [...(remote ? [remote] : []), ...files]
 }
 
 /** Same for the auth token that unlocks a hosted libSQL/Turso database. */
-function authTokenCandidates(): string[] {
+function authTokenCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
   return [
-    process.env.TURSO_AUTH_TOKEN,
-    process.env.LIBSQL_AUTH_TOKEN,
-    process.env.DATABASE_AUTH_TOKEN,
+    env.DATABASE_AUTH_TOKEN,
+    env.TURSO_AUTH_TOKEN,
+    env.LIBSQL_AUTH_TOKEN,
   ].filter((t): t is string => Boolean(t && t.trim()))
 }
 
@@ -117,25 +119,37 @@ export interface DbTarget {
   host?: string
   /** which env var supplied the URL */
   envSource: string
+  /** set when the host looks like a per-deployment branch database (dpl-…) — data will NOT survive redeploys */
+  warning?: string
 }
 
 /**
- * Picks the hosted-database candidate together with its auth token, pairing
- * each URL variable with its matching token variable first (TURSO_ url ↔
- * TURSO_ token, LIBSQL_ url ↔ LIBSQL_ token, DATABASE_URL ↔ DATABASE_AUTH_TOKEN)
- * and falling back to whichever token exists. An ?authToken=… query parameter
- * on the URL itself is honoured too.
+ * Picks the hosted-database candidate together with its auth token.
+ *
+ * Priority order (all remote-shaped only — file: URLs never win while any
+ * remote exists):
+ *   1. DATABASE_URL  — the OPERATOR's explicit override. This is what defeats
+ *      the Vercel x Turso integration's per-deployment branch databases
+ *      (hosts starting with "dpl-" are wiped with every deploy — the exact
+ *      "all users vanish after a redeploy" bug). Point DATABASE_URL at the
+ *      main database to make storage permanent.
+ *   2. TURSO_DATABASE_URL — the integration-injected URL (convenient, but
+ *      may be per-deployment when branching is enabled)
+ *   3. LIBSQL_URL — legacy alias
+ *
+ * Tokens pair with their URL variable first, then fall back to whichever
+ * token exists. An ?authToken=… query parameter on the URL is honoured too.
  */
-function remoteCandidate(): { url: string; token?: string; source: string } | null {
+export function remoteCandidate(env: NodeJS.ProcessEnv = process.env): { url: string; token?: string; source: string } | null {
   const urlVars: Array<[string | undefined, string | undefined, string]> = [
-    [process.env.TURSO_DATABASE_URL, process.env.TURSO_AUTH_TOKEN, 'TURSO_DATABASE_URL'],
-    [process.env.LIBSQL_URL, process.env.LIBSQL_AUTH_TOKEN, 'LIBSQL_URL'],
-    [process.env.DATABASE_URL, process.env.DATABASE_AUTH_TOKEN, 'DATABASE_URL'],
+    [env.DATABASE_URL, env.DATABASE_AUTH_TOKEN, 'DATABASE_URL'],
+    [env.TURSO_DATABASE_URL, env.TURSO_AUTH_TOKEN, 'TURSO_DATABASE_URL'],
+    [env.LIBSQL_URL, env.LIBSQL_AUTH_TOKEN, 'LIBSQL_URL'],
   ]
   for (const [u, pairedToken, name] of urlVars) {
     const url = u?.trim()
     if (!url || !isRemoteLibsql(url)) continue
-    let token = pairedToken?.trim() || authTokenCandidates()[0] || undefined
+    let token = pairedToken?.trim() || authTokenCandidates(env)[0] || undefined
     let cleanUrl = url
     const q = url.indexOf('?')
     if (q !== -1) {
@@ -154,7 +168,12 @@ export function dbTargetInfo(): DbTarget {
     if (remote) {
       let host = remote.url
       try { host = new URL(remote.url.replace(/^libsql:/i, 'https://')).host } catch { /* keep raw */ }
-      globalForPrisma.dbTarget = { kind: 'turso-remote', host, envSource: remote.source }
+      // per-deployment branch databases (Vercel Turso integration branching)
+      // are wiped on every redeploy — surface it instead of losing data silently
+      const warning = /^dpl-/i.test(host)
+        ? 'per-deployment branch database — data will NOT survive redeploys. Set DATABASE_URL + DATABASE_AUTH_TOKEN (or the integration\'s Production database) to the main database for permanence.'
+        : undefined
+      globalForPrisma.dbTarget = { kind: 'turso-remote', host, envSource: remote.source, ...(warning ? { warning } : {}) }
     } else {
       const url = resolveDatabaseUrl()
       globalForPrisma.dbTarget = {
