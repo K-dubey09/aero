@@ -103,6 +103,28 @@ export type NlpIntent =
   | 'pregnancy'
   | 'bye'
 
+/**
+ * Intents whose answers are DATA or KNOWLEDGE compositions (v4.4): the
+ * deterministic engine still builds the verified text, but on the SLM-first
+ * brain the on-device model composes the final reply from it. Pure + exported
+ * for tests. Tool confirmations and pure chat mechanics stay instant and are
+ * NEVER model-rewritten (alerts/settings/mode writes, greetings).
+ */
+const INSTANT_INTENTS: ReadonlySet<NlpIntent> = new Set<NlpIntent>([
+  'greeting',
+  'thanks',
+  'bye',
+  'capabilities',
+  'alerts_status',
+  'alerts_change',
+  'settings_help',
+  'engine_mode',
+])
+
+export function isRewritableIntent(intent: NlpIntent | null | undefined): boolean {
+  return intent != null && intent !== 'off_topic' && !INSTANT_INTENTS.has(intent)
+}
+
 const INTENT_KEYWORDS: Record<NlpIntent, Array<[RegExp, number]>> = {
   greeting: [[/^(hi|hello|hey|namaste|namaskar|good\s*(morning|afternoon|evening|day))\b/i, 6], [/kaise\s*ho|how\s*are\s*you/i, 4]],
   aqi_now: [

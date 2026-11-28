@@ -45,6 +45,10 @@ export interface LocalBrainTurn {
   toolsEnabled?: boolean
   surface: 'web' | 'telegram'
   budgetMs?: number
+  /** a verified deterministic answer to REWRITE (v4.4: the NLP engine's data
+   *  intent reply) — used as the template AND the floor; without it the
+   *  skeleton is composed from the facts here */
+  preferredTemplate?: string
 }
 
 export interface LocalBrainResult {
@@ -173,9 +177,12 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
   }
   if (!groundable(facts, rag)) return null
 
-  // 4 (floor first): the skeleton is ALWAYS computed — it is the honest
-  // fallback and the verification benchmark the SLM must beat
-  const skeleton = composeSkeleton(facts, question)
+  // 4 (floor first): the template is ALWAYS computed — it is the honest
+  // fallback and the verification benchmark the SLM must beat. A caller-supplied
+  // template (the NLP engine's verified data-intent reply) wins over the
+  // locally composed skeleton; both are built from the same live facts.
+  const composed = composeSkeleton(facts, question)
+  const skeleton = opts.preferredTemplate?.trim() || composed
 
   // 3. SLM composition — the model rewrites the verified skeleton; the output
   // ships ONLY if it survives the grounding gate (numbers intact, ≥30% of its

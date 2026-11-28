@@ -283,7 +283,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 300 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core…) |
+| `npm test` | 301 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint |
@@ -324,7 +324,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **300 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **301 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
   local SLM prompt/validation/grounding gates, the RAG core (ranking, purge,
   dedupe), the scheduler cooldowns, quota classification, cache behaviour and

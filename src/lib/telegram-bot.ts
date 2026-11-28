@@ -33,9 +33,9 @@ import { CITIES, categoryFor } from './aqi'
 import { buildGeocode } from './air-data-core'
 import { getAirQuality, airCacheKey } from './data-store'
 import { aiProviderInfo } from './ai-provider'
-import { nlpReply, nlpToolPlan, nlpToolConfirm, detectLanguage, classifyIntent } from './nlp-chat'
+import { nlpReply, nlpToolPlan, nlpToolConfirm, detectLanguage, classifyIntent, isRewritableIntent } from './nlp-chat'
 import { localBrainTurn } from './local-brain'
-import { localSlmEnabled } from './local-ai'
+import { localSlmEnabled, slmReady, prewarmSlm, prewarmEmbedder } from './local-ai'
 import { sendTelegramText } from './messaging'
 import { decryptField, encryptField } from './crypto'
 import {
@@ -765,11 +765,17 @@ async function answerNatural(
     })
     const nlpText = nlpReply(history, nlpCtx)
 
-    // open-ended / out-of-lane questions → the LOCAL tier: RAG knowledge + a
-    // verified SLM rewrite beat the canned "outside my lane" reply, under a
-    // Telegram-sized budget (the webhook allows ~30 s; leave room to send)
+    // v4.4 SLM-first (same policy as the web chat): data/knowledge intents
+    // build their verified text here and the on-device SLM composes the final
+    // reply from it; open-ended / off-topic questions go straight to the tier.
+    // Telegram nuance: the webhook has ~30 s, so a REWRITE only happens when
+    // the SLM session is already warm on this instance — a cold download is
+    // allowed only for open-ended asks where the SLM is the only brain. Either
+    // way localBrainTurn prewarms in the background, so the next turn is warm.
     const intent = text ? classifyIntent(text) : null
-    if ((!nlpText || intent === 'off_topic') && localSlmEnabled()) {
+    const rewriteable = isRewritableIntent(intent) && Boolean(nlpText) && slmReady()
+    const openEnded = !nlpText || intent === 'off_topic'
+    if ((rewriteable || openEnded) && localSlmEnabled()) {
       try {
         const local = await localBrainTurn({
           subject,
@@ -779,6 +785,7 @@ async function answerNatural(
           toolsEnabled: settings?.toolsEnabled ?? true,
           surface: 'telegram',
           budgetMs: 14_000,
+          preferredTemplate: rewriteable ? (nlpText ?? undefined) : undefined,
         })
         if (local?.text) reply = local.text
       } catch (err) {
@@ -1089,6 +1096,14 @@ export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: 
   const chat = await chatStateFor(chatId, msg?.chat?.username, msg?.chat?.first_name)
   // ---- control plane: the chat's chosen brain + tool permission ----
   const settings = await loadAgentSettings(telegramSubject(chat))
+
+  // v4.4: warm the on-device models in the background on EVERY message — the
+  // downloads overlap this turn's deterministic work, so the next natural
+  // question on this instance is already SLM-ready (nothing fetched twice)
+  if (localSlmEnabled() && !text.startsWith('/')) {
+    void prewarmEmbedder().catch(() => undefined)
+    void prewarmSlm().catch(() => undefined)
+  }
 
   let reply: string | null = null
   if (text.startsWith('/')) {

@@ -11,6 +11,7 @@ import {
   nlpToolConfirm,
   detectLanguage,
   classifyIntent,
+  isRewritableIntent,
   type NlpContext,
   type NlpLang,
 } from '@/lib/nlp-chat'
@@ -161,12 +162,15 @@ async function smartFallback(
     surface: 'web',
   }
   const nlpText = nlpReply(history, nlpCtx)
-  // open-ended / out-of-lane questions (no deterministic intent) are exactly
-  // where the LOCAL tier earns its keep: RAG knowledge + a verified SLM
-  // rewrite beat the canned "outside my lane" reply — still zero AI quota
   const intent = last?.content ? classifyIntent(last.content) : null
   let slmAttempted = false
-  if ((!nlpText || intent === 'off_topic') && localSlmEnabled() && last?.content) {
+  // v4.4 SLM-first: DATA/KNOWLEDGE intents build their verified text here and
+  // the on-device SLM composes the final reply from it; open-ended / off-topic
+  // questions go straight to the tier (RAG knowledge path). Tool writes and
+  // pure chat mechanics (greetings, settings reads/writes) stay instant.
+  const rewriteable = isRewritableIntent(intent) && Boolean(nlpText)
+  const openEnded = !nlpText || intent === 'off_topic'
+  if ((rewriteable || openEnded) && localSlmEnabled() && last?.content) {
     slmAttempted = true
     const local = await localBrainTurn({
       subject,
@@ -175,6 +179,7 @@ async function smartFallback(
       facts: contextLines(ctx),
       toolsEnabled: settings.toolsEnabled,
       surface: 'web',
+      preferredTemplate: rewriteable ? (nlpText ?? undefined) : undefined,
     })
     if (local?.text) {
       // usedSlm=true → SLM-composed and verified; usedSlm=false → the verified

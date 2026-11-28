@@ -4,6 +4,7 @@ import {
   detectLanguage,
   classifyIntent,
   nlpReply,
+  isRewritableIntent,
   type NlpContext,
 } from '../../src/lib/nlp-chat'
 
@@ -78,6 +79,20 @@ test('nlpReply: family intent without members ANSWERS the air question first, th
   assert.match(reply, /Very Poor/i)
   assert.match(reply, /children|kids/i)
   assert.match(reply, /Health tab|sign in|Sign in|profiles/i)
+})
+
+test('isRewritableIntent splits instant mechanics from SLM-composable data answers', () => {
+  // tool confirmations + chat mechanics are NEVER model-rewritten
+  for (const i of ['greeting', 'thanks', 'bye', 'capabilities', 'alerts_status', 'alerts_change', 'settings_help', 'engine_mode'] as const) {
+    assert.equal(isRewritableIntent(i), false, i)
+  }
+  // off_topic goes to the SLM via the RAG knowledge path (no template)
+  assert.equal(isRewritableIntent('off_topic'), false)
+  // data + knowledge intents build a verified template the SLM composes from
+  for (const i of ['aqi_now', 'explain_air', 'mask', 'outdoor_activity', 'family_kids', 'compare_cities', 'forecast_trend', 'aqi_scale', 'who_guideline'] as const) {
+    assert.equal(isRewritableIntent(i), true, i)
+  }
+  assert.equal(isRewritableIntent(null), false)
 })
 
 test('nlpReply: Hinglish question gets a Hinglish answer', () => {

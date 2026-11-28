@@ -89,8 +89,8 @@ const EXAMPLE_ANSWER = 'AQI is 92 (Satisfactory) right now. Air is comfortable f
  *  describing it — small models copy patterns, they do not follow rules.
  *  CRITICAL: the example rewrite PRESERVES the draft's advice semantics — a
  *  pattern-copied tail must never flip "safe" into "unsafe" for poor air. */
-const EXAMPLE_DRAFT = 'AQI is 92 (Satisfactory) right now in Pune. Air is comfortable for most people; sensitive groups can go outdoors normally.'
-const EXAMPLE_REWRITE = 'Pune sits at AQI 92 (Satisfactory) right now — comfortable air for most people, and sensitive groups can head outdoors as usual.'
+const EXAMPLE_DRAFT = 'AQI is 92 (Satisfactory) right now in Pune. Air is comfortable for most people; sensitive groups can go outdoors normally. Cleanest window: 09:00-12:00.'
+const EXAMPLE_REWRITE = 'Pune sits at AQI 92 (Satisfactory) right now — comfortable air for most people, and sensitive groups can head outdoors as usual. Best window: 09:00-12:00.'
 
 /**
  * Pure + tested: the SAFETY guard for the rewrite path. The gate already
@@ -102,13 +102,32 @@ const EXAMPLE_REWRITE = 'Pune sits at AQI 92 (Satisfactory) right now — comfor
 export function adviceConsistent(answer: string, skeleton: string): boolean {
   const a = (answer ?? '').toLowerCase()
   const s = (skeleton ?? '').toLowerCase()
-  const NEG = ['avoid', 'indoors', 'indoor', 'n95', 'mask', 'exertion', 'limit', 'shorten', 'reduce', 'stay inside', 'keep', 'purifier', 'minimise', 'minimize']
-  const POS = ['comfortable', 'enjoy', 'fine', 'clean', 'normal', 'outdoor', 'good', 'moderate']
+  const NEG = ['avoid', 'indoors', 'indoor', 'n95', 'mask', 'exertion', 'limit', 'shorten', 'reduce', 'stay inside', 'keep', 'purifier', 'minimise', 'minimize', 'skip', 'cancel', 'stop', 'hold', 'postpone', 'worse', 'unhealthy', 'hazardous', 'risky']
+  const POS = ['comfortable', 'enjoy', 'fine', 'clean', 'normal', 'outdoor', 'good', 'moderate', 'acceptable', 'improve', 'improving']
   const negSkeleton = NEG.some((k) => s.includes(k))
   const posSkeleton = POS.some((k) => s.includes(k))
   if (negSkeleton && !NEG.some((k) => a.includes(k))) return false
   if (posSkeleton && !POS.some((k) => a.includes(k))) return false
   return true
+}
+
+/**
+ * Pure + tested: the copy-slots a 135M model must carry into its rewrite.
+ * Presented to the model as an explicit "MUST INCLUDE" line — slot-filling is
+ * the one task tiny models do reliably, free paraphrase is not.
+ */
+export function requiredHints(facts: string[]): string {
+  const hints: string[] = []
+  for (const raw of facts) {
+    const line = raw.trim()
+    let m = line.match(/AQI[^0-9]{0,20}(\d{1,3})/i)
+    if (m) hints.push(`AQI ${Math.round(Number(m[1]))}`)
+    m = line.match(/category\s+"?([A-Za-z ][A-Za-z ]{2,24})"?/i)
+    if (m) hints.push(m[1].trim())
+    m = line.match(/(?:cleanest[^:]*window[^:]*|window[^:]*):\s*([0-9]{1,2}[:.][0-9]{2}\s*-\s*[0-9]{1,2}[:.][0-9]{2})/i)
+    if (m) hints.push(`window ${m[1].replace(/\s+/g, '')}`)
+  }
+  return [...new Set(hints)].slice(0, 4).join(' · ')
 }
 
 /**
@@ -128,12 +147,18 @@ export function buildGroundedMessages(input: GroundedPromptInput): Array<{ role:
     // ---- skeleton-rewrite path: pure DRAFT→REWRITE pattern completion.
     // Dialogue history is deliberately dropped here — the pattern and the
     // numbers ARE the context; extra turns only pull the model off-pattern.
-    // (Config F measured best: short system line + one demonstrated pair.)
+    // (Config F measured best: short system line + one demonstrated pair,
+    // plus a MUST INCLUDE slot list — free paraphrase fails, slot-fill works.)
     const tail = input.lang === 'hinglish' ? ' (reply in Hinglish, Latin script)' : ''
     msgs[0] = { role: 'system', content: REWRITE_RULES }
-    msgs.push({ role: 'user', content: `DRAFT: "${EXAMPLE_DRAFT}"\nREWRITE:` })
+    const demoHints = 'AQI 92 · Satisfactory · window 09:00-12:00'
+    msgs.push({ role: 'user', content: `DRAFT: "${EXAMPLE_DRAFT}"\nMUST INCLUDE: ${demoHints}\nREWRITE:` })
     msgs.push({ role: 'assistant', content: EXAMPLE_REWRITE })
-    msgs.push({ role: 'user', content: `DRAFT: "${input.templateAnswer}"\nREWRITE:${tail}` })
+    const realHints = requiredHints(input.facts)
+    msgs.push({
+      role: 'user',
+      content: `DRAFT: "${input.templateAnswer}"${realHints ? `\nMUST INCLUDE: ${realHints}` : ''}\nREWRITE:${tail}`,
+    })
     return msgs
   }
 
@@ -172,6 +197,11 @@ export function buildGroundedMessages(input: GroundedPromptInput): Array<{ role:
 export function validateLocalAnswer(raw: string, minChars = 28, maxChars = 700): string | null {
   const text = (raw ?? '')
     .replace(/<\|[a-z]+\|>/g, '') // stray special tokens
+    // the model may echo the prompt's slot list ("MUST INCLUDE … REWRITE:") —
+    // echoing it would satisfy the numeric gate WITHOUT containing the real
+    // answer, so it is stripped before anything else
+    .replace(/\bmust include\b[\s\S]*$/i, '')
+    .replace(/\brewrite\s*:\s*$/i, '')
     .replace(/\*\*|__|#{1,6}\s*|`{1,3}/g, '') // markdown debris
     .replace(/^\s*(the correct response would be:|answer:|here('s| is) the answer:?|sure!?|certainly!?)\s*/i, '')
     .replace(/\s+/g, ' ')
@@ -265,6 +295,11 @@ export function localAiStatus(): { slm: string; slmLoaded: boolean; embedder: st
     queueMax: SLM_QUEUE_MAX,
     queued: g.aeroSlmQueue ?? 0,
   }
+}
+
+/** Is the SLM session already loaded on THIS instance? (No downloads.) */
+export function slmReady(): boolean {
+  return Boolean(g.aeroSlm)
 }
 
 /** Warm the SLM in the background (fire-and-forget; errors land in the promise). */
