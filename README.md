@@ -7,12 +7,12 @@
 Ground-station CPCB AQI for any locality · CAMS hourly forecast · AERO agentic copilot ·
 AI briefings & insights · family health shield · predictive Telegram alerts · PWA
 
-[Live app](https://h2-s-air-mitra-2026.vercel.app/) · [Demo video](docs/media/aeroguard-demo.mp4) · [Project report (PDF)](docs/AeroGuard-Project-Report.pdf) · [Setup guide](docs/deployment.md)
+[Live app](https://h2-s-air-mitra-2026.vercel.app/) · [Demo video](https://github.com/K-dubey09/aero/releases/download/v4.2.0/aeroguard-demo.mp4) · [Project report (PDF)](https://github.com/K-dubey09/aero/releases/download/v4.2.0/AeroGuard-Project-Report.pdf) · [Setup guide](docs/deployment.md)
 
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-242%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-280%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -164,7 +164,7 @@ and Hinglish all work.
 |---|---|
 | ![Mobile](docs/screenshots/dashboard-mobile.png) | |
 
-**Demo video:** [docs/media/aeroguard-demo.mp4](docs/media/aeroguard-demo.mp4) —
+**Demo video:** [aeroguard-demo.mp4 (release asset)](https://github.com/K-dubey09/aero/releases/download/v4.2.0/aeroguard-demo.mp4) —
 dashboard → forecast → compare → insights → health walkthrough.
 The Telegram conversation shown above is the bot's real, tested output.
 
@@ -224,7 +224,7 @@ cp .env.example .env.local
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run lint` | ESLint |
 | `node scripts/turso-push.mjs` | Apply/verify the schema on hosted Turso (idempotent) |
-| `node scripts/capture-media.mjs` | Regenerate README screenshots + demo video (server on :3000) |
+| `node scripts/capture-media.mjs` | Regenerate README screenshots + demo video (server on :3000; the video is uploaded as a release asset, not committed) |
 
 ## Deploying to Vercel
 
@@ -260,9 +260,10 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **225 unit tests** pin down the CPCB engine, the averaging windows, the bot
-  NLP (including English regressions), the scheduler cooldowns, quota
-  classification, cache behaviour and crypto round-trips.
+- **280 unit tests** pin down the CPCB engine and averaging windows, the agent
+  tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
+  scheduler cooldowns, quota classification, cache behaviour and crypto
+  round-trips.
 - **`npm run e2e`** — a 46-check harness that boots the standalone server with
   a mock Gemini API and walks the whole stack: streaming chat, bot webhook,
   scheduler tick, digest gating, health, cooldown idempotence.
@@ -278,8 +279,43 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 | [`docs/deployment.md`](docs/deployment.md) | Vercel + Turso + Telegram + cron, step by step |
 | [`docs/telegram-bot.md`](docs/telegram-bot.md) | AERO's commands, control plane, linking flow, security model |
 | [`docs/accuracy.md`](docs/accuracy.md) | CPCB methodology, windows, verified case studies, limits |
-| [`docs/AeroGuard-Project-Report.pdf`](docs/AeroGuard-Project-Report.pdf) | IEEE-style project report (chapters, list of tables/figures, references) |
+| [`AeroGuard-Project-Report.pdf` (release asset)](https://github.com/K-dubey09/aero/releases/download/v4.2.0/AeroGuard-Project-Report.pdf) | IEEE-style project report (chapters, list of tables/figures, references) |
 | [`report/`](report/) | Report sources (LaTeX + cover + diagram generator) |
+
+## Assumptions
+
+The decisions below are deliberate engineering trade-offs; each one is
+visible in the UI or API rather than hidden:
+
+1. **Ground data can be sparse.** CPCB publishes CAAQMS monitor readings with
+   a lag and some stations drop out for hours. Where no monitor covers the
+   requested point, AERO falls back to the CAMS model estimate, re-indexed
+   through the same CPCB breakpoints, and **labels the source on screen**
+   (`CAM model estimate` chip / `aqiBasis` field) instead of implying it is
+   sensor data.
+2. **Keyless CPCB access is acceptable for evaluation.** The app uses
+   data.gov.in's documented public sample key by default; an operator can
+   register a free personal `DATA_GOV_IN_API_KEY` for higher limits. No
+   proprietary or scrape-based feed is used.
+3. **Serverless storage is ephemeral; truth lives in the database.** On
+   Vercel, local disk is wiped on every deploy, so all durable state (family
+   profiles, alert settings, chat memory, brain-mode preferences, caches) is
+   stored in hosted Turso (libSQL). A stray local `file:` URL can never
+   silently downgrade production storage.
+4. **AI quota is a shared, finite resource.** The Gemini free tier can rate-
+   limit or retire model names at any time, so every AI surface degrades to a
+   deterministic path (AERO Lite NLP engine, canned briefings) rather than
+   erroring — and the brain-mode control plane lets the user choose that path
+   deliberately.
+5. **Telegram's webhook timeout (~30 s) bounds agent work.** The Telegram
+   path runs the same agent loop under a stricter wall-clock budget than the
+   web chat; anything slower is answered by the fast-path or NLP engine.
+6. **Users mix languages.** English, Hindi and Hinglish are treated as
+   first-class input everywhere (chat, NLP intents, Telegram commands);
+   responses match the user's language.
+7. **Single-tenant scheduler.** The built-in cron jobs assume one deployment
+   per database; `CRON_SECRET` gates the endpoints so only the operator's
+   pinger can trigger work.
 
 ## Attribution & data sources
 

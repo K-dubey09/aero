@@ -261,7 +261,7 @@ export function useAiContent<T>({
         .catch(() => setFailed(true))
         .finally(() => setBusy(false))
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
     [cacheKey, endpoint, body, clientTtlMs, enabled, select, store],
   )
 

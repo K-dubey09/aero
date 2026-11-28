@@ -65,7 +65,7 @@ probe-alertlog.mjs
 # sandbox tooling (local only, never shipped)
 .zscripts/
 
-# report build intermediates (sources stay; final PDF lives in docs/)
+# report build intermediates (sources stay; the rendered PDF is a GitHub release asset)
 report/*.pdf
 report/*.out
 report/*.aux
@@ -74,3 +74,7 @@ report/*.toc
 report/*.lof
 report/*.lot
 report/main.out
+
+# heavy media shipped as GitHub release assets, not git blobs (keeps repo < 10 MB)
+docs/*.pdf
+docs/media/*.mp4

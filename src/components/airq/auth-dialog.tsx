@@ -57,7 +57,7 @@ export default function AuthDialog({ open, onOpenChange, onAuthed }: Props) {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Enter' && open) void submit() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [open, email, password, mode, busy])
 
   return (
