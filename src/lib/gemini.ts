@@ -107,6 +107,69 @@ export function finishReasonOf(json: unknown): string | null {
   return j.candidates?.[0]?.finishReason ?? null
 }
 
+/* ------------------------------------------------------------ function calling */
+
+/** One tool invocation the model asked for (functionCall part of a response). */
+export interface GeminiFunctionCall {
+  name: string
+  args: Record<string, unknown>
+}
+
+/**
+ * Pull every tool invocation out of one generateContent response.
+ *
+ * Thinking models emit reasoning parts marked `thought: true` — those never
+ * carry function calls, but the filter keeps the extractor symmetric with
+ * extractGeminiText. Args arrive as an object (sometimes null when the model
+ * passes no parameters) and are normalised defensively: a call with a missing
+ * or malformed name is dropped rather than executed.
+ */
+export function extractGeminiCalls(json: unknown): GeminiFunctionCall[] {
+  if (!json || typeof json !== 'object') return []
+  const j = json as {
+    candidates?: Array<{ content?: { parts?: Array<GeminiPart & { functionCall?: { name?: string; args?: unknown } }> } }>
+  }
+  const parts = j.candidates?.[0]?.content?.parts ?? []
+  const calls: GeminiFunctionCall[] = []
+  for (const p of parts) {
+    if (p.thought === true) continue
+    const fc = p.functionCall
+    if (!fc || typeof fc.name !== 'string' || !fc.name.trim()) continue
+    const args =
+      fc.args && typeof fc.args === 'object' && !Array.isArray(fc.args)
+        ? (fc.args as Record<string, unknown>)
+        : {}
+    calls.push({ name: fc.name.trim(), args })
+  }
+  return calls
+}
+
+/**
+ * Function-response part builders for the agent loop — the contents Gemini
+ * expects after a tool ran: the model's call echoed as role "model", the
+ * result handed back as role "user" with a functionResponse part.
+ */
+export function functionCallContents(calls: GeminiFunctionCall[]): GeminiContent {
+  return {
+    role: 'model',
+    parts: calls.map((c) => ({ functionCall: { name: c.name, args: c.args } })),
+  }
+}
+
+export function functionResponseContent(name: string, result: unknown): GeminiContent {
+  return {
+    role: 'user',
+    parts: [
+      {
+        functionResponse: {
+          name,
+          response: typeof result === 'string' ? { result } : { result: JSON.stringify(result) },
+        },
+      },
+    ],
+  }
+}
+
 /**
  * Incremental SSE parser for Gemini's alt=sse streaming.
  * Feed raw network chunks in, get complete data-payloads out.

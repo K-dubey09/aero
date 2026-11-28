@@ -85,7 +85,7 @@ const GEO_PER_REQUEST_BUDGET = 3 // Nominatim policy — stay small per request
 const geoInflight = new Map<string, Promise<{ lat: number; lon: number } | null>>()
 
 /** Identifying User-Agent for data.gov.in — bare runtime agents (undici) sometimes get 403'd. */
-const CPCB_UA = 'AeroGuardAI/3.9 (+https://github.com/K-dubey09/H2S-air-mitra-2026; air-quality dashboard)'
+const CPCB_UA = 'AeroGuardAI/4.1 (+https://github.com/K-dubey09/aero; air-quality dashboard)'
 
 async function fetchJson<T>(url: string, timeoutMs: number, label: string, headers?: Record<string, string>): Promise<T> {
   const res = await fetch(url, {

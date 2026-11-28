@@ -36,6 +36,13 @@ import { aiChatText, aiProviderInfo, type AiMessage } from './ai-provider'
 import { nlpReply } from './nlp-chat'
 import { sendTelegramText } from './messaging'
 import { decryptField, encryptField } from './crypto'
+import {
+  routeTelegram,
+  runAgentTurn,
+  loadAgentMemory,
+  saveAgentMemory,
+  type AgentSubject,
+} from './agent'
 
 /* ------------------------------------------------------------ webhook config */
 
@@ -814,7 +821,7 @@ function helpText(): string {
     '',
     'Connected from the app? Alert settings sync both ways — change them here (/alerts, /threshold, /location) or in the web app, they stay in step.',
     '',
-    'Or just ask in plain words: "kya mask pehnu?", "bacche bahar khel sakte hain?", "how is Noida today?" — English, Hindi, Hinglish all work.',
+    'Or just ask in plain words — I am an agent now: "compare Delhi and Mumbai", "will AQI cross 300 tonight in Ghaziabad?", "set my alert limit to 150", "should the kids play outside?" — English, Hindi, Hinglish all work. I can fetch any Indian place live, read family profiles and change your alert settings right from this chat.',
     '',
     'First time? Set your area once: /location Ghaziabad — then /alerts on.',
   ].join('\n')
@@ -969,21 +976,86 @@ export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: 
       reply = 'I could not save that setting just now (the database blinked). Please try the same command again in a few seconds.'
     }
   } else {
-    // natural language: resolve a place from the message, ground the answer.
-    // "here"-style questions ("What's the aqi here", "aqi yahan kaisa hai",
-    // see mentionsHomeArea) never geocode — extractPlaceQuery already strips
-    // them to null, so they fall straight through to the chat's home area.
-    // When NO home area is known anywhere (chat row empty AND the linked
-    // account has no saved place) the honest answer is a /location prompt,
-    // not a fake network error.
-    const placeQuery = extractPlaceQuery(text)
-    let place = placeQuery ? await resolvePlace(placeQuery) : null
-    if (!place) place = await placeFor(chat, null) // chat home → linked account's saved place
-    const noPlace = !place
-    let snap: AirSnapshot | null = null
-    if (place) snap = await snapshotWithRetry(place)
-    if (!snap && place) snap = await staleSnapshotFor(place) // labeled cached copy — better than a capability dump
-    reply = await answerNatural(chatId, text, snap, noPlace)
+    // ---- hybrid routing: simple asks stay on the instant deterministic
+    // fast-path (zero quota, <200 ms); comparisons, forecasts, open questions
+    // and settings changes go to the AERO AGENT — the tool-using loop that can
+    // fetch any place's live data, read family profiles and edit alert
+    // settings right from the chat.
+    if (routeTelegram(text) === 'agent') {
+      try {
+        const subject: AgentSubject = {
+          kind: 'telegram',
+          id: chatId,
+          signedIn: Boolean(chat.userId),
+          userId: chat.userId,
+          telegramChat: {
+            chatId: chat.chatId,
+            threshold: chat.threshold,
+            alertsEnabled: chat.alertsEnabled,
+            locLabel: chat.locLabel,
+            locLat: chat.locLat,
+            locLon: chat.locLon,
+          },
+        }
+        const mem = await loadAgentMemory(subject)
+        const result = await runAgentTurn({
+          subject,
+          userText: text,
+          history: mem,
+          contextLines: chat.locLabel ? [`Home area: ${chat.locLabel}`] : [],
+          callTimeoutMs: 15_000,
+          budgetMs: 24_000, // webhook maxDuration is 30 s — degrade BEFORE it
+        })
+        if (result.reply?.trim()) {
+          reply = result.reply.slice(0, 3800)
+          await saveAgentMemory(subject, [
+            ...mem,
+            { role: 'user', content: text },
+            { role: 'assistant', content: reply },
+          ])
+        }
+      } catch (err) {
+        // agent unavailable (quota, provider down) — the legacy pipeline below
+        // still answers, exactly as it did before the agent existed
+        console.error('[telegram-bot] agent turn failed, falling back:', err instanceof Error ? err.message : err)
+      }
+    }
+
+    if (!reply) {
+      // legacy fast pipeline: resolve a place from the message, ground the
+      // answer. "here"-style questions ("What's the aqi here", "aqi yahan
+      // kaisa hai", see mentionsHomeArea) never geocode — extractPlaceQuery
+      // already strips them to null, so they fall straight through to the
+      // chat's home area. When NO home area is known anywhere (chat row empty
+      // AND the linked account has no saved place) the honest answer is a
+      // /location prompt, not a fake network error.
+      const placeQuery = extractPlaceQuery(text)
+      let place = placeQuery ? await resolvePlace(placeQuery) : null
+      if (!place) place = await placeFor(chat, null) // chat home → linked account's saved place
+      const noPlace = !place
+      let snap: AirSnapshot | null = null
+      if (place) snap = await snapshotWithRetry(place)
+      if (!snap && place) snap = await staleSnapshotFor(place) // labeled cached copy — better than a capability dump
+      reply = await answerNatural(chatId, text, snap, noPlace)
+      // persist the fast-path exchange into the shared agent memory so a
+      // later agent turn ("why?" follow-ups) keeps the thread
+      if (reply) {
+        try {
+          const subject: AgentSubject = {
+            kind: 'telegram',
+            id: chatId,
+            signedIn: Boolean(chat.userId),
+            userId: chat.userId,
+          }
+          const mem = await loadAgentMemory(subject)
+          await saveAgentMemory(subject, [
+            ...mem,
+            { role: 'user', content: text },
+            { role: 'assistant', content: reply },
+          ])
+        } catch { /* memory is best-effort */ }
+      }
+    }
   }
 
   return { chatId, reply, detail: 'ok' }

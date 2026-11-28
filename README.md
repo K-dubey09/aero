@@ -4,15 +4,15 @@
 
 ### India's Air Quality Command Center — with AERO, an AI air copilot in your pocket and on Telegram
 
-Ground-station CPCB AQI for any locality · CAMS hourly forecast · AI briefings & insights ·
-family health shield · predictive Telegram alerts · voice assistant · PWA
+Ground-station CPCB AQI for any locality · CAMS hourly forecast · AERO agentic copilot ·
+AI briefings & insights · family health shield · predictive Telegram alerts · PWA
 
 [Live app](https://h2-s-air-mitra-2026.vercel.app/) · [Demo video](docs/media/aeroguard-demo.mp4) · [Project report (PDF)](docs/AeroGuard-Project-Report.pdf) · [Setup guide](docs/deployment.md)
 
-[![CI](https://github.com/K-dubey09/H2S-air-mitra-2026/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/H2S-air-mitra-2026/actions/workflows/ci.yml)
+[![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-225%20%2B%2046%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-242%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -56,12 +56,44 @@ you on Telegram **before** the air crosses your personal limit.
 The full methodology, verified case studies and known limits:
 [`docs/accuracy.md`](docs/accuracy.md).
 
+## AERO is now an agent
+
+The chat used to see ONE pre-baked data block and refuse everything else.
+Now a single tool-using brain (`src/lib/agent.ts`) serves **both** the web
+chat and the Telegram bot — one loop, two mouths:
+
+- **Tools the model calls itself** (Gemini function calling, max 4 bounded hops,
+  wall-clock budget, clamped arguments):
+  `get_air_snapshot` (live CPCB data for ANY Indian place — locality, landmark,
+  vernacular alias), `compare_places` (2–4 at once), `family_profiles`,
+  `my_alert_settings`, and the guarded writes `set_alert_threshold`,
+  `set_alerts_enabled`, `set_home_location`.
+- **Real actions from chat**: "set my alert limit to 150" actually writes the
+  setting (Telegram chat prefs or the account's per-member thresholds), then
+  confirms with the real numbers. Guests get honest refusals, never silent no-ops.
+- **Persistent memory**: the last 8 turns per user/chat live in the Turso KV
+  store — follow-ups survive cold starts and redeploys (the old in-process
+  history silently forgot everything on a serverless recycle).
+- **Hybrid Telegram routing**: simple asks ("aqi", "mask?", "hi") stay on the
+  deterministic fast-path in <200 ms with zero quota; comparisons, forecasts,
+  multi-place asks and settings changes go to the agent. The legacy NLP
+  pipeline remains the fallback when the provider is down — the bot degrades,
+  never dies.
+- **Zero new APIs**: every tool wraps the engines the dashboard already uses
+  (`air-data-core`, `data-store`, Prisma). OpenAI-compatible providers without
+  function-calling degrade gracefully to context-only answers.
+
+Ask it: "compare Delhi and Mumbai", "will AQI cross 300 tonight in Ghaziabad?",
+"set my alert limit to 150", "bacche bahar khel sakte hain?" — English, Hindi
+and Hinglish all work.
+
 ## Highlights
 
 | | |
 |---|---|
 | **Station-first CPCB AQI** | Ground monitors override the model grid; the 0–500 scale is never exceeded |
 | **AERO on Telegram** | Full assistant in English, Hindi and Hinglish — /start, /location, /alerts, honest errors, never fake data |
+| **AERO is an agent** | The same copilot calls real tools: fetches ANY Indian place's live data, compares cities, reads family profiles, and applies settings changes — then answers grounded in what it fetched |
 | **Predictive alerts** | Hourly scheduler watches your home, warns ~2 hours before a predicted crossing, and sends a Sunday weekly report |
 | **Bidirectional sync** | Connect the chat from the web app (bell icon → Telegram assistant); alert settings edit from either side |
 | **AI briefings & insights** | Gemini Flash family, auto-negotiated per key, cached and quota-aware, deterministic fallbacks |
@@ -102,13 +134,13 @@ Next.js 16 (App Router, single deployment — UI + API + scheduler)
 │                                 ← station-first CPCB pipeline + analytics
 ├─ /api/chat (SSE) · /ai-insights · /briefing · /asr
 │                                 ← AI surface: origin-guarded, rate-limited, cached
-├─ /api/telegram/webhook          ← AERO bot (EN / हिन्दी / Hinglish NLP)
+├─ /api/telegram/webhook          ← AERO bot (EN / हिन्दी / Hinglish NLP + agent)
 ├─ /api/cron/tick (+ prefetch, refresh-aqi, weekly-digest)
 │                                 ← secret-gated scheduler: refresh, alerts, digest
 ├─ /health                        ← liveness: DB target, IST clock, AI provider
 ├─ src/lib: cpcb.ts · cpcb-server.ts · air-data-core.ts · aqi.ts
-│            nlp-chat.ts · telegram-bot.ts · scheduler.ts · kv-cache.ts
-│            data-store.ts · messaging.ts · push-client.ts
+│            agent.ts (tool loop) · nlp-chat.ts · telegram-bot.ts · scheduler.ts
+│            kv-cache.ts · data-store.ts · messaging.ts · push-client.ts
 └─ Prisma + @prisma/adapter-libsql ← hosted Turso (libSQL), Mumbai
 ```
 
@@ -119,8 +151,8 @@ API → UI/bot**. The scheduler refreshes stored data every 12 minutes
 ## Quick start
 
 ```bash
-git clone https://github.com/K-dubey09/H2S-air-mitra-2026.git
-cd H2S-air-mitra-2026
+git clone https://github.com/K-dubey09/aero.git
+cd aero
 npm install
 npm run dev            # http://localhost:3000 — air data works with zero env
 ```

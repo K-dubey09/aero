@@ -1,12 +1,18 @@
 import { NextRequest } from 'next/server'
-import { aiChatStream, aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
+import { smoothChunks, aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
 import { getCached, putCached, subtleTtlMs } from '@/lib/ai-cache'
 import { readAiEntry, writeAiEntry, aiCacheScope } from '@/lib/ai-store'
-import { AI_LIMITS, rateLimitGlobal, subjectKey } from '@/lib/rate-limit'
+import { AI_LIMITS, rateLimitGlobal, subjectKey, clientIp } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 import { sameOriginGuard } from '@/lib/origin-guard'
 import { nlpReply, type NlpContext } from '@/lib/nlp-chat'
 import { MIN_ANSWER_CHARS } from '@/lib/gemini'
+import {
+  runAgentTurn,
+  mentionsOtherLocation,
+  type AgentSubject,
+  type AgentTurn,
+} from '@/lib/agent'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -28,25 +34,6 @@ export interface ChatContext {
   activities?: string
   members?: Array<{ name: string; ageGroup: string; conditions: string; outdoorHours?: number; location?: string }>
 }
-
-const SYSTEM_PROMPT = `You are AERO — the AI copilot of AeroGuard, an advanced air-quality command center for India (PromptWars "Urban Air Quality Assistant" challenge).
-
-PERSONA
-- Mission-control copilot: precise, calm, action-first. Slightly warm, never robotic.
-- You speak simple English; if the user writes in Hindi or Hinglish, reply in the same Hinglish style with everyday words.
-
-GROUNDING RULES (critical)
-- Use ONLY the LIVE DATA block provided in this conversation for numbers. Quote city, AQI, category, pollutant readings, trend, and weather when relevant.
-- Never invent readings, forecasts, causes or events. Do NOT claim specific pollution sources (stubble burning, festivals, factories) unless the data mentions them — general meteorology (calm wind traps pollutants, rain washes air) is fine when consistent with the weather data.
-- If asked about another city/location, say you can give pinpoint data for any place from the location picker, but only analyse what is in the LIVE DATA.
-- If asked something outside air quality / health / weather, gently steer back.
-
-STYLE
-- Short and scannable: 2-6 sentences or 3-5 bullets with "-". Never walls of text. No markdown tables, no headings.
-- PLAIN TEXT ONLY: never use markdown syntax — no **bold**, no headings, no backticks, no numbered lists. Use plain "-" bullets and plain words.
-- Be concrete: N95/FFP2 masks, HEPA purifiers, best time windows, clean-room setup. Indoor plants are NOT effective filters.
-- Personalise using the FAMILY block if present (name members explicitly).
-- You are a health guide, NOT a doctor: for serious symptoms (severe breathlessness, chest pain, persistent wheeze) advise seeking medical care immediately.`
 
 function contextLines(ctx: ChatContext): string[] {
   const lines: string[] = []
@@ -146,29 +133,23 @@ export async function POST(req: NextRequest) {
   const ctx = body.context ?? {}
   const lines = contextLines(ctx)
   const signedIn = Boolean(session)
-
-  const messages: Array<{ role: string; content: string }> = [
-    { role: 'assistant', content: SYSTEM_PROMPT },
-    {
-      role: 'assistant',
-      content:
-        (lines.length
-          ? `LIVE DATA for this conversation:\n${lines.join('\n')}`
-          : 'No live AQI data was provided. Give general advice and suggest picking a location from the command bar.') +
-        // family profiles are private per account — nudge guests to sign in
-        (!signedIn
-          ? '\nNOTE: the user is NOT signed in. If they ask for family-specific advice (kids, parents, patients), tell them to sign in (top-right) and add family members to unlock personalised, per-person guidance.'
-          : ''),
-    },
-    ...history.map((m) => ({ role: m.role, content: m.content })),
-  ]
+  if (!signedIn) {
+    lines.push(
+      'NOTE: the user is NOT signed in. Family profiles are private per account — the family_profiles tool will report no members; tell them to sign in (top-right) and add family members to unlock personalised, per-person guidance.',
+    )
+  }
 
   const lastQuestion = history[history.length - 1].content
   const firstTurn = history.filter((m) => m.role === 'user').length === 1
 
+  // Questions about OTHER places must bypass the first-turn cache: entries
+  // written before the agent existed would forever answer "I can only analyse
+  // <home>" — the agent can actually fetch those places now.
+  const asksOtherPlace = mentionsOtherLocation(lastQuestion, ctx.location)
+
   // identical first-turn questions are answered instantly from cache once one
   // full answer has been streamed; the cache write happens after the stream
-  const chatCacheKey = firstTurn
+  const chatCacheKey = firstTurn && !asksOtherPlace
     ? [
         aiCacheScope(), // provider+key fingerprint
         'chat',
@@ -210,7 +191,7 @@ export async function POST(req: NextRequest) {
       // answers instantly instead.
       const info = aiProviderInfo()
       if (info.provider === 'none') {
-        const reply = smartFallback(messages, ctx)
+        const reply = smartFallback(history, ctx)
         if (chatCacheKey && reply.trim()) {
           void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
         }
@@ -221,53 +202,77 @@ export async function POST(req: NextRequest) {
         return
       }
 
+      // the model that ACTUALLY answered (the chip corrects itself via done)
+      let answeredModel: string | null = null
+
       try {
-        // resolve the negotiated model so the chip shows what really answers
-        const model = info.provider === 'gemini' ? (await resolvedGeminiModel()) || info.model : info.model
-        send({ type: 'meta', provider: info.provider, model, live: info.live })
-        // corrected when the chain skips a pinned/retired model — the done
-        // event carries the model that ACTUALLY answered
-        let answeredModel: string | null = null
-        for await (const delta of aiChatStream(messages, {
-          temperature: 0.7,
-          maxTokens: 2048,
+        // ---- AERO Agent: the tool-using loop (shared with the Telegram bot).
+        // The model fetches any Indian place's live data itself, reads family
+        // profiles, and applies settings changes; the CONTEXT block keeps the
+        // current dashboard location free (zero tool calls for the common ask).
+        const subject: AgentSubject = {
+          kind: 'web',
+          id: session?.uid ?? `ip-${clientIp(req)}`,
+          signedIn,
+          userId: session?.uid ?? null,
+        }
+        const priorTurns: AgentTurn[] = history.slice(0, -1).map((m) => ({ role: m.role, content: m.content }))
+
+        send({
+          type: 'meta',
+          provider: info.provider,
+          model: info.provider === 'gemini' ? (await resolvedGeminiModel()) || info.model : info.model,
+          live: info.live,
+          agent: true,
+        })
+        const result = await runAgentTurn({
+          subject,
+          userText: lastQuestion,
+          history: priorTurns,
+          contextLines: lines,
+          noContext: lines.length === 0,
+          callTimeoutMs: 15_000,
+          budgetMs: 45_000,
           onMeta: (m) => { answeredModel = m.model },
-        })) {
-          const clean = stripMarkdown(delta)
+        })
+        answeredModel = result.model ?? answeredModel
+
+        const answer = stripMarkdown(result.reply)
+        if (!answer.trim()) throw new Error('Agent produced an empty answer')
+        // "streaming, not chunking": the completed answer is released in small
+        // deltas the browser renders progressively
+        for (const piece of smoothChunks(answer)) {
+          const clean = stripMarkdown(piece)
           if (!clean) continue
           full += clean
           streamed += clean.length
           send({ type: 'delta', text: clean })
         }
-        if (streamed === 0) throw new Error('Empty stream')
-        // thinking models can burn the whole token budget during reasoning —
-        // the visible result is 1-2 orphan words. Treat that as a failure so
-        // the catch completes the answer with the grounded NLP copilot
-        // instead of leaving a bubble that dies mid-thought.
         if (streamed < MIN_ANSWER_CHARS) {
-          throw new Error('Answer was cut before it started (model token budget)')
+          throw new Error('Answer was too short (model token budget)')
         }
-        // remember the finished answer — identical first-turn questions get it
-        // instantly from memory on this instance and from SQLite everywhere else
-        if (chatCacheKey && full.trim()) {
+        // only PURE conversational answers are cached — tool answers carry
+        // live data that belongs to this moment, and identical questions about
+        // other places must re-fetch fresh values
+        if (chatCacheKey && result.hops === 0 && result.toolsUsed.length === 0 && full.trim()) {
           putCached(chatCacheKey, full.trim())
           void writeAiEntry(chatCacheKey, full.trim()).catch(() => undefined)
         }
-        send({ type: 'done', degraded: false, model: answeredModel ?? model })
+        send({ type: 'done', degraded: false, model: answeredModel, hops: result.hops, tools: result.toolsUsed })
       } catch (err) {
         // provider failure — the NLP copilot keeps the chat useful, and the real
         // reason is surfaced so misconfiguration is never silent
         const reason = err instanceof Error ? err.message : 'AI provider unavailable'
         console.error('[chat] AI degraded:', reason)
         if (streamed === 0) {
-          const reply = smartFallback(messages, ctx)
+          const reply = smartFallback(history, ctx)
           if (chatCacheKey && reply.trim()) {
             void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
           }
           send({ type: 'delta', text: reply })
         } else if (streamed < MIN_ANSWER_CHARS) {
           // orphan 1-2 word bubble — append the real grounded answer below it
-          const reply = smartFallback(messages, ctx)
+          const reply = smartFallback(history, ctx)
           send({ type: 'delta', text: `\n\n${reply}` })
         } else {
           send({ type: 'delta', text: '\n\n(Connection dipped mid-answer — check the dashboard for the latest numbers.)' })

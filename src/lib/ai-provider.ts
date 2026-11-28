@@ -20,11 +20,14 @@
 import {
   toGeminiContents,
   extractGeminiText,
+  extractGeminiCalls,
   geminiThinkingConfig,
   rankGeminiModels,
   finishReasonOf,
   MIN_ANSWER_CHARS,
   type AiMessage,
+  type GeminiContent,
+  type GeminiFunctionCall,
 } from './gemini'
 import {
   acquireGeminiSlot,
@@ -232,6 +235,8 @@ interface GeminiOpts {
   maxTokens?: number
   temperature?: number
   json?: boolean
+  /** Gemini function declarations — enables tool-calling turns (agent loop) */
+  tools?: Array<Record<string, unknown>>
   /** fires once per completed attempt — the LAST call names the model that actually answered */
   onMeta?: (meta: { provider: ProviderKind; model: string }) => void
 }
@@ -255,6 +260,9 @@ function geminiBody(
   if (thinking) generationConfig.thinkingConfig = thinking
   const body: Record<string, unknown> = { contents, generationConfig, safetySettings: GEMINI_SAFETY }
   if (system) body.systemInstruction = { parts: [{ text: system }] }
+  // tool declarations turn this into a function-calling turn — the model may
+  // answer with functionCall parts instead of text (the agent loop continues)
+  if (opts.tools?.length) body.tools = [{ functionDeclarations: opts.tools }]
   return body
 }
 
@@ -405,7 +413,7 @@ async function geminiCall(
   contents: ReturnType<typeof toGeminiContents>['contents'],
   opts: GeminiOpts,
   timeoutMs: number,
-): Promise<{ text: string; model: string }> {
+): Promise<{ text: string; calls: GeminiFunctionCall[]; model: string }> {
   const key = geminiKey()
   if (!key) throw new Error('Gemini key missing')
   assertNotStickyFatal() // zero-I/O fail-fast while a fatal verdict is sticky
@@ -422,6 +430,16 @@ async function geminiCall(
         try {
           const body = geminiBody(model, system, contents, opts, withThinking)
           const json = await geminiFetch(model, 'generateContent', body, key, AbortSignal.timeout(timeoutMs))
+          // a function-calling turn can end with tool invocations INSTEAD of text —
+          // that is a success (the caller runs the tools and continues the loop)
+          const calls = extractGeminiCalls(json)
+          if (calls.length) {
+            stickyModel = model
+            noteModelSuccess(model)
+            fatalFailure = null
+            reportGeminiSuccess()
+            return { text: '', calls, model }
+          }
           const text = extractGeminiText(json)
           if (text.trim()) {
             // thinking spent the budget before the answer started — this
@@ -436,7 +454,7 @@ async function geminiCall(
             noteModelSuccess(model)
             fatalFailure = null // a success proves the earlier fatal verdict is stale
             reportGeminiSuccess() // clears any transient quota cooldown
-            return { text, model }
+            return { text, calls: [], model }
           }
           // empty completion — retry this model without thinking, else next candidate
           noteModelFailure(model)
@@ -659,8 +677,59 @@ export interface AiTextOpts {
   maxTokens?: number
   temperature?: number
   json?: boolean
+  /** Gemini tool declarations (agent turns) — ignored by OpenAI-compatible providers */
+  tools?: Array<Record<string, unknown>>
   /** returns which provider/model actually answered */
   onMeta?: (meta: { provider: ProviderKind; model: string }) => void
+}
+
+export interface AiAgentTurnResult {
+  /** final answer text ('' when the model asked for tools instead) */
+  text: string
+  /** tool invocations the model requested on this turn */
+  calls: GeminiFunctionCall[]
+  model: string
+}
+
+/**
+ * ONE agent turn with native Gemini function calling. The caller (agent.ts)
+ * owns the loop: it executes the returned calls, appends functionCall +
+ * functionResponse contents, and calls this again until a text answer arrives.
+ *
+ * Gemini: tools are sent as functionDeclarations and calls come back parsed.
+ * OpenAI-compatible providers: tools are not supported there — the model just
+ * answers from the context it has (graceful degradation, never an error).
+ */
+export async function aiAgentTurn(
+  system: string,
+  contents: GeminiContent[],
+  opts: AiTextOpts & { timeoutMs?: number } = {},
+): Promise<AiAgentTurnResult> {
+  const info = aiProviderInfo()
+  if (info.provider === 'gemini') {
+    const { text, calls, model } = await geminiCall(system, contents, opts, opts.timeoutMs ?? 55_000)
+    opts.onMeta?.({ provider: 'gemini', model })
+    return { text, calls, model }
+  }
+  if (info.provider === 'openai') {
+    // map text parts back to OpenAI-style messages; tool parts are skipped —
+    // this provider never sees them (it cannot answer with function calls)
+    const messages: AiMessage[] = [{ role: 'assistant', content: system }]
+    for (const c of contents) {
+      const text = c.parts
+        .map((p) => (typeof p.text === 'string' && p.thought !== true ? p.text : ''))
+        .join('')
+        .trim()
+      if (text) messages.push({ role: c.role === 'model' ? 'assistant' : 'user', content: text })
+    }
+    const cfg = openAiCompatConfig()!
+    const text = await openAiText(cfg, messages, opts.timeoutMs ?? 55_000)
+    opts.onMeta?.({ provider: 'openai', model: cfg.model })
+    return { text, calls: [], model: cfg.model }
+  }
+  throw new Error(
+    'No AI provider available. Set GEMINI_API_KEY (Google AI Studio) or AI_API_KEY (+ optional AI_BASE_URL / AI_MODEL) for any OpenAI-compatible API.',
+  )
 }
 
 /** Text completion: native Gemini first, then any OpenAI-compatible endpoint. */
