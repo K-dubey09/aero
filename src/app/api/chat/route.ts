@@ -10,9 +10,12 @@ import {
   nlpToolPlan,
   nlpToolConfirm,
   detectLanguage,
+  classifyIntent,
   type NlpContext,
   type NlpLang,
 } from '@/lib/nlp-chat'
+import { localBrainTurn } from '@/lib/local-brain'
+import { localSlmEnabled } from '@/lib/local-ai'
 import { MIN_ANSWER_CHARS } from '@/lib/gemini'
 import {
   runAgentTurn,
@@ -85,13 +88,19 @@ function fallbackReply(ctx: ChatContext): string {
  * quota, and STILL agentic: an unambiguous settings request goes through
  * nlpToolPlan → the SAME tool executors the Gemini agent uses → an honest
  * confirmation from the actual tool result.
+ *
+ * When NO deterministic intent matches (or the question is out-of-lane), the
+ * LOCAL tier takes the turn: harness tool assist (live snapshot for any named
+ * place) + RAG over our own database + the ≤150 MB on-device SLM composing a
+ * VERIFIED reply (the answer ships only after the grounding gate; the
+ * deterministic skeleton answers otherwise). Falls back to the canned reply.
  */
 async function smartFallback(
   subject: AgentSubject,
   history: Array<{ role: string; content: string }>,
   ctx: ChatContext,
   settings: LoadedSettings,
-): Promise<{ text: string; toolUsed: string | null; lang: NlpLang }> {
+): Promise<{ text: string; toolUsed: string | null; lang: NlpLang; engine: 'nlp' | 'local-slm'; model?: string }> {
   const last = history[history.length - 1]
   const lang = detectLanguage(last?.content ?? '')
 
@@ -148,7 +157,26 @@ async function smartFallback(
     toolsEnabled: settings.toolsEnabled,
     surface: 'web',
   }
-  return { text: nlpReply(history, nlpCtx) || fallbackReply(ctx), toolUsed: null, lang }
+  const nlpText = nlpReply(history, nlpCtx)
+  // open-ended / out-of-lane questions (no deterministic intent) are exactly
+  // where the LOCAL tier earns its keep: RAG knowledge + a verified SLM
+  // rewrite beat the canned "outside my lane" reply — still zero AI quota
+  const intent = last?.content ? classifyIntent(last.content) : null
+  if ((!nlpText || intent === 'off_topic') && localSlmEnabled() && last?.content) {
+    const local = await localBrainTurn({
+      subject,
+      question: last.content,
+      history: history.slice(0, -1),
+      facts: contextLines(ctx),
+      toolsEnabled: settings.toolsEnabled,
+      surface: 'web',
+    })
+    if (local?.text) {
+      return { text: local.text, toolUsed: local.toolUsed, lang, engine: 'local-slm', model: local.model }
+    }
+  }
+  if (nlpText) return { text: nlpText, toolUsed: null, lang, engine: 'nlp' }
+  return { text: fallbackReply(ctx), toolUsed: null, lang, engine: 'nlp' }
 }
 
 function hashString(s: string): string {
@@ -270,20 +298,26 @@ export async function POST(req: NextRequest) {
       // fail-fast paths that cost ZERO model quota: the user chose the NLP
       // brain, or no provider is configured, or the governor is cooling down.
       if (nlpMode) {
-        const { text: reply, toolUsed } = await smartFallback(subject, history, ctx, settings)
+        const { text: reply, toolUsed, engine, model } = await smartFallback(subject, history, ctx, settings)
         if (chatCacheKey && reply.trim() && !toolUsed) {
           void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
         }
         send({
           type: 'meta',
           provider: 'none',
-          model: toolUsed ? 'AERO Lite (NLP + tool)' : 'AERO Lite (NLP)',
+          model:
+            engine === 'local-slm'
+              ? (model ?? 'AERO Local (SLM)')
+              : toolUsed
+                ? 'AERO Lite (NLP + tool)'
+                : 'AERO Lite (NLP)',
           live: false,
-          engine: 'nlp',
+          engine,
           mode: settings.brainMode,
           tools: settings.toolsEnabled,
         })
-        // release in small deltas like every other path (typewriter)
+        // release in small deltas like every other path (typewriter) — the
+        // SLM answer was verified BEFORE release, so nothing ungrounded ships
         for (const piece of smoothChunks(reply)) {
           const clean = stripMarkdown(piece)
           if (!clean) continue
@@ -294,11 +328,13 @@ export async function POST(req: NextRequest) {
         send({
           type: 'done',
           degraded: settings.brainMode !== 'nlp', // user-chosen NLP is not degradation
-          engine: 'nlp',
+          engine,
           mode: settings.brainMode,
           tools: settings.toolsEnabled,
           toolUsed,
-          reason: nlpReason,
+          reason: engine === 'local-slm'
+            ? 'answering with the on-device SLM (runtime-downloaded, ~135 MB) grounded by RAG over our own database — zero AI quota'
+            : nlpReason,
         })
         controller.close()
         return
@@ -375,8 +411,8 @@ export async function POST(req: NextRequest) {
         const reason = err instanceof Error ? err.message : 'AI provider unavailable'
         console.error('[chat] AI degraded:', reason)
         if (streamed === 0) {
-          const { text: reply, toolUsed } = await smartFallback(subject, history, ctx, settings)
-          if (chatCacheKey && reply.trim() && !toolUsed) {
+          const { text: reply, engine, model } = await smartFallback(subject, history, ctx, settings)
+          if (chatCacheKey && reply.trim()) {
             void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
           }
           for (const piece of smoothChunks(reply)) {
@@ -385,6 +421,7 @@ export async function POST(req: NextRequest) {
             streamed += clean.length
             send({ type: 'delta', text: clean })
           }
+          send({ type: 'done', degraded: true, engine, mode: settings.brainMode, tools: settings.toolsEnabled, model, reason })
         } else if (streamed < MIN_ANSWER_CHARS) {
           // orphan 1-2 word bubble — append the real grounded answer below it
           const { text: reply } = await smartFallback(subject, history, ctx, settings)

@@ -33,7 +33,9 @@ import { CITIES, categoryFor } from './aqi'
 import { buildGeocode } from './air-data-core'
 import { getAirQuality, airCacheKey } from './data-store'
 import { aiChatText, aiProviderInfo, type AiMessage } from './ai-provider'
-import { nlpReply, nlpToolPlan, nlpToolConfirm, detectLanguage } from './nlp-chat'
+import { nlpReply, nlpToolPlan, nlpToolConfirm, detectLanguage, classifyIntent } from './nlp-chat'
+import { localBrainTurn } from './local-brain'
+import { localSlmEnabled } from './local-ai'
 import { sendTelegramText } from './messaging'
 import { decryptField, encryptField } from './crypto'
 import {
@@ -772,7 +774,7 @@ async function answerNatural(
     }
   }
   if (!reply) {
-    reply = nlpReply(history, snap ? {
+    const nlpCtx = snap ? {
       location: snap.label,
       aqi: snap.aqi,
       category: snap.category,
@@ -786,12 +788,38 @@ async function answerNatural(
         : undefined,
       brainMode: settings?.brainMode,
       toolsEnabled: settings?.toolsEnabled,
-      surface: 'telegram',
+      surface: 'telegram' as const,
     } : (noPlace ? { noLocation: true, brainMode: settings?.brainMode, toolsEnabled: settings?.toolsEnabled, surface: 'telegram' as const } : {
       brainMode: settings?.brainMode,
       toolsEnabled: settings?.toolsEnabled,
       surface: 'telegram' as const,
-    })) || 'Ask me about air quality — "aqi in Ghaziabad", "kya mask pehnu", "forecast for tomorrow", "alerts on". Or send /settings to see what I can do.'
+    })
+    const nlpText = nlpReply(history, nlpCtx)
+
+    // open-ended / out-of-lane questions → the LOCAL tier: RAG knowledge + a
+    // verified SLM rewrite beat the canned "outside my lane" reply, under a
+    // Telegram-sized budget (the webhook allows ~30 s; leave room to send)
+    const intent = text ? classifyIntent(text) : null
+    if ((!nlpText || intent === 'off_topic') && localSlmEnabled()) {
+      try {
+        const local = await localBrainTurn({
+          subject,
+          question: text,
+          history: history.slice(0, -1),
+          facts: snap ? liveDataBlock(snap).split('\n').map((l) => l.trim()).filter(Boolean) : [],
+          toolsEnabled: settings?.toolsEnabled ?? true,
+          surface: 'telegram',
+          budgetMs: 14_000,
+        })
+        if (local?.text) reply = local.text
+      } catch (err) {
+        console.warn('[telegram-bot] local brain failed:', err instanceof Error ? err.message : err)
+      }
+    }
+
+    if (!reply) {
+      reply = nlpText || 'Ask me about air quality — "aqi in Ghaziabad", "kya mask pehnu", "forecast for tomorrow", "alerts on". Or send /settings to see what I can do.'
+    }
   }
   history.push({ role: 'assistant', content: reply })
   if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)

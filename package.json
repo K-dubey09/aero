@@ -1,6 +1,6 @@
 {
   "name": "aeroguard-ai",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "private": true,
   "engines": {
     "node": ">=20.9.0"
@@ -11,6 +11,7 @@
     "start": "node .next/standalone/server.js",
     "test": "tsx --test tests/unit/*.test.ts",
     "e2e": "node scripts/e2e-ai-check.mjs",
+    "smoke:slm": "tsx scripts/slm-smoke.mjs",
     "postinstall": "prisma generate",
     "lint": "eslint .",
     "db:push": "prisma db push --accept-data-loss",
@@ -20,6 +21,7 @@
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
+    "@huggingface/transformers": "^3.7.6",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@hookform/resolvers": "^5.1.1",

@@ -96,6 +96,10 @@ async function appServer(extraEnv) {
     DATABASE_URL: `file:${join(dbDir, 'e2e.db')}`,
     GEMINI_API_KEY: 'mock-key',
     GEMINI_BASE_URL: BASE_URL,
+    // the local SLM/RAG tier downloads ~160 MB on first use — it must NEVER
+    // run inside e2e (deterministic, network-free checks only)
+    AERO_LOCAL_SLM: 'off',
+    AERO_RAG: 'off',
     ...extraEnv,
   })
   await waitReady(`${APP}/api`, 'next app')

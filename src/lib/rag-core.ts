@@ -1,0 +1,179 @@
+/**
+ * RAG core — pure, dependency-free helpers for the embedding pipeline.
+ *
+ * Everything here is deterministic and testable in isolation: the versioned
+ * vector table semantics, cosine similarity, base64 Float32 packing, the
+ * change-detection hash that keeps the embedder from re-running on unchanged
+ * data, and the purge policy that keeps the store bounded. The DB-facing half
+ * lives in rag.ts.
+ */
+
+/** Bump when the embedder model, dtype or text framing changes — every stored
+ *  chunk older than this version becomes pending again and re-embeds lazily. */
+export const EMBED_VERSION = 1
+
+export const EMBED_DIM = 384
+
+/** Deterministic CPCB category → advice mapping (shared by the AQI briefs and
+ *  the local SLM prompt). Tiny models copy this, they do not reason. */
+export function adviceForCategory(category: string | undefined): string {
+  const c = (category ?? '').toLowerCase()
+  if (c.includes('severe') || c.includes('emergency') || c.includes('hazardous')) return 'Air is hazardous — everyone should stay indoors with purifiers and N95 masks outdoors.'
+  if (c.includes('very poor') || c.includes('very unhealthy')) return 'Avoid outdoor exertion; wear N95 masks outside and keep sensitive family members indoors.'
+  if (c.includes('poor') || c.includes('unhealthy')) return 'Shorten outdoor time, wear an N95 outdoors and move exercise indoors.'
+  if (c.includes('moderate') || c.includes('moderately')) return 'Air is acceptable, but sensitive groups should limit long, intense outdoor effort.'
+  if (c.includes('satisfactory')) return 'Air is comfortable for most people; sensitive groups can go outdoors normally.'
+  if (c.includes('good')) return 'Air is clean — enjoy outdoor activities freely.'
+  return 'Check the dashboard for the cleanest window before planning outdoor time.'
+}
+
+/** BGE s2p prefix — MUST wrap retrieval QUERIES (never documents). */
+export const RAG_QUERY_PREFIX = 'Represent this sentence for searching relevant passages: '
+
+/** Chunk kinds. NO member/PII content is ever stored here (privacy: family
+ *  names and conditions stay AES-encrypted in FamilyMember — the RAG store
+ *  holds only city-scale and AI-output text). */
+export type RagKind = 'ai-answer' | 'aqi-brief' | 'briefing' | 'insight' | 'knowledge'
+
+export const RAG_KINDS: RagKind[] = ['ai-answer', 'aqi-brief', 'briefing', 'insight', 'knowledge']
+
+export function isRagKind(v: string): v is RagKind {
+  return (RAG_KINDS as string[]).includes(v)
+}
+
+/** Deterministic row id: kind:key (one chunk per logical thing, upserted). */
+export function chunkId(kind: string, key: string): string {
+  return `${kind}:${key}`
+}
+
+/** Stable content hash — upserts skip embedding when the text did not change. */
+export function bodyHash(text: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < text.length; i++) {
+    h1 ^= text.charCodeAt(i)
+    h1 = Math.imul(h1, 0x01000193)
+    h2 = (h2 + text.charCodeAt(i) * (i + 7)) | 0
+  }
+  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`
+}
+
+/** Pack a Float32 vector into a Hrana-safe TEXT cell (base64 of little-endian f32). */
+export function encodeVector(vec: Float32Array): string {
+  return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength).toString('base64')
+}
+
+export function decodeVector(b64: string): Float32Array | null {
+  try {
+    const buf = Buffer.from(b64, 'base64')
+    if (buf.length === 0 || buf.length % 4 !== 0) return null
+    return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
+  } catch {
+    return null
+  }
+}
+
+/** Cosine similarity — inputs are L2-normalised at embed time, so this is a
+ *  plain dot product; guard against zero vectors anyway. */
+export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const n = Math.min(a.length, b.length)
+  let dot = 0
+  for (let i = 0; i < n; i++) dot += a[i] * b[i]
+  return dot
+}
+
+export interface RagRow {
+  id: string
+  kind: string
+  key: string
+  title: string
+  body: string
+  scope: string
+  bodyHash: string
+  embedding: string | null
+  embVersion: number
+  updatedAt: string
+}
+
+/** A stored row needs re-embedding when the version moved or the vector is missing. */
+export function rowStale(row: Pick<RagRow, 'embedding' | 'embVersion'>): boolean {
+  return !row.embedding || Math.round(row.embVersion) < EMBED_VERSION
+}
+
+/** Pure + tested: rank rows for one query — scope-exact first, then kind order,
+ *  then cosine. minScore keeps weak matches out of the prompt. */
+export function rankRows(
+  queryVec: ArrayLike<number>,
+  rows: RagRow[],
+  opts: { kinds?: string[]; scope?: string | null; topK?: number; minScore?: number } = {},
+): Array<{ row: RagRow; score: number }> {
+  const topK = opts.topK ?? 4
+  const minScore = opts.minScore ?? 0.12
+  const kinds = opts.kinds && opts.kinds.length ? new Set(opts.kinds) : null
+  const scored: Array<{ row: RagRow; score: number }> = []
+  for (const row of rows) {
+    if (!row.embedding || Math.round(row.embVersion) !== EMBED_VERSION) continue
+    if (kinds && !kinds.has(row.kind)) continue
+    const vec = decodeVector(row.embedding)
+    if (!vec || vec.length !== EMBED_DIM) continue
+    let score = cosine(queryVec, vec)
+    if (opts.scope && row.scope && row.scope === opts.scope) score += 0.08 // same-place boost
+    if (score >= minScore) scored.push({ row, score })
+  }
+  scored.sort((a, b) => b.score - a.score)
+  return scored.slice(0, topK)
+}
+
+/** Pure + tested: pick rows to drop so the store stays bounded — volatile
+ *  kinds age out first, then oldest-updated across the remainder. */
+export function selectPurge(rows: RagRow[], caps: { total: number; volatileDays: number; volatileKinds: string[] }, now = Date.now()): string[] {
+  const kill = new Set<string>()
+  const volatileCutoff = now - caps.volatileDays * 86_400_000
+  for (const r of rows) {
+    if (caps.volatileKinds.includes(r.kind)) {
+      const ts = Date.parse(r.updatedAt) || 0
+      if (ts > 0 && ts < volatileCutoff) kill.add(r.id)
+    }
+  }
+  const rest = rows
+    .filter((r) => !kill.has(r.id))
+    .sort((a, b) => (Date.parse(a.updatedAt) || 0) - (Date.parse(b.updatedAt) || 0))
+  let overflow = rest.length - caps.total
+  for (const r of rest) {
+    if (overflow <= 0) break
+    kill.add(r.id)
+    overflow--
+  }
+  return [...kill]
+}
+
+/** Compact, embedding-friendly one-line summary of a fresh air snapshot.
+ *  Deliberately EXCLUDES timestamps: the body hash must change only when the
+ *  AQI numbers/categories themselves move, or every refresh would re-embed.
+ *  The category-derived advice keywords make the brief MATCHABLE against
+ *  real user questions ("can I run today?") — without them BGE/MiniLM score
+ *  AQI telegraph-speak below irrelevant sentences. */
+export function aqiBriefBody(input: {
+  label?: string
+  aqi?: number
+  category?: string
+  dominant?: string
+  trend?: string
+  bestWindow?: string | null
+}): string {
+  const parts: string[] = []
+  if (input.label) parts.push(input.label)
+  if (input.aqi != null && Number.isFinite(input.aqi)) parts.push(`AQI ${Math.round(input.aqi)}`)
+  if (input.category) parts.push(input.category)
+  const advice = adviceForCategory(input.category)
+  if (advice) parts.push(advice)
+  if (input.dominant && input.dominant !== '-') parts.push(`dominant pollutant ${input.dominant}`)
+  if (input.trend) parts.push(`${input.trend} trend`)
+  if (input.bestWindow) parts.push(`cleanest window ${input.bestWindow}`)
+  return parts.join(' · ').slice(0, 400)
+}
+
+/** Extract a compact scope slug from a data-store cache key ("data:aq:28.61,77.23"). */
+export function scopeFromDataKey(key: string): string {
+  return key.startsWith('data:') ? key.slice(5) : key
+}

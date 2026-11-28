@@ -36,4 +36,26 @@ for (const [src, rel] of copies) {
   console.log(`[postbuild] copied ${src} -> .next/standalone/${rel}`)
 }
 
+/* --- onnxruntime native libraries (the AERO Local SLM tier) ---------------
+ * Next's output file tracing includes the NAPI binding but NOT the shared
+ * library it dlopens at runtime (libonnxruntime.so.1) — on serverless that
+ * means a crash on first inference. Copy the CURRENT platform's napi-v3
+ * native dir next to the traced binding so standalone deployments (Docker,
+ * Render, Vercel via its Node runtime) work out of the box. Models themselves
+ * are runtime-downloaded — no weights ship in the repo or the bundle.
+ */
+try {
+  const ortSrc = path.join(root, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v3', process.platform, process.arch)
+  const ortDest = path.join(dest, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v3', process.platform, process.arch)
+  if (existsSync(ortSrc)) {
+    mkdirSync(ortDest, { recursive: true })
+    cpSync(ortSrc, ortDest, { recursive: true })
+    console.log(`[postbuild] copied onnxruntime-node native libs (${process.platform}/${process.arch})`)
+  } else {
+    console.warn('[postbuild] onnxruntime-node native libs not present — AERO Local will download nothing and stay disabled')
+  }
+} catch (err) {
+  console.warn('[postbuild] onnxruntime copy failed (non-fatal):', err instanceof Error ? err.message : err)
+}
+
 console.log('[postbuild] done')

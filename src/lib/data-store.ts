@@ -16,6 +16,7 @@ import { db, ensureSchema } from './db'
 import { bindKvStore, kvServe, kvRefresh, type KvStore } from './kv-cache'
 import { buildAirQuality, buildCompare, buildGeocode, resolveLocation } from './air-data-core'
 import type { CompareRow, GeoResult } from './air-data-core'
+import { queueAqiBriefFromCache } from './rag'
 
 /* --------------------------------------------------------- SQLite adapter */
 
@@ -39,6 +40,10 @@ const prismaStore: KvStore = {
       create: { key, payload, updatedAt },
       update: { payload, updatedAt },
     })
+    // "new AQI data entered" trigger: every fresh snapshot that lands in the
+    // backend DB feeds the RAG store (fire-and-forget; the body hash dedupes
+    // unchanged numbers, so this embeds only when the air actually moved)
+    queueAqiBriefFromCache(key, env.v)
   },
 }
 

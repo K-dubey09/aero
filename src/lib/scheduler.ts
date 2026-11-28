@@ -32,6 +32,7 @@
  * exported for unit tests — see tests/unit/scheduler.test.ts.
  */
 import { db, ensureSchema } from './db'
+import { ragTick } from './rag'
 import { hotKeyList } from './kv-cache'
 import { airKeyFromParams, getAirQuality, refreshKey } from './data-store'
 import { CITIES, categoryFor } from './aqi'
@@ -601,6 +602,10 @@ export async function maybeTick(force = false): Promise<{ ran: boolean; reason?:
       update: { value: new Date(now).toISOString() },
     })
     const report = await runDueJobs()
+    // RAG embedding drain — bounded, fire-and-forget, never affects the tick
+    // report or the /health job catalogue. Pending chunks (fresh AQI summaries,
+    // persisted AI answers, version bumps) become vectors here, off the hot path.
+    void ragTick().catch(() => undefined)
     return { ran: true, report }
   } catch (err) {
     return { ran: false, reason: err instanceof Error ? err.message : 'tick failed' }

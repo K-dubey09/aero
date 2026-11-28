@@ -12,7 +12,7 @@ AI briefings & insights · family health shield · predictive Telegram alerts ·
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-280%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-299%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -27,6 +27,36 @@ CPCB ground monitors** for the headline index, keeps the official **CPCB
 National AQI (0–500)** scale everywhere, explains the air in plain English,
 Hindi and Hinglish, protects sensitive family members one by one, and warns
 you on Telegram **before** the air crosses your personal limit.
+
+## What's new in v4.3 — AERO Local: a ≤150 MB on-device brain (SLM + RAG, zero quota)
+
+The copilot no longer needs a provider key to GENERATE language. Two ONNX
+models are downloaded at runtime from the HF CDN (never committed, never
+bundled — the repo stays small) and give AERO an offline generative tier on
+both web chat and Telegram:
+
+- **The SLM** — SmolLM2-135M-Instruct, int8 ONNX (~135 MB), CPU inference.
+  It answers open-ended questions the deterministic engine does not cover,
+  and fills in whenever the remote brain is missing, cooling down or out of
+  quota. Warm time-to-first-visible-answer ≈ 0.5-0.7 s, ~10 tok/s.
+- **RAG over our own database** — a retrieval-tuned BGE-small embedder
+  (~33 MB) indexes past AI answers, fresh AQI summaries and 8 seeded CPCB/WHO
+  knowledge chunks. Embeddings run ONLY when data changes (new answers,
+  moved AQI numbers — a body-hash dedupe keeps unchanged data at zero cost),
+  drained off the hot path by the scheduler tick.
+- **Verification before release** — a 135M model cannot be trusted raw, so
+  every generated answer must survive a grounding gate (no invented numbers,
+  ≥30% wording overlap with our own data, AQI + category echoed when the
+  facts carry them) and is released only after verification. When the gate
+  fails, a deterministic skeleton built from the same facts answers instead —
+  the tier cannot hallucinate its way past the checks, and it never answers
+  worse than the NLP engine.
+- **Still agentic** — the tier reuses the SAME harness: a named place pulls a
+  live snapshot through the agent's own `get_air_snapshot` executor, and
+  settings writes stay on the deterministic tool bridge.
+
+`AERO_LOCAL_SLM=auto|on|off` and `AERO_RAG=on|off` (plus tuning knobs) are in
+[`.env.example`](.env.example); the full design is in [`docs/agent.md`](docs/agent.md).
 
 ## How the numbers stay accurate
 
@@ -133,6 +163,7 @@ and Hinglish all work.
 | **AERO is an agent** | The same copilot calls real tools: fetches ANY Indian place's live data, compares cities, reads family profiles, and applies settings changes — then answers grounded in what it fetched |
 | **Agent control plane** | Pick the brain per chat/account: Auto (agent + NLP fallback), Gemini-always, or NLP-always; toggle tool access; `/reset` memory — synced web ⇄ Telegram |
 | **Agentic NLP fallback** | The offline engine answers 30+ intents instantly and executes real settings writes with zero quota |
+| **AERO Local (≤150 MB brain)** | On-device SmolLM2 + BGE-RAG: grounded generative answers with zero AI quota, verified before release, runtime-downloaded models — the repo ships no weights |
 | **Predictive alerts** | Hourly scheduler watches your home, warns ~2 hours before a predicted crossing, and sends a Sunday weekly report |
 | **Bidirectional sync** | Connect the chat from the web app (bell icon → Telegram assistant); alert settings edit from either side |
 | **AI briefings & insights** | Gemini Flash family, auto-negotiated per key, cached and quota-aware, deterministic fallbacks |
@@ -184,6 +215,7 @@ Next.js 16 (App Router, single deployment — UI + API + scheduler)
 ├─ /health                        ← liveness: DB target, IST clock, AI provider
 ├─ src/lib: cpcb.ts · cpcb-server.ts · air-data-core.ts · aqi.ts
 │            agent.ts (tool loop) · nlp-chat.ts (30+ intents + tool bridge)
+│            local-ai.ts + local-brain.ts (on-device SLM, verified) · rag.ts (triggered embeddings)
 │            user-settings.ts (brain mode + tools KV) · telegram-bot.ts · scheduler.ts
 │            kv-cache.ts · data-store.ts · messaging.ts · push-client.ts
 └─ Prisma + @prisma/adapter-libsql ← hosted Turso (libSQL), Mumbai
@@ -220,8 +252,9 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 280 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto…) |
+| `npm test` | 299 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
+| `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint |
 | `node scripts/turso-push.mjs` | Apply/verify the schema on hosted Turso (idempotent) |
 | `node scripts/capture-media.mjs` | Regenerate README screenshots + demo video (server on :3000; the video is uploaded as a release asset, not committed) |
@@ -260,10 +293,11 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **280 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **299 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
-  scheduler cooldowns, quota classification, cache behaviour and crypto
-  round-trips.
+  local SLM prompt/validation/grounding gates, the RAG core (ranking, purge,
+  dedupe), the scheduler cooldowns, quota classification, cache behaviour and
+  crypto round-trips.
 - **`npm run e2e`** — a 46-check harness that boots the standalone server with
   a mock Gemini API and walks the whole stack: streaming chat, bot webhook,
   scheduler tick, digest gating, health, cooldown idempotence.
@@ -316,6 +350,11 @@ visible in the UI or API rather than hidden:
 7. **Single-tenant scheduler.** The built-in cron jobs assume one deployment
    per database; `CRON_SECRET` gates the endpoints so only the operator's
    pinger can trigger work.
+8. **Small-model honesty.** The on-device SLM (≤150 MB) is used only as a
+   verified REWRITE of deterministic, fact-built answers — it is never asked
+   to reason freely, its output must repeat the real numbers, and the
+   deterministic skeleton answers whenever verification fails. Family
+   profiles are never embedded (privacy stays encrypted at rest).
 
 ## Attribution & data sources
 
@@ -324,6 +363,7 @@ visible in the UI or API rather than hidden:
 - Geocoding & reverse geocoding: [Open-Meteo Geocoding](https://open-meteo.com/en/docs/geocoding-api) and [OSM Nominatim](https://nominatim.org)
 - AQI methodology: CPCB *National Air Quality Index* (India, 0–500 scale)
 - Guidelines: WHO Global Air Quality Guidelines (2021)
+- On-device models: [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) (Apache-2.0, ONNX build by onnx-community) and [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) (MIT) — both runtime-downloaded, never redistributed in the repo
 
 ## License
 

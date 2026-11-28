@@ -16,6 +16,7 @@
 import { db, ensureSchema } from './db'
 import { aiProviderInfo } from './ai-provider'
 import { quotaStats } from './ai-quota'
+import { queueAiAnswerEmbed } from './rag'
 
 export interface AiEnvelope {
   text: string
@@ -136,9 +137,12 @@ export async function readAiEntry(
   }
 }
 
-/** Write path — fresh model output lands here; failures remember the reason briefly. */
+/** Write path — fresh model output lands here; failures remember the reason briefly.
+ *  Every persisted answer ALSO feeds the RAG store (fire-and-forget embedding
+ *  queue — the scheduler tick turns new/changed text into vectors). */
 export async function writeAiEntry(key: string, text: string, opts: { degraded?: boolean; model?: string } = {}): Promise<void> {
   await dbAiPut(key, text, opts)
+  queueAiAnswerEmbed(key, text)
 }
 
 export { FAIL_TTL_MS }

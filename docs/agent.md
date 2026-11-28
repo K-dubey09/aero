@@ -104,6 +104,55 @@ The deterministic plan is pure and unit-pinned in
 `tests/unit/nlp-tool-bridge.test.ts`; Telegram routing under every
 mode × tools combination is pinned in `tests/unit/agent.test.ts`.
 
+## The local tier (`src/lib/local-ai.ts` + `local-brain.ts` + `rag.ts`) — a ≤150 MB on-device brain
+
+v4.3 adds a generative tier that needs NO provider key, NO GPU and NO repo
+weight: two ONNX models downloaded from the HF CDN on first use and cached in
+`/tmp` (never committed, never bundled):
+
+- **SLM** — `onnx-community/SmolLM2-135M-Instruct-ONNX-MHA`, int8 (q8) ≈ 135 MB,
+  CPU inference through onnxruntime-node. Warm TTFT ≈ 0.5-0.7 s, ~10 tok/s on
+  a small vCPU; answers are capped (140 tokens) and deadline-interrupted.
+- **Embedder** — `Xenova/bge-small-en-v1.5`, int8 ≈ 33 MB, 384-dim vectors,
+  BGE s2p query prefix; retrieval runs cosine in JS over the app's own
+  database (hundreds of rows — no vector service needed).
+
+**When it answers:** a question the deterministic engine classifies as
+`off_topic` (or a true NLP miss), a missing provider, quota cooldown, or a
+provider outage — on BOTH the web chat and Telegram, still at zero quota.
+
+**The pipeline** (`localBrainTurn`):
+1. harness tool assist — a named place pulls a live snapshot through the SAME
+   `get_air_snapshot` executor the Gemini agent uses;
+2. RAG retrieval — top-k over our own store: past AI answers, fresh AQI
+   summaries, and 8 seeded static knowledge chunks (CPCB scale, WHO 2021,
+   masks, PM2.5, indoor tips, timing, ozone, sources);
+3. SLM composition — the model REWRITES a verified skeleton (a template
+   contract with a worked example; a 135M model copies patterns, it does not
+   reason);
+4. verification gate — the generated text ships only if every 3+ digit number
+   exists in the grounding text, ≥30% of its 4+ letter words are grounded and
+   the AQI + category are repeated when the facts carry them. Answers are
+   buffered, never streamed to the user before the gate;
+5. skeleton floor — when the SLM is busy, unavailable or fails the gate, a
+   deterministic composer built from the same facts answers. The tier cannot
+   hallucinate past verification, and it never answers worse than the NLP
+   engine.
+
+**Triggered embeddings** (the embedder runs when DATA changes, not on idle
+timers): every persisted AI answer (`ai-store.writeAiEntry`), every FRESH air
+snapshot that lands in the backend DB (`data-store.put` → an AQI brief whose
+body hash changes only when the numbers move), and a bounded scheduler-tick
+drain (≤8 chunks per tick) that also re-embeds after an `EMBED_VERSION` bump
+(embedder/dtype/framing change) and purges beyond 2 000 rows. Family
+profiles are deliberately NEVER embedded — names and conditions stay
+AES-256-GCM ciphertext; personalisation uses the live request context only.
+
+Env switches: `AERO_LOCAL_SLM` (auto/on/off), `AERO_RAG` (on/off) and the
+tuning knobs in `.env.example`. Ops probes: `npm run smoke:slm` (real
+download + TTFT/tok-s measurement) and `scripts/rag-probe.mjs` (queue →
+dedupe → embed → retrieve against a throwaway DB).
+
 ## Telegram (`src/lib/telegram-bot.ts`)
 
 `replyForUpdate()` pipeline: dedupe → chat state → control-plane load →
