@@ -272,6 +272,11 @@ export function prewarmSlm(): Promise<void> {
   return loadSlm().then(() => undefined)
 }
 
+/** Warm the embedder in the background (fire-and-forget; errors land in the promise). */
+export function prewarmEmbedder(): Promise<void> {
+  return loadEmbedder().then(() => undefined)
+}
+
 function loadSlm(): Promise<{ pipe: GenPipe; stopping?: { interrupt: () => void; reset: () => void } }> {
   if (g.aeroSlmLoad) return g.aeroSlmLoad
   g.aeroSlmLoad = (async () => {
@@ -358,8 +363,12 @@ export async function generateLocal(
     g.aeroSlmChain = myTurn
     await prevTurn
     const queuedMs = Date.now() - queuedAt
-    const started = Date.now()
     const { pipe, stopping } = await loadSlm()
+    // The wall-clock budget covers GENERATION ONLY — a serverless cold start
+    // may spend tens of seconds downloading the ONNX weights into /tmp, and
+    // that must not eat the answer's budget (measured in production: the old
+    // order interrupted every cold-start generation before its first token).
+    const started = Date.now()
     const deadlineMs = opts.deadlineMs ?? SLM_BUDGET_MS
     const deadline = started + deadlineMs
     let tokens = 0

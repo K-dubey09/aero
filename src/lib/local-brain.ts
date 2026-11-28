@@ -28,6 +28,8 @@ import {
   validateLocalAnswer,
   groundedEnough,
   adviceConsistent,
+  prewarmSlm,
+  prewarmEmbedder,
 } from './local-ai'
 import { adviceForCategory } from './rag-core'
 import { ragRetrieve, type RagHit } from './rag'
@@ -56,6 +58,8 @@ export interface LocalBrainResult {
   streamed: boolean
   /** false = the verified skeleton answered (SLM busy/unavailable/failed verification) */
   usedSlm: boolean
+  /** when the SLM could not take the turn, WHY (surfaced honestly by callers) */
+  slmError?: string
 }
 
 /** Pure + tested: is there anything worth grounding on? */
@@ -121,6 +125,13 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
   if (!question) return null
   const lang: NlpLang = detectLanguage(question)
 
+  // warm BOTH models in the background while the deterministic work runs —
+  // on a serverless cold start the downloads overlap the tool/RAG steps and
+  // the shared load promises mean nothing is fetched twice
+  void prewarmEmbedder().catch(() => undefined)
+  void prewarmSlm().catch(() => undefined)
+
+  let slmError: string | undefined
   // 1. harness tool assist — deterministic, bounded, NEVER a model decision
   const facts = [...opts.facts]
   let toolUsed: string | null = null
@@ -205,8 +216,11 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
         }
       }
     } catch (err) {
-      if (!(err instanceof Error && err.name === 'LocalAiBusyError')) {
-        console.warn('[local-brain] generation failed:', err instanceof Error ? err.message : err)
+      if (err instanceof Error && err.name === 'LocalAiBusyError') {
+        slmError = 'SLM queue full'
+      } else {
+        slmError = err instanceof Error ? err.message.slice(0, 140) : 'generation failed'
+        console.warn('[local-brain] generation failed:', slmError)
       }
     }
   } else {
@@ -242,8 +256,11 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
         }
       }
     } catch (err) {
-      if (!(err instanceof Error && err.name === 'LocalAiBusyError')) {
-        console.warn('[local-brain] generation failed:', err instanceof Error ? err.message : err)
+      if (err instanceof Error && err.name === 'LocalAiBusyError') {
+        slmError = 'SLM queue full'
+      } else {
+        slmError = err instanceof Error ? err.message.slice(0, 140) : 'generation failed'
+        console.warn('[local-brain] generation failed:', slmError)
       }
     }
   }
@@ -259,6 +276,7 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
       genMs: 0,
       streamed: false,
       usedSlm: false,
+      slmError,
     }
   }
   return null

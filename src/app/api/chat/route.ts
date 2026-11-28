@@ -103,7 +103,7 @@ async function smartFallback(
   history: Array<{ role: string; content: string }>,
   ctx: ChatContext,
   settings: LoadedSettings,
-): Promise<{ text: string; toolUsed: string | null; lang: NlpLang; engine: 'nlp' | 'local-slm'; model?: string; usedSlm?: boolean }> {
+): Promise<{ text: string; toolUsed: string | null; lang: NlpLang; engine: 'nlp' | 'local-slm'; model?: string; usedSlm?: boolean; slmError?: string; slmAttempted?: boolean }> {
   const last = history[history.length - 1]
   const lang = detectLanguage(last?.content ?? '')
 
@@ -165,7 +165,9 @@ async function smartFallback(
   // where the LOCAL tier earns its keep: RAG knowledge + a verified SLM
   // rewrite beat the canned "outside my lane" reply — still zero AI quota
   const intent = last?.content ? classifyIntent(last.content) : null
+  let slmAttempted = false
   if ((!nlpText || intent === 'off_topic') && localSlmEnabled() && last?.content) {
+    slmAttempted = true
     const local = await localBrainTurn({
       subject,
       question: last.content,
@@ -175,11 +177,13 @@ async function smartFallback(
       surface: 'web',
     })
     if (local?.text) {
-      return { text: local.text, toolUsed: local.toolUsed, lang, engine: 'local-slm', model: local.model, usedSlm: local.usedSlm }
+      // usedSlm=true → SLM-composed and verified; usedSlm=false → the verified
+      // skeleton answered and local.slmError (if any) says why the SLM stood down
+      return { text: local.text, toolUsed: local.toolUsed, lang, engine: 'local-slm', model: local.model, usedSlm: local.usedSlm, slmError: local.slmError }
     }
   }
-  if (nlpText) return { text: nlpText, toolUsed: null, lang, engine: 'nlp' }
-  return { text: fallbackReply(ctx), toolUsed: null, lang, engine: 'nlp' }
+  if (nlpText) return { text: nlpText, toolUsed: null, lang, engine: 'nlp', slmAttempted }
+  return { text: fallbackReply(ctx), toolUsed: null, lang, engine: 'nlp', slmAttempted }
 }
 
 function hashString(s: string): string {
@@ -305,7 +309,7 @@ export async function POST(req: NextRequest) {
       // SLM tier. The remote agent below is reached ONLY when the operator
       // disabled this tier (AERO_LOCAL_SLM=off) — never by user modes.
       if (nlpMode || slmOn) {
-        const { text: reply, toolUsed, engine, model, usedSlm } = await smartFallback(subject, history, ctx, settings)
+        const { text: reply, toolUsed, engine, model, usedSlm, slmError, slmAttempted } = await smartFallback(subject, history, ctx, settings)
         if (chatCacheKey && reply.trim() && !toolUsed) {
           void writeAiEntry(chatCacheKey, reply, { degraded: engine !== 'local-slm' || !usedSlm }).catch(() => undefined)
         }
@@ -343,9 +347,13 @@ export async function POST(req: NextRequest) {
             engine === 'local-slm' && usedSlm
               ? localReason
               : engine === 'local-slm'
-                ? 'the SLM output did not pass the grounding gate — the deterministic grounded composer answered from the same facts'
+                ? slmError
+                  ? `the on-device SLM could not take this turn (${slmError}) — the deterministic grounded composer answered from the same facts`
+                  : 'the SLM output did not pass the grounding gate — the deterministic grounded composer answered from the same facts'
                 : slmOn && !nlpBrain
-                  ? 'on-device SLM skipped this turn (busy/queue) — deterministic grounded answer shipped instead'
+                  ? slmAttempted
+                    ? 'the on-device SLM had nothing to ground on for this turn — the built-in safety reply shipped instead'
+                    : 'the deterministic harness answered instantly (intent match) — the on-device SLM composes the open-ended asks'
                   : nlpReason,
         })
         controller.close()

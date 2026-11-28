@@ -71,9 +71,13 @@ test('nlpReply: family intent names the members', () => {
   assert.match(reply, /Aarav/)
 })
 
-test('nlpReply: family intent without members nudges to add them', () => {
+test('nlpReply: family intent without members ANSWERS the air question first, then nudges', () => {
   const reply = nlpReply([{ role: 'user', content: 'Can my kids play outside today?' }], { ...CTX, members: [] })
-  assert.match(reply, /Health tab|Health tab|sign in|Sign in|profiles/i)
+  // v4.4: the CPCB data must lead — a sign-in wall must never hide the answer
+  assert.match(reply, /342/)
+  assert.match(reply, /Very Poor/i)
+  assert.match(reply, /children|kids/i)
+  assert.match(reply, /Health tab|sign in|Sign in|profiles/i)
 })
 
 test('nlpReply: Hinglish question gets a Hinglish answer', () => {

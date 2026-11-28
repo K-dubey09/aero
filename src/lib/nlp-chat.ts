@@ -467,9 +467,33 @@ function replyFor(intent: NlpIntent, ctx: NlpContext, lang: NlpLang, seed: strin
 
     case 'family_kids': {
       if (!members.length) {
-        return hi
-          ? 'Family profiles abhi set nahi hain — Health tab mein members add karo (sign-in ke baad), phir main har member ke liye alag guidance de sakta hoon: bacchon, buzurg aur patients ke liye alag rules.'
-          : 'No family profiles yet — sign in and add members in the Health tab, and I will give per-person guidance: separate rules for kids, seniors and patients.'
+        // the question is still an AIR question ("can my kids play outside
+        // today?") — answer it from the CPCB band FIRST, then offer the
+        // per-person upgrade; a sign-in wall must never hide the data
+        const kidsAdvice = c.severe
+          ? hi
+            ? 'Bacchon ke liye aaj bahar khelna band — andar hi rakho'
+            : 'Children should skip outdoor play entirely today — keep them indoors'
+          : c.poor
+            ? hi
+              ? 'Bacchon ko heavy outdoor play se rok do, bahar sirf zaroori kaam'
+              : 'Hold the kids back from outdoor play; outside time only if unavoidable'
+            : c.moderate
+              ? hi
+                ? 'Bacche short spells mein bahar khel sakte hain, par long vigorous play nahi'
+                : 'Children can play outside in short spells, but skip long vigorous play'
+              : hi
+                ? 'Aaj bacchon ke liye khelne ka accha din hai'
+                : 'A good-air day — children can play outside normally'
+        return [
+          `${loc ? `${loc} par ` : ''}AQI ${c.aqi} (${c.cat}) hai — ${kidsAdvice}.`,
+          windowLine(ctx),
+          hi
+            ? 'Sign-in karke Health tab mein members add karo — phir har member ke liye alag guidance milegi (bacche, buzurg, patients).'
+            : 'Sign in and add members in the Health tab, and I will turn this into per-person guidance for your kids, seniors and patients.',
+        ]
+          .filter(Boolean)
+          .join(' ')
       }
       const bits: string[] = []
       if (hasKids) bits.push(hi ? 'Bacchon ko aaj heavy khel se rok do aur school-time mask check karo' : 'Hold the kids back from heavy outdoor play and check their school mask')
