@@ -185,8 +185,9 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
   const skeleton = opts.preferredTemplate?.trim() || composed
 
   // 3. SLM composition — the model rewrites the verified skeleton; the output
-  // ships ONLY if it survives the grounding gate (numbers intact, ≥30% of its
-  // words grounded, AQI + category repeated when the facts carry them).
+  // ships ONLY if it survives the grounding gate (no invented numbers, ≥30%
+  // of its words grounded in facts + knowledge + the template, and the AQI +
+  // category repeated WHEN THE TEMPLATE carries them).
   // Deliberately BUFFERED, not token-streamed: unverified text must never
   // reach the user before the gate — the internal streamer still measures
   // TTFT, the SSE releases the verified answer through the caller's typewriter.
@@ -202,8 +203,12 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
         familyNote: opts.familyNote,
         templateAnswer: skeleton,
       })
-      const parsed = parseFacts(facts)
-      const grounding = facts.join(' ') + ' ' + rag.map((h) => h.body).join(' ')
+      const parsed = parseFacts([skeleton])
+      // grounding includes the VERIFIED template itself: the SLM may reuse its
+      // words (it is our own deterministic text), so a faithful rewrite of an
+      // advice-only template ("Cancel outdoor workouts today") passes the
+      // overlap floor without having to repeat an AQI the template never had
+      const grounding = facts.join(' ') + ' ' + rag.map((h) => h.body).join(' ') + ' ' + skeleton
       const gen = await generateLocal(messages, {
         maxNewTokens: opts.surface === 'telegram' ? 70 : 90,
         deadlineMs: opts.budgetMs,

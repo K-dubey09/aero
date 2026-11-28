@@ -151,9 +151,16 @@ export function buildGroundedMessages(input: GroundedPromptInput): Array<{ role:
     // plus a MUST INCLUDE slot list — free paraphrase fails, slot-fill works.)
     const tail = input.lang === 'hinglish' ? ' (reply in Hinglish, Latin script)' : ''
     msgs[0] = { role: 'system', content: REWRITE_RULES }
+    // TWO demonstrated pairs — the NLP templates come in two shapes (data-rich
+    // and advice-only); each example rewrite derives EVERY clause from its own
+    // draft, so the model learns the mapping instead of echoing one tail
     const demoHints = 'AQI 92 · Satisfactory · window 09:00-12:00'
     msgs.push({ role: 'user', content: `DRAFT: "${EXAMPLE_DRAFT}"\nMUST INCLUDE: ${demoHints}\nREWRITE:` })
     msgs.push({ role: 'assistant', content: EXAMPLE_REWRITE })
+    const shortDraft = 'Cancel outdoor workouts today. Cleanest window: 09:00-12:00.'
+    const shortRewrite = 'Outdoor workouts are cancelled today — move them indoors; the cleanest window is 09:00-12:00.'
+    msgs.push({ role: 'user', content: `DRAFT: "${shortDraft}"\nMUST INCLUDE: window 09:00-12:00\nREWRITE:` })
+    msgs.push({ role: 'assistant', content: shortRewrite })
     const realHints = requiredHints(input.facts)
     msgs.push({
       role: 'user',
@@ -201,6 +208,7 @@ export function validateLocalAnswer(raw: string, minChars = 28, maxChars = 700):
     // echoing it would satisfy the numeric gate WITHOUT containing the real
     // answer, so it is stripped before anything else
     .replace(/\bmust include\b[\s\S]*$/i, '')
+    .replace(/\bdraft\s*:[\s\S]*$/i, '') // the model may start echoing the prompt's next turn — cut it
     .replace(/\brewrite\s*:\s*$/i, '')
     .replace(/\*\*|__|#{1,6}\s*|`{1,3}/g, '') // markdown debris
     .replace(/^\s*(the correct response would be:|answer:|here('s| is) the answer:?|sure!?|certainly!?)\s*/i, '')

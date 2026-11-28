@@ -34,18 +34,23 @@ Every conversational reply on **web chat and Telegram** is now composed by the
 ≤150 MB on-device SLM tier — no remote AI is called on any user-facing path:
 
 - **SLM-first routing.** `auto` (the default and only recommended mode) answers
-  like this: the deterministic harness first (unambiguous settings writes and
-  30+ intents, <200 ms), then the on-device SLM for everything open-ended —
-  grounded by RAG over our own live AQI database, tool-assisted for named
-  places, and released ONLY after the grounding gate passes. The legacy
+  like this: the deterministic harness builds the verified text (tool writes,
+  30+ data/knowledge intents from the live AQI database), and the on-device
+  SLM composes the final reply from it — open-ended questions go straight to
+  the tier's RAG knowledge path. Every SLM output is released ONLY after the
+  grounding gate passes; anything unverifiable ships the deterministic text
+  instead, so the reply is always ours and always grounded. The legacy
   Gemini agent is no longer reachable from any brain mode; stored `gemini`
   settings migrate to `auto`, and the remote chain only serves an operator
   who explicitly sets `AERO_LOCAL_SLM=off`.
 - **Measured few-shot prompting.** A 135M model copies patterns, it does not
-  follow instructions — so the prompt is a demonstrated DRAFT→REWRITE turn
-  pair over the verified skeleton (numbers copied by construction), greedy
-  decoding, and NO repetition penalty (it penalised prompt tokens and derailed
-  the pattern). Warm TTFT ≈ 0.5-0.8 s, ~6-11 tok/s on one vCPU.
+  follow instructions — so the prompt is two demonstrated DRAFT→REWRITE turn
+  pairs (a data-rich and an advice-only shape) over the verified skeleton plus
+  an explicit MUST INCLUDE slot list (AQI · category · window): slot-filling is
+  what a 135M model can do reliably, free paraphrase is not. Greedy decoding,
+  NO repetition penalty (it penalised prompt tokens and derailed the pattern).
+  Prompt debris and hint echoes are stripped before verification.
+  Warm TTFT ≈ 0.5-0.8 s, ~6-11 tok/s on one vCPU.
 - **A new safety clause — advice consistency.** The grounding gate gained
   `adviceConsistent`: a rewrite may only ship when the advice DIRECTION of the
   skeleton survives (a "Very Poor" draft can never become "outdoor plans look
