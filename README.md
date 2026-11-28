@@ -56,7 +56,7 @@ you on Telegram **before** the air crosses your personal limit.
 The full methodology, verified case studies and known limits:
 [`docs/accuracy.md`](docs/accuracy.md).
 
-## AERO is now an agent
+## AERO is now an agent — with a control plane
 
 The chat used to see ONE pre-baked data block and refuse everything else.
 Now a single tool-using brain (`src/lib/agent.ts`) serves **both** the web
@@ -66,14 +66,16 @@ chat and the Telegram bot — one loop, two mouths:
   wall-clock budget, clamped arguments):
   `get_air_snapshot` (live CPCB data for ANY Indian place — locality, landmark,
   vernacular alias), `compare_places` (2–4 at once), `family_profiles`,
-  `my_alert_settings`, and the guarded writes `set_alert_threshold`,
-  `set_alerts_enabled`, `set_home_location`.
+  `my_alert_settings`, the guarded writes `set_alert_threshold`,
+  `set_alerts_enabled`, `set_home_location`, and the control-plane writes
+  `set_brain_mode`, `set_tools_enabled`, `reset_memory`.
 - **Real actions from chat**: "set my alert limit to 150" actually writes the
   setting (Telegram chat prefs or the account's per-member thresholds), then
   confirms with the real numbers. Guests get honest refusals, never silent no-ops.
 - **Persistent memory**: the last 8 turns per user/chat live in the Turso KV
   store — follow-ups survive cold starts and redeploys (the old in-process
-  history silently forgot everything on a serverless recycle).
+  history silently forgot everything on a serverless recycle). `/reset` clears
+  it on demand.
 - **Hybrid Telegram routing**: simple asks ("aqi", "mask?", "hi") stay on the
   deterministic fast-path in <200 ms with zero quota; comparisons, forecasts,
   multi-place asks and settings changes go to the agent. The legacy NLP
@@ -82,6 +84,41 @@ chat and the Telegram bot — one loop, two mouths:
 - **Zero new APIs**: every tool wraps the engines the dashboard already uses
   (`air-data-core`, `data-store`, Prisma). OpenAI-compatible providers without
   function-calling degrade gracefully to context-only answers.
+
+### Choose your brain (web chat settings row ⇄ `/mode` on Telegram)
+
+Every user picks how AERO answers — the choice is stored per chat/account in
+Turso (`src/lib/user-settings.ts`) and **syncs across both surfaces**:
+
+| Mode | What happens | Where to set it |
+|---|---|---|
+| **auto** (default) | The Gemini agent answers while quota/providers are healthy; AERO Lite (NLP) takes over instantly on any dip | gear icon in the chat panel · `/mode auto` |
+| **gemini** | ALWAYS the AI agent — tool-using live fetches + settings writes | gear icon · `/mode gemini` |
+| **nlp** | ALWAYS the offline NLP engine — zero quota, instant, still runs agent tools deterministically | gear icon · `/mode nlp` |
+
+A second switch, **agent tools** (`/tools on|off`), locks the agent to pure
+conversation (no live fetches, no writes) without touching app features like
+`/threshold` or the bell menu.
+
+### The NLP engine is agentic too
+
+AERO Lite v2 (`src/lib/nlp-chat.ts`) is a 30+-intent deterministic engine —
+and it runs REAL agent tools with zero AI quota through a conservative
+free-text → tool planner (`nlpToolPlan`): "set my alert limit to 150",
+"alerts off", "nlp mode karo", "tools off", "reset our chat" all execute
+through the same executors the Gemini loop uses, confirming from the actual
+tool result. Intents cover AQI, masks, family, asthma, pregnancy, school days,
+weather effects, pollution sources, WHO guidelines, the AQI scale, pollutant
+chemistry, alert settings introspection, engine introspection and more — in
+English and Hinglish.
+
+### Telegram command deck
+
+`/aqi [place]` · `/forecast [place]` · `/alerts on\|off` · `/threshold <n>` ·
+`/location <place>` · `/digest` · **`/settings`** (full status card) ·
+**`/mode auto\|gemini\|nlp`** · **`/tools on\|off`** · **`/reset`** · `/help` —
+plus plain language for everything ("compare Delhi and Mumbai", "bacche bahar
+khel sakte hain?").
 
 Ask it: "compare Delhi and Mumbai", "will AQI cross 300 tonight in Ghaziabad?",
 "set my alert limit to 150", "bacche bahar khel sakte hain?" — English, Hindi
@@ -92,8 +129,10 @@ and Hinglish all work.
 | | |
 |---|---|
 | **Station-first CPCB AQI** | Ground monitors override the model grid; the 0–500 scale is never exceeded |
-| **AERO on Telegram** | Full assistant in English, Hindi and Hinglish — /start, /location, /alerts, honest errors, never fake data |
+| **AERO on Telegram** | Full assistant in English, Hindi and Hinglish — /start, /settings, /mode, /tools, honest errors, never fake data |
 | **AERO is an agent** | The same copilot calls real tools: fetches ANY Indian place's live data, compares cities, reads family profiles, and applies settings changes — then answers grounded in what it fetched |
+| **Agent control plane** | Pick the brain per chat/account: Auto (agent + NLP fallback), Gemini-always, or NLP-always; toggle tool access; `/reset` memory — synced web ⇄ Telegram |
+| **Agentic NLP fallback** | The offline engine answers 30+ intents instantly and executes real settings writes with zero quota |
 | **Predictive alerts** | Hourly scheduler watches your home, warns ~2 hours before a predicted crossing, and sends a Sunday weekly report |
 | **Bidirectional sync** | Connect the chat from the web app (bell icon → Telegram assistant); alert settings edit from either side |
 | **AI briefings & insights** | Gemini Flash family, auto-negotiated per key, cached and quota-aware, deterministic fallbacks |
@@ -117,6 +156,10 @@ and Hinglish all work.
 |---|---|
 | ![Health](docs/screenshots/health.png) | ![Telegram bot](docs/screenshots/telegram-bot.png) |
 
+| AERO agent settings (desktop) | AERO agent settings (mobile) |
+|---|---|
+| ![Agent settings](docs/screenshots/chat-agent-settings.png) | ![Agent settings mobile](docs/screenshots/chat-agent-settings-mobile.png) |
+
 | Mobile — fits any screen, no zoom | |
 |---|---|
 | ![Mobile](docs/screenshots/dashboard-mobile.png) | |
@@ -132,14 +175,16 @@ Next.js 16 (App Router, single deployment — UI + API + scheduler)
 ├─ Dashboard (5 tabs)             ← RSC + React Query; fits any phone screen
 ├─ /api/air-quality · /compare · /geocode
 │                                 ← station-first CPCB pipeline + analytics
-├─ /api/chat (SSE) · /ai-insights · /briefing · /asr
+├─ /api/chat (SSE) · /ai-insights · /briefing · /asr · /settings
 │                                 ← AI surface: origin-guarded, rate-limited, cached
+│                                 ← /settings = the brain-mode + tools control plane
 ├─ /api/telegram/webhook          ← AERO bot (EN / हिन्दी / Hinglish NLP + agent)
 ├─ /api/cron/tick (+ prefetch, refresh-aqi, weekly-digest)
 │                                 ← secret-gated scheduler: refresh, alerts, digest
 ├─ /health                        ← liveness: DB target, IST clock, AI provider
 ├─ src/lib: cpcb.ts · cpcb-server.ts · air-data-core.ts · aqi.ts
-│            agent.ts (tool loop) · nlp-chat.ts · telegram-bot.ts · scheduler.ts
+│            agent.ts (tool loop) · nlp-chat.ts (30+ intents + tool bridge)
+│            user-settings.ts (brain mode + tools KV) · telegram-bot.ts · scheduler.ts
 │            kv-cache.ts · data-store.ts · messaging.ts · push-client.ts
 └─ Prisma + @prisma/adapter-libsql ← hosted Turso (libSQL), Mumbai
 ```
@@ -175,7 +220,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 225 unit tests (CPCB engine, windows, NLP, scheduler, quota, crypto…) |
+| `npm test` | 280 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run lint` | ESLint |
 | `node scripts/turso-push.mjs` | Apply/verify the schema on hosted Turso (idempotent) |
@@ -229,8 +274,9 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 | Document | Contents |
 |---|---|
+| [`docs/agent.md`](docs/agent.md) | The agent architecture: control plane, tool executors, NLP bridge |
 | [`docs/deployment.md`](docs/deployment.md) | Vercel + Turso + Telegram + cron, step by step |
-| [`docs/telegram-bot.md`](docs/telegram-bot.md) | AERO's commands, linking flow, security model |
+| [`docs/telegram-bot.md`](docs/telegram-bot.md) | AERO's commands, control plane, linking flow, security model |
 | [`docs/accuracy.md`](docs/accuracy.md) | CPCB methodology, windows, verified case studies, limits |
 | [`docs/AeroGuard-Project-Report.pdf`](docs/AeroGuard-Project-Report.pdf) | IEEE-style project report (chapters, list of tables/figures, references) |
 | [`report/`](report/) | Report sources (LaTeX + cover + diagram generator) |

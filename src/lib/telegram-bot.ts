@@ -33,16 +33,18 @@ import { CITIES, categoryFor } from './aqi'
 import { buildGeocode } from './air-data-core'
 import { getAirQuality, airCacheKey } from './data-store'
 import { aiChatText, aiProviderInfo, type AiMessage } from './ai-provider'
-import { nlpReply } from './nlp-chat'
+import { nlpReply, nlpToolPlan, nlpToolConfirm, detectLanguage } from './nlp-chat'
 import { sendTelegramText } from './messaging'
 import { decryptField, encryptField } from './crypto'
 import {
   routeTelegram,
   runAgentTurn,
+  executeToolCall,
   loadAgentMemory,
   saveAgentMemory,
   type AgentSubject,
 } from './agent'
+import { loadAgentSettings, saveAgentSettings, describeSettings, type BrainMode } from './user-settings'
 
 /* ------------------------------------------------------------ webhook config */
 
@@ -286,6 +288,24 @@ const DEFAULT_CHAT: Omit<ChatRow, 'chatId'> = {
   locLat: null,
   locLon: null,
   userId: null,
+}
+
+/** The agent subject for this chat — used by tool calls and the settings store. */
+function telegramSubject(chat: ChatRow): AgentSubject {
+  return {
+    kind: 'telegram',
+    id: chat.chatId,
+    signedIn: Boolean(chat.userId),
+    userId: chat.userId,
+    telegramChat: {
+      chatId: chat.chatId,
+      threshold: chat.threshold,
+      alertsEnabled: chat.alertsEnabled,
+      locLabel: chat.locLabel,
+      locLat: chat.locLat,
+      locLon: chat.locLon,
+    },
+  }
 }
 
 async function chatStateFor(chatId: string, username?: string, firstName?: string): Promise<ChatRow> {
@@ -723,7 +743,14 @@ STYLE
 const HISTORY = new Map<string, Array<{ role: string; content: string }>>()
 const HISTORY_MAX = 10
 
-async function answerNatural(chatId: string, text: string, snap: AirSnapshot | null, noPlace = false): Promise<string> {
+async function answerNatural(
+  subject: AgentSubject,
+  text: string,
+  snap: AirSnapshot | null,
+  noPlace = false,
+  settings?: Awaited<ReturnType<typeof loadAgentSettings>>,
+): Promise<string> {
+  const chatId = subject.id
   const history = HISTORY.get(chatId) ?? []
   history.push({ role: 'user', content: text })
   if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)
@@ -754,11 +781,33 @@ async function answerNatural(chatId: string, text: string, snap: AirSnapshot | n
       bestWindow: snap.bestWindow,
       weather: snap.weather,
       dispersion: snap.dispersion,
-    } : (noPlace ? { noLocation: true } : {})) || 'Ask me about air quality — "aqi in Ghaziabad", "kya mask pehnu", "forecast for tomorrow", "alerts on".'
+      alerts: subject.telegramChat
+        ? { enabled: subject.telegramChat.alertsEnabled, threshold: subject.telegramChat.threshold, home: subject.telegramChat.locLabel }
+        : undefined,
+      brainMode: settings?.brainMode,
+      toolsEnabled: settings?.toolsEnabled,
+      surface: 'telegram',
+    } : (noPlace ? { noLocation: true, brainMode: settings?.brainMode, toolsEnabled: settings?.toolsEnabled, surface: 'telegram' as const } : {
+      brainMode: settings?.brainMode,
+      toolsEnabled: settings?.toolsEnabled,
+      surface: 'telegram' as const,
+    })) || 'Ask me about air quality — "aqi in Ghaziabad", "kya mask pehnu", "forecast for tomorrow", "alerts on". Or send /settings to see what I can do.'
   }
   history.push({ role: 'assistant', content: reply })
   if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)
   HISTORY.set(chatId, history)
+
+  // persist the exchange into the SHARED durable agent memory so later agent
+  // turns (and mode switches) keep the thread across cold starts
+  try {
+    const mem = await loadAgentMemory(subject)
+    await saveAgentMemory(subject, [
+      ...mem,
+      { role: 'user', content: text },
+      { role: 'assistant', content: reply },
+    ])
+  } catch { /* memory is best-effort */ }
+
   return reply.slice(0, 3800)
 }
 
@@ -817,17 +866,30 @@ function helpText(): string {
     '/threshold <number> — your AQI limit (default 200)',
     '/location <place> — set this chat\'s home location',
     '/digest — your weekly air report now',
+    '/settings — full status card (brain, tools, alerts, home)',
+    '/mode auto|gemini|nlp — pick the answering brain',
+    '/tools on|off — allow the agent live fetches + settings writes',
+    '/reset — forget this conversation\'s memory',
     '/help — this menu',
     '',
     'Connected from the app? Alert settings sync both ways — change them here (/alerts, /threshold, /location) or in the web app, they stay in step.',
     '',
-    'Or just ask in plain words — I am an agent now: "compare Delhi and Mumbai", "will AQI cross 300 tonight in Ghaziabad?", "set my alert limit to 150", "should the kids play outside?" — English, Hindi, Hinglish all work. I can fetch any Indian place live, read family profiles and change your alert settings right from this chat.',
+    'Or just ask in plain words — I am an agent now: "compare Delhi and Mumbai", "will AQI cross 300 tonight in Ghaziabad?", "set my alert limit to 150", "should the kids play outside?" — English, Hindi, Hinglish all work. Settings work in plain language too ("alerts off", "nlp mode karo").',
     '',
-    'First time? Set your area once: /location Ghaziabad — then /alerts on.',
+    'First time? Set your area once: /location Ghaziabad — then /alerts on. Or send /settings to see everything at once.',
   ].join('\n')
 }
 
-async function replyForCommand(chat: ChatRow, raw: string): Promise<string | null> {
+/** Map a /mode argument (aliases included) to a BrainMode, or null. Pure. */
+export function modeFromArg(arg: string): BrainMode | null {
+  const a = (arg ?? '').trim().toLowerCase()
+  if (/^(auto|automatic|hybrid|default|normal|dono|both)$/.test(a)) return 'auto'
+  if (/^(gemini|ai|agent|smart|google)$/.test(a)) return 'gemini'
+  if (/^(nlp|lite|offline|basic|fast|simple)$/.test(a)) return 'nlp'
+  return null
+}
+
+async function replyForCommand(chat: ChatRow, raw: string, settings: Awaited<ReturnType<typeof loadAgentSettings>>): Promise<string | null> {
   const [cmdRaw, ...rest] = raw.trim().split(/\s+/)
   const cmd = cmdRaw.toLowerCase().replace(/@.*$/, '') // strip @botname suffix
   const arg = rest.join(' ').trim()
@@ -926,6 +988,68 @@ async function replyForCommand(chat: ChatRow, raw: string): Promise<string | nul
       const snap = await snapshotWithRetry(place)
       return snap ? digestSummary(snap) : 'Air data is not answering right now — try again shortly.'
     }
+    case '/settings': {
+      const subject = telegramSubject(chat)
+      const lines = [
+        'AERO control panel — this chat',
+        '',
+        ...describeSettings(settings),
+        `Alerts: ${chat.alertsEnabled ? 'ON' : 'OFF'} · threshold AQI ${chat.threshold}${chat.locLabel ? ` · home ${chat.locLabel}` : ''}`,
+        '',
+        'Switch the brain with /mode auto|gemini|nlp — Auto (default) uses the Gemini agent and falls back to the instant NLP engine; Gemini is always-AI; NLP is offline, zero-quota, instant.',
+        settings.toolsEnabled
+          ? 'Everything is set — just ask: "compare Delhi and Mumbai", "set my limit to 150", "alerts off".'
+          : 'Tools are OFF: I answer conversation-only right now — /tools on to re-enable live fetches and settings writes.',
+      ]
+      return lines.join('\n')
+    }
+    case '/mode': {
+      const subject = telegramSubject(chat)
+      if (!arg) {
+        return [
+          `Current brain mode: ${settings.brainMode.toUpperCase()}.`,
+          '',
+          'auto — Gemini agent answers, NLP engine takes over on quota/provider dips (recommended)',
+          'gemini — always the AI agent (tool-using live fetches + settings writes)',
+          'nlp — always the offline NLP engine: zero quota, instant, still runs tools',
+          '',
+          'Switch: "/mode gemini", "/mode nlp", "/mode auto".',
+        ].join('\n')
+      }
+      const mode = modeFromArg(arg)
+      if (!mode) return 'Pick one: "/mode auto", "/mode gemini" or "/mode nlp".'
+      const saved = await saveAgentSettings(subject, { brainMode: mode })
+      const note =
+        mode === 'auto'
+          ? 'Gemini agent when healthy, NLP engine when quota or providers dip.'
+          : mode === 'gemini'
+            ? 'Always the AI agent — live fetches and settings writes included.'
+            : 'Offline engine — zero quota, instant answers, tools still work.'
+      return `Brain mode set to ${mode.toUpperCase()}${saved.persisted ? '' : ' (not saved to the database — retry shortly)'}. ${note}`
+    }
+    case '/tools': {
+      const subject = telegramSubject(chat)
+      if (!arg) {
+        return settings.toolsEnabled
+          ? 'Agent tools are ON — I can fetch any Indian place live and change your settings from this chat. Send "/tools off" to lock me to conversation-only.'
+          : 'Agent tools are OFF — conversation-only answers, no live fetches or writes. Send "/tools on" to unlock.'
+      }
+      const on = /^(on|enable|chalu|shuru)$/i.test(arg)
+      const off = /^(off|disable|band)$/i.test(arg)
+      if (!on && !off) return 'Usage: /tools on  or  /tools off.'
+      const saved = await saveAgentSettings(subject, { toolsEnabled: on })
+      return on
+        ? `Agent tools ON${saved.persisted ? '' : ' (not saved to the database — retry shortly)'} — live fetches and settings writes are allowed again.`
+        : `Agent tools OFF${saved.persisted ? '' : ' (not saved to the database — retry shortly)'} — conversation-only. Commands like /threshold and /alerts keep working.`
+    }
+    case '/reset': {
+      const subject = telegramSubject(chat)
+      const { result } = await executeToolCall(subject, 'reset_memory', {})
+      const r = result as { ok?: boolean; forgotten?: boolean }
+      return r?.ok
+        ? 'Memory cleared — fresh start. This conversation\'s history is forgotten; settings (alerts, threshold, home, mode) stay as they are.'
+        : 'I could not clear the memory just now (the database blinked) — try again in a few seconds.'
+    }
     case '/stop':
       await db.telegramChat.update({ where: { chatId: chat.chatId }, data: { alertsEnabled: false, updatedAt: new Date().toISOString() } })
       return 'Alerts OFF for this chat.'
@@ -965,38 +1089,31 @@ export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: 
   }
 
   const chat = await chatStateFor(chatId, msg?.chat?.username, msg?.chat?.first_name)
+  // ---- control plane: the chat's chosen brain + tool permission ----
+  const settings = await loadAgentSettings(telegramSubject(chat))
 
   let reply: string | null = null
   if (text.startsWith('/')) {
     try {
-      reply = (await replyForCommand(chat, text)) ?? helpText()
+      reply = (await replyForCommand(chat, text, settings)) ?? helpText()
     } catch (err) {
       // a failed prefs write must still answer — explain, don't go silent
       console.error('[telegram-bot] command failed:', err instanceof Error ? err.message : 'db')
       reply = 'I could not save that setting just now (the database blinked). Please try the same command again in a few seconds.'
     }
   } else {
-    // ---- hybrid routing: simple asks stay on the instant deterministic
-    // fast-path (zero quota, <200 ms); comparisons, forecasts, open questions
-    // and settings changes go to the AERO AGENT — the tool-using loop that can
-    // fetch any place's live data, read family profiles and edit alert
-    // settings right from the chat.
-    if (routeTelegram(text) === 'agent') {
+    // ---- hybrid routing under the user's control plane ----
+    // auto (default): simple asks stay on the instant deterministic fast-path
+    // (<200 ms, zero quota); comparisons, forecasts, open questions and
+    // settings changes go to the AERO AGENT — the tool-using loop.
+    // gemini: everything goes to the agent. nlp: everything stays on the
+    // quota-free fast-path (the NLP engine still runs agent tools through the
+    // deterministic bridge below). With tools disabled, write-action and
+    // fetch-heavy asks stay on the fast-path where the honest NLP answer
+    // explains the limit instead of a tool-less agent guessing.
+    if (routeTelegram(text, settings.brainMode, settings.toolsEnabled) === 'agent') {
       try {
-        const subject: AgentSubject = {
-          kind: 'telegram',
-          id: chatId,
-          signedIn: Boolean(chat.userId),
-          userId: chat.userId,
-          telegramChat: {
-            chatId: chat.chatId,
-            threshold: chat.threshold,
-            alertsEnabled: chat.alertsEnabled,
-            locLabel: chat.locLabel,
-            locLat: chat.locLat,
-            locLon: chat.locLon,
-          },
-        }
+        const subject = telegramSubject(chat)
         const mem = await loadAgentMemory(subject)
         const result = await runAgentTurn({
           subject,
@@ -1005,6 +1122,7 @@ export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: 
           contextLines: chat.locLabel ? [`Home area: ${chat.locLabel}`] : [],
           callTimeoutMs: 15_000,
           budgetMs: 24_000, // webhook maxDuration is 30 s — degrade BEFORE it
+          disableTools: !settings.toolsEnabled,
         })
         if (result.reply?.trim()) {
           reply = result.reply.slice(0, 3800)
@@ -1018,6 +1136,23 @@ export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: 
         // agent unavailable (quota, provider down) — the legacy pipeline below
         // still answers, exactly as it did before the agent existed
         console.error('[telegram-bot] agent turn failed, falling back:', err instanceof Error ? err.message : err)
+      }
+    }
+
+    if (!reply) {
+      // ---- deterministic NLP tool bridge (agentic features on zero quota):
+      // unambiguous settings requests execute the SAME agent tools the Gemini
+      // loop uses — threshold, alerts, home, brain mode, tools switch, reset.
+      if (settings.toolsEnabled) {
+        const plan = nlpToolPlan(text)
+        if (plan) {
+          try {
+            const { result } = await executeToolCall(telegramSubject(chat), plan.tool, plan.args)
+            reply = nlpToolConfirm(plan, result, detectLanguage(text), 'telegram').slice(0, 3800)
+          } catch (err) {
+            console.error('[telegram-bot] nlp tool plan failed:', err instanceof Error ? err.message : err)
+          }
+        }
       }
     }
 
@@ -1036,25 +1171,7 @@ export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: 
       let snap: AirSnapshot | null = null
       if (place) snap = await snapshotWithRetry(place)
       if (!snap && place) snap = await staleSnapshotFor(place) // labeled cached copy — better than a capability dump
-      reply = await answerNatural(chatId, text, snap, noPlace)
-      // persist the fast-path exchange into the shared agent memory so a
-      // later agent turn ("why?" follow-ups) keeps the thread
-      if (reply) {
-        try {
-          const subject: AgentSubject = {
-            kind: 'telegram',
-            id: chatId,
-            signedIn: Boolean(chat.userId),
-            userId: chat.userId,
-          }
-          const mem = await loadAgentMemory(subject)
-          await saveAgentMemory(subject, [
-            ...mem,
-            { role: 'user', content: text },
-            { role: 'assistant', content: reply },
-          ])
-        } catch { /* memory is best-effort */ }
-      }
+      reply = await answerNatural(telegramSubject(chat), text, snap, noPlace, settings)
     }
   }
 

@@ -76,6 +76,15 @@ await openTab(desk, 'Health')
 await desk.waitForTimeout(1500)
 await desk.screenshot({ path: `${OUT_SHOTS}health.png` })
 shots.push('health.png')
+
+// ---------------- AERO agent control plane (desktop) ----------------
+await loadDashboard(desk)
+await desk.locator('button', { hasText: 'Ask AERO' }).first().click()
+await desk.waitForTimeout(1200)
+await desk.getByRole('button', { name: /Agent settings/ }).click()
+await desk.waitForTimeout(700)
+await desk.screenshot({ path: `${OUT_SHOTS}chat-agent-settings.png` })
+shots.push('chat-agent-settings.png')
 await dctx.close()
 
 // ---------------- mobile ----------------
@@ -87,6 +96,16 @@ shots.push('dashboard-mobile.png')
 // fit-to-screen assertion: no horizontal overflow at 390px
 const overflow = await mob.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
 console.log(`mobile horizontal overflow: ${overflow}px ${overflow <= 0 ? '(fits screen)' : '(OVERFLOW!)'}`)
+
+// mobile AERO chat with the control plane open (phone-perfect check)
+await mob.locator('button', { hasText: 'Ask AERO' }).first().click()
+await mob.waitForTimeout(1200)
+await mob.getByRole('button', { name: /Agent settings/ }).click()
+await mob.waitForTimeout(700)
+const chatOverflow = await mob.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+console.log(`mobile chat overflow: ${chatOverflow}px ${chatOverflow <= 0 ? '(fits screen)' : '(OVERFLOW!)'}`)
+await mob.screenshot({ path: `${OUT_SHOTS}chat-agent-settings-mobile.png` })
+shots.push('chat-agent-settings-mobile.png')
 await mctx.close()
 
 await browser.close()

@@ -133,3 +133,80 @@ test('mentionsHomeArea: home pronouns detected, real places not', async () => {
   assert.equal(mentionsHomeArea('mera area ka aqi batao'), true)
   assert.equal(mentionsHomeArea('ghar ke pass ka aqi'), true)
 })
+
+/* ------------------------------------------------------------ control-plane commands (v4.2) */
+
+test('modeFromArg maps aliases and rejects junk', async () => {
+  const { modeFromArg } = await import('../../src/lib/telegram-bot')
+  assert.equal(modeFromArg('auto'), 'auto')
+  assert.equal(modeFromArg('AUTO'), 'auto')
+  assert.equal(modeFromArg('gemini'), 'gemini')
+  assert.equal(modeFromArg('ai'), 'gemini')
+  assert.equal(modeFromArg('agent'), 'gemini')
+  assert.equal(modeFromArg('nlp'), 'nlp')
+  assert.equal(modeFromArg('lite'), 'nlp')
+  assert.equal(modeFromArg('offline'), 'nlp')
+  assert.equal(modeFromArg('hybrid'), 'auto')
+  assert.equal(modeFromArg('dono'), 'auto')
+  assert.equal(modeFromArg('gpt-9'), null)
+  assert.equal(modeFromArg(''), null)
+})
+
+test('/settings returns the full control card (brain, tools, alerts, home)', async () => {
+  const { replyForUpdate } = await import('../../src/lib/telegram-bot')
+  const res = await replyForUpdate({ message: { chat: { id: 991001, first_name: 'Tester' }, text: '/settings' } })
+  assert.ok(res.reply)
+  assert.match(res.reply, /Brain mode:/i)
+  assert.match(res.reply, /Agent tools:/i)
+  assert.match(res.reply, /Alerts:/i)
+  assert.match(res.reply, /\/mode auto\|gemini\|nlp/i)
+})
+
+test('/mode switches the brain and /mode reports it', async () => {
+  const { replyForUpdate } = await import('../../src/lib/telegram-bot')
+  const chatId = 991002
+  const set = await replyForUpdate({ message: { chat: { id: chatId }, text: '/mode gemini' } })
+  assert.match(set.reply ?? '', /GEMINI/)
+  const show = await replyForUpdate({ message: { chat: { id: chatId }, text: '/mode' } })
+  assert.match(show.reply ?? '', /GEMINI/)
+  const junk = await replyForUpdate({ message: { chat: { id: chatId }, text: '/mode gpt-9' } })
+  assert.match(junk.reply ?? '', /Pick one/i)
+})
+
+test('/tools flips the agent permission and explains both states', async () => {
+  const { replyForUpdate } = await import('../../src/lib/telegram-bot')
+  const chatId = 991003
+  const off = await replyForUpdate({ message: { chat: { id: chatId }, text: '/tools off' } })
+  assert.match(off.reply ?? '', /tools OFF/i)
+  const show = await replyForUpdate({ message: { chat: { id: chatId }, text: '/tools' } })
+  assert.match(show.reply ?? '', /OFF/i)
+  const on = await replyForUpdate({ message: { chat: { id: chatId }, text: '/tools on' } })
+  assert.match(on.reply ?? '', /tools ON/i)
+  const junk = await replyForUpdate({ message: { chat: { id: chatId }, text: '/tools maybe' } })
+  assert.match(junk.reply ?? '', /Usage/i)
+})
+
+test('/reset clears the conversation memory without touching alert prefs', async () => {
+  const { replyForUpdate } = await import('../../src/lib/telegram-bot')
+  const res = await replyForUpdate({ message: { chat: { id: 991004 }, text: '/reset' } })
+  assert.match(res.reply ?? '', /Memory cleared|fresh start/i)
+})
+
+test('plain-language settings writes answer with the executed tool result', async () => {
+  const { replyForUpdate } = await import('../../src/lib/telegram-bot')
+  // threshold write through the deterministic NLP tool bridge
+  const res = await replyForUpdate({ message: { chat: { id: 991005 }, text: 'set my alert limit to 150' } })
+  assert.match(res.reply ?? '', /AQI 150/)
+  // an unresolvable place write stays honest
+  const bad = await replyForUpdate({ message: { chat: { id: 991006 }, text: 'set my home to Atlantis Sector 99' } })
+  assert.ok(bad.reply && ( /could not apply/i.test(bad.reply) || /could not find/i.test(bad.reply)), `honest refusal expected, got: ${bad.reply}`)
+})
+
+test('/help lists the control-plane commands', async () => {
+  const { replyForUpdate } = await import('../../src/lib/telegram-bot')
+  const res = await replyForUpdate({ message: { chat: { id: 991007 }, text: '/help' } })
+  assert.match(res.reply ?? '', /\/settings/)
+  assert.match(res.reply ?? '', /\/mode/)
+  assert.match(res.reply ?? '', /\/tools/)
+  assert.match(res.reply ?? '', /\/reset/)
+})

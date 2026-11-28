@@ -4,13 +4,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from 'sonner'
-import { BadgeAlert, Bot, CircleStop, Loader2, Mic, MicOff, RefreshCw, Send, Sparkles } from 'lucide-react'
+import { BadgeAlert, Bot, BrainCircuit, CircleStop, Loader2, Mic, MicOff, RefreshCw, Send, Settings2, Sparkles, Wrench } from 'lucide-react'
 import type { MemberProfile } from '@/lib/health'
 import type { AirQualityData } from '@/lib/airq-types'
 
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
+
+type BrainMode = 'auto' | 'gemini' | 'nlp'
 
 interface Props {
   open: boolean
@@ -21,13 +24,26 @@ interface Props {
 
 const QUICK_PROMPTS = [
   'Can my kids play outside today?',
-  'Is the evening walk safe for my parents?',
-  'How do I set up a clean room at home?',
-  'Which mask actually works and when?',
+  'Compare Delhi and Mumbai air right now',
+  'Will AQI cross 200 tonight in Ghaziabad?',
+  'Set my alert threshold to 150',
   'Explain today\'s air like I\'m five',
 ]
 
-interface StreamMeta { provider?: string; model?: string; live?: boolean }
+const BRAIN_OPTIONS: Array<{ id: BrainMode; label: string; hint: string }> = [
+  { id: 'auto', label: 'Auto', hint: 'Agent + NLP fallback' },
+  { id: 'gemini', label: 'Gemini', hint: 'Always AI agent' },
+  { id: 'nlp', label: 'NLP', hint: 'Offline, no quota' },
+]
+
+interface StreamMeta {
+  provider?: string
+  model?: string
+  live?: boolean
+  engine?: 'agent' | 'nlp'
+  mode?: string
+  tools?: boolean
+}
 
 export default function ChatPanel({ open, onOpenChange, data, members }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -36,9 +52,16 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [degraded, setDegraded] = useState(false)
-  const [engine, setEngine] = useState<'model' | 'nlp' | null>(null)
+  const [engine, setEngine] = useState<'agent' | 'nlp' | null>(null)
+  const [lastToolsUsed, setLastToolsUsed] = useState<string[] | null>(null)
   const [degradeReason, setDegradeReason] = useState<string | null>(null)
   const [meta, setMeta] = useState<StreamMeta | null>(null)
+  // control plane: the user's brain + tools choice (shared with Telegram)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [brainMode, setBrainMode] = useState<BrainMode>('auto')
+  const [toolsEnabled, setToolsEnabled] = useState(true)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
+  const [savingSettings, setSavingSettings] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -55,6 +78,56 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     if (revealTimer.current) clearInterval(revealTimer.current)
     streamRef.current?.getTracks().forEach((t) => t.stop())
     abortRef.current?.abort()
+  }, [])
+
+  /** load the shared control-plane settings when the panel opens */
+  useEffect(() => {
+    if (!open || settingsLoaded) return
+    let alive = true
+    fetch('/api/settings', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { brainMode?: BrainMode; toolsEnabled?: boolean } | null) => {
+        if (!alive || !j) return
+        if (j.brainMode === 'auto' || j.brainMode === 'gemini' || j.brainMode === 'nlp') setBrainMode(j.brainMode)
+        if (typeof j.toolsEnabled === 'boolean') setToolsEnabled(j.toolsEnabled)
+        setSettingsLoaded(true)
+      })
+      .catch(() => undefined)
+    return () => { alive = false }
+  }, [open, settingsLoaded])
+
+  /** persist one control-plane change — shared with the Telegram bot instantly */
+  const saveSettings = useCallback(async (patch: { brainMode?: BrainMode; toolsEnabled?: boolean }) => {
+    setSavingSettings(true)
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+      const json = (await res.json().catch(() => null)) as { ok?: boolean; brainMode?: BrainMode; toolsEnabled?: boolean; persisted?: boolean; error?: string } | null
+      if (!res.ok || !json?.ok) {
+        toast.error(json?.error ?? 'Could not save the setting.')
+        return
+      }
+      if (patch.brainMode) setBrainMode(patch.brainMode)
+      if (patch.toolsEnabled !== undefined) setToolsEnabled(patch.toolsEnabled)
+      if (json.persisted === false) {
+        toast.warning('Applied, but not saved to the database — try again shortly.')
+      } else {
+        toast.success(
+          patch.brainMode
+            ? `Brain mode: ${patch.brainMode.toUpperCase()}${patch.brainMode === 'nlp' ? ' — zero quota, instant answers' : ''}`
+            : patch.toolsEnabled
+              ? 'Agent tools enabled'
+              : 'Agent tools off — conversation only',
+        )
+      }
+    } catch {
+      toast.error('Could not save the setting.')
+    } finally {
+      setSavingSettings(false)
+    }
   }, [])
 
   const buildContext = useCallback(() => {
@@ -113,6 +186,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     setBusy(true)
     setDegraded(false)
     setEngine(null)
+    setLastToolsUsed(null)
     setDegradeReason(null)
 
     const ctrl = new AbortController()
@@ -176,17 +250,32 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
           for (const frame of frames) {
             const line = frame.trim()
             if (!line.startsWith('data:')) continue
-            let ev: { type?: string; text?: string; degraded?: boolean; engine?: string; reason?: string; provider?: string; model?: string; live?: boolean }
+            let ev: {
+              type?: string; text?: string; degraded?: boolean; engine?: string; reason?: string
+              provider?: string; model?: string; live?: boolean; mode?: string; tools?: boolean
+              toolUsed?: string; toolsUsed?: string[]
+            }
             try {
               ev = JSON.parse(line.slice(5))
             } catch { continue }
             if (ev.type === 'meta') {
-              setMeta({ provider: ev.provider, model: ev.model, live: ev.live })
+              setMeta({
+                provider: ev.provider,
+                model: ev.model,
+                live: ev.live,
+                engine: ev.engine === 'nlp' ? 'nlp' : ev.engine === 'agent' ? 'agent' : undefined,
+                mode: ev.mode,
+                tools: ev.tools,
+              })
+              if (ev.engine === 'nlp' || ev.engine === 'agent') setEngine(ev.engine)
             } else if (ev.type === 'delta' && typeof ev.text === 'string') {
               pushDelta(ev.text)
             } else if (ev.type === 'done') {
               setDegraded(Boolean(ev.degraded))
               if (ev.engine === 'nlp') setEngine('nlp')
+              if (ev.engine === 'agent') setEngine('agent')
+              if (Array.isArray(ev.toolsUsed) && ev.toolsUsed.length) setLastToolsUsed(ev.toolsUsed)
+              else if (typeof ev.toolUsed === 'string') setLastToolsUsed([ev.toolUsed])
               setDegradeReason(typeof ev.reason === 'string' && ev.reason.trim() ? ev.reason : null)
               done = true
             }
@@ -240,6 +329,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     setInput('')
     setDegraded(false)
     setDegradeReason(null)
+    setLastToolsUsed(null)
   }
 
   /* ---------------- voice ---------------- */
@@ -301,37 +391,118 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
 
   /* ---------------- render ---------------- */
 
-  const providerChip = meta?.live && meta.model ? meta.model : degraded ? null : null
+  const nlpAnswering = engine === 'nlp'
+  const agentAnswering = engine === 'agent' && meta?.model
+  const modeChip = meta?.mode ? meta.mode.toUpperCase() : null
 
   return (
     <Sheet open={open} onOpenChange={(o) => { if (!o) stop(); onOpenChange(o) }}>
       <SheetContent className="w-full sm:max-w-md p-0 flex flex-col gap-0 glass-strong">
-        <SheetHeader className="border-b px-4 py-3 space-y-0">
-          <SheetTitle className="flex items-center gap-2 text-base">
+        <SheetHeader className="border-b px-4 py-3 space-y-1">
+          <SheetTitle className="flex items-center gap-2 text-base pr-8">
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/15 blip" aria-hidden>
               <Bot className="h-4 w-4 text-primary" />
             </span>
             Ask AERO
-            {providerChip && (
-              <Badge variant="outline" className="ml-1 text-[10px] font-normal text-muted-foreground capitalize" title="Live AI model answering">
-                {meta?.provider === 'gemini' ? 'Gemini' : meta?.provider} · {providerChip}
+            {agentAnswering && (
+              <Badge variant="outline" className="ml-1 text-[10px] font-normal text-muted-foreground capitalize" title="Live AI agent answering (tool-using)">
+                {meta?.provider === 'gemini' ? 'Agent' : meta?.provider} · {meta?.model}
               </Badge>
             )}
-            {degraded && (
-              <span
-                className="ml-auto max-w-[190px] truncate text-[10px] text-muted-foreground"
-                title={degradeReason ?? 'AI is offline — built-in guidance is answering'}
-              >
-                {engine === 'nlp' ? 'AERO Lite (NLP)' : 'offline mode'}{degradeReason ? ` · ${degradeReason}` : ''}
+            {nlpAnswering && (
+              <Badge variant="outline" className="ml-1 text-[10px] font-normal text-muted-foreground" title={degraded ? degradeReason ?? 'AI offline — built-in engine answering' : 'NLP mode selected — offline engine answering'}>
+                AERO Lite (NLP){lastToolsUsed?.length ? ' + tool' : ''}
+              </Badge>
+            )}
+            {modeChip && (
+              <span className="text-[10px] text-muted-foreground" title="Brain mode from your settings">
+                · {modeChip}
               </span>
             )}
           </SheetTitle>
-          <SheetDescription className="text-xs">
-            {data
-              ? `Grounded in live data: ${data.city.name} · AQI ${data.aqi} (${data.category.label})`
-              : 'Pick a location first for grounded answers.'}
-          </SheetDescription>
+          <div className="flex items-center gap-2">
+            <SheetDescription className="text-xs flex-1 min-w-0">
+              {data
+                ? `Grounded in live data: ${data.city.name} · AQI ${data.aqi} (${data.category.label})`
+                : 'Pick a location first for grounded answers.'}
+              {lastToolsUsed?.length ? (
+                <span className="block text-[10px] text-primary/80" title="Agent tools executed this turn">
+                  <Wrench className="mr-1 inline h-3 w-3" aria-hidden />
+                  tools: {lastToolsUsed.join(', ')}
+                </span>
+              ) : null}
+            </SheetDescription>
+            <button
+              onClick={() => setSettingsOpen((o) => !o)}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+              aria-label="Agent settings (brain mode and tools)"
+              aria-expanded={settingsOpen}
+              title="Brain mode & tools — synced with Telegram"
+            >
+              <Settings2 className={`h-4 w-4 ${settingsOpen ? 'text-primary' : 'text-muted-foreground'}`} aria-hidden />
+            </button>
+          </div>
         </SheetHeader>
+
+        {settingsOpen && (
+          <div className="border-b bg-muted/30 px-4 py-3 space-y-3">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-semibold">
+                <BrainCircuit className="h-3.5 w-3.5 text-primary" aria-hidden />
+                Brain mode
+                <span className="ml-auto font-normal text-[10px] text-muted-foreground">synced with Telegram</span>
+              </p>
+              <div className="mt-2 grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Brain mode">
+                {BRAIN_OPTIONS.map((o) => {
+                  const active = brainMode === o.id
+                  return (
+                    <button
+                      key={o.id}
+                      role="radio"
+                      aria-checked={active}
+                      disabled={savingSettings}
+                      onClick={() => { if (!active) void saveSettings({ brainMode: o.id }) }}
+                      className={`rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                        active ? 'border-primary bg-primary/10' : 'hover:bg-accent'
+                      } ${savingSettings ? 'opacity-60' : ''}`}
+                    >
+                      <span className={`block text-xs font-medium ${active ? 'text-primary' : ''}`}>{o.label}</span>
+                      <span className="mt-0.5 block text-[9px] leading-tight text-muted-foreground">{o.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              {brainMode === 'gemini' && (
+                <p className="mt-1.5 text-[10px] leading-snug text-muted-foreground">
+                  Always the AI agent — live fetches and settings writes. Falls back to NLP with an honest note if Gemini is unreachable.
+                </p>
+              )}
+              {brainMode === 'nlp' && (
+                <p className="mt-1.5 text-[10px] leading-snug text-muted-foreground">
+                  Offline engine — instant, zero quota, still runs agent tools (settings changes) deterministically.
+                </p>
+              )}
+            </div>
+            <label className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <Wrench className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+                <span className="text-xs font-medium">Agent tools</span>
+                <span className="text-[10px] text-muted-foreground">live fetches + settings writes</span>
+              </span>
+              <Switch
+                checked={toolsEnabled}
+                disabled={savingSettings}
+                onCheckedChange={(on) => void saveSettings({ toolsEnabled: on })}
+                aria-label="Toggle agent tools"
+              />
+            </label>
+            {!toolsEnabled && (
+              <p className="text-[10px] leading-snug text-muted-foreground">
+                Conversation-only mode: no live fetches, no writes. Alerts commands and the bell menu keep working.
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto px-4 py-4 min-h-0 scroll-slim">
           {messages.length === 0 ? (
@@ -342,7 +513,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
               <div>
                 <p className="text-sm font-medium">Your air copilot is on station</p>
                 <p className="mt-1 text-xs text-muted-foreground max-w-[280px]">
-                  Hindi / Hinglish bhi chalega. Ask anything about masks, purifiers, timing or this week&apos;s pattern.
+                  Hindi / Hinglish bhi chalega. Ask anything — or tap a prompt — masks, purifiers, timing, comparisons, settings.
                 </p>
               </div>
               <div className="flex w-full flex-col gap-2">

@@ -5,14 +5,24 @@ import { readAiEntry, writeAiEntry, aiCacheScope } from '@/lib/ai-store'
 import { AI_LIMITS, rateLimitGlobal, subjectKey, clientIp } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 import { sameOriginGuard } from '@/lib/origin-guard'
-import { nlpReply, type NlpContext } from '@/lib/nlp-chat'
+import {
+  nlpReply,
+  nlpToolPlan,
+  nlpToolConfirm,
+  detectLanguage,
+  type NlpContext,
+  type NlpLang,
+} from '@/lib/nlp-chat'
 import { MIN_ANSWER_CHARS } from '@/lib/gemini'
 import {
   runAgentTurn,
+  executeToolCall,
+  readAlertSettings,
   mentionsOtherLocation,
   type AgentSubject,
   type AgentTurn,
 } from '@/lib/agent'
+import { loadAgentSettings, type LoadedSettings } from '@/lib/user-settings'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -70,11 +80,56 @@ function fallbackReply(ctx: ChatContext): string {
 }
 
 /**
- * NLP copilot reply — used when the model layer is unavailable (no provider,
- * quota cooling down, region-blocked endpoint, network failure). Keeps the
- * chat genuinely useful on zero AI quota: intent detection + live-data grounding.
+ * The NLP copilot turn — used when the brain is AERO Lite (user-selected NLP
+ * mode, no provider, quota cooldown, provider outage). Deterministic, zero
+ * quota, and STILL agentic: an unambiguous settings request goes through
+ * nlpToolPlan → the SAME tool executors the Gemini agent uses → an honest
+ * confirmation from the actual tool result.
  */
-function smartFallback(history: Array<{ role: string; content: string }>, ctx: ChatContext): string {
+async function smartFallback(
+  subject: AgentSubject,
+  history: Array<{ role: string; content: string }>,
+  ctx: ChatContext,
+  settings: LoadedSettings,
+): Promise<{ text: string; toolUsed: string | null; lang: NlpLang }> {
+  const last = history[history.length - 1]
+  const lang = detectLanguage(last?.content ?? '')
+
+  // deterministic tool bridge (only when the user allows agent tools)
+  if (settings.toolsEnabled && last?.content) {
+    const plan = nlpToolPlan(last.content)
+    if (plan) {
+      try {
+        const { result } = await executeToolCall(subject, plan.tool, plan.args)
+        return {
+          text: nlpToolConfirm(plan, result, lang, 'web'),
+          toolUsed: plan.tool,
+          lang,
+        }
+      } catch {
+        // executor threw — fall through to the conversational answer below
+      }
+    }
+  }
+
+  // ground the intent engine with the alert settings (cheap read; never blocks)
+  let alerts: NlpContext['alerts'] = undefined
+  try {
+    const s = (await readAlertSettings(subject)) as {
+      alertsEnabled?: boolean
+      threshold?: number
+      homeLocation?: string | null
+      surface?: string
+    }
+    if (s && typeof s.threshold === 'number') {
+      alerts = {
+        enabled: Boolean(s.alertsEnabled),
+        threshold: s.threshold,
+        home: s.homeLocation ?? null,
+      }
+    }
+  } catch { /* alerts info is an enhancement */ }
+
   const nlpCtx: NlpContext = {
     location: ctx.location,
     aqi: ctx.aqi,
@@ -88,8 +143,12 @@ function smartFallback(history: Array<{ role: string; content: string }>, ctx: C
     whoNote: ctx.whoNote,
     activities: ctx.activities,
     members: ctx.members,
+    alerts,
+    brainMode: settings.brainMode,
+    toolsEnabled: settings.toolsEnabled,
+    surface: 'web',
   }
-  return nlpReply(history, nlpCtx) || fallbackReply(ctx)
+  return { text: nlpReply(history, nlpCtx) || fallbackReply(ctx), toolUsed: null, lang }
 }
 
 function hashString(s: string): string {
@@ -139,6 +198,15 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  // ---- control plane: whose brain answers, and what it may touch ----
+  const subject: AgentSubject = {
+    kind: 'web',
+    id: session?.uid ?? `ip-${clientIp(req)}`,
+    signedIn,
+    userId: session?.uid ?? null,
+  }
+  const settings = await loadAgentSettings(subject)
+
   const lastQuestion = history[history.length - 1].content
   const firstTurn = history.filter((m) => m.role === 'user').length === 1
 
@@ -148,8 +216,11 @@ export async function POST(req: NextRequest) {
   const asksOtherPlace = mentionsOtherLocation(lastQuestion, ctx.location)
 
   // identical first-turn questions are answered instantly from cache once one
-  // full answer has been streamed; the cache write happens after the stream
-  const chatCacheKey = firstTurn && !asksOtherPlace
+  // full answer has been streamed; the cache write happens after the stream.
+  // NLP-mode answers are deterministic — cacheable too — but tool answers
+  // never are (they change settings).
+  const nlpBrain = settings.brainMode === 'nlp'
+  const chatCacheKey = firstTurn && !asksOtherPlace && !nlpBrain
     ? [
         aiCacheScope(), // provider+key fingerprint
         'chat',
@@ -186,18 +257,49 @@ export async function POST(req: NextRequest) {
       let streamed = 0
       let full = ''
 
-      // fail-fast paths that cost ZERO model quota: no provider configured, or
-      // the Gemini governor is cooling down / region-blocked — the NLP copilot
-      // answers instantly instead.
       const info = aiProviderInfo()
-      if (info.provider === 'none') {
-        const reply = smartFallback(history, ctx)
-        if (chatCacheKey && reply.trim()) {
+      const nlpMode = nlpBrain || info.provider === 'none'
+      const nlpReason = nlpBrain
+        ? info.provider === 'none'
+          ? 'NLP mode selected — no AI provider configured'
+          : 'NLP mode selected — the offline engine answers (zero quota)'
+        : info.provider === 'none'
+          ? 'no AI provider configured — NLP copilot answering (set GEMINI_API_KEY to upgrade)'
+          : 'provider cooldown'
+
+      // fail-fast paths that cost ZERO model quota: the user chose the NLP
+      // brain, or no provider is configured, or the governor is cooling down.
+      if (nlpMode) {
+        const { text: reply, toolUsed } = await smartFallback(subject, history, ctx, settings)
+        if (chatCacheKey && reply.trim() && !toolUsed) {
           void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
         }
-        send({ type: 'meta', provider: 'none', model: 'AERO Lite (NLP)', live: false })
-        send({ type: 'delta', text: reply })
-        send({ type: 'done', degraded: true, engine: 'nlp', reason: 'no AI provider configured — NLP copilot answering (set GEMINI_API_KEY to upgrade)' })
+        send({
+          type: 'meta',
+          provider: 'none',
+          model: toolUsed ? 'AERO Lite (NLP + tool)' : 'AERO Lite (NLP)',
+          live: false,
+          engine: 'nlp',
+          mode: settings.brainMode,
+          tools: settings.toolsEnabled,
+        })
+        // release in small deltas like every other path (typewriter)
+        for (const piece of smoothChunks(reply)) {
+          const clean = stripMarkdown(piece)
+          if (!clean) continue
+          full += clean
+          streamed += clean.length
+          send({ type: 'delta', text: clean })
+        }
+        send({
+          type: 'done',
+          degraded: settings.brainMode !== 'nlp', // user-chosen NLP is not degradation
+          engine: 'nlp',
+          mode: settings.brainMode,
+          tools: settings.toolsEnabled,
+          toolUsed,
+          reason: nlpReason,
+        })
         controller.close()
         return
       }
@@ -210,12 +312,7 @@ export async function POST(req: NextRequest) {
         // The model fetches any Indian place's live data itself, reads family
         // profiles, and applies settings changes; the CONTEXT block keeps the
         // current dashboard location free (zero tool calls for the common ask).
-        const subject: AgentSubject = {
-          kind: 'web',
-          id: session?.uid ?? `ip-${clientIp(req)}`,
-          signedIn,
-          userId: session?.uid ?? null,
-        }
+        // With tools disabled (user choice) it answers conversationally.
         const priorTurns: AgentTurn[] = history.slice(0, -1).map((m) => ({ role: m.role, content: m.content }))
 
         send({
@@ -224,6 +321,9 @@ export async function POST(req: NextRequest) {
           model: info.provider === 'gemini' ? (await resolvedGeminiModel()) || info.model : info.model,
           live: info.live,
           agent: true,
+          engine: 'agent',
+          mode: settings.brainMode,
+          tools: settings.toolsEnabled,
         })
         const result = await runAgentTurn({
           subject,
@@ -233,6 +333,7 @@ export async function POST(req: NextRequest) {
           noContext: lines.length === 0,
           callTimeoutMs: 15_000,
           budgetMs: 45_000,
+          disableTools: !settings.toolsEnabled,
           onMeta: (m) => { answeredModel = m.model },
         })
         answeredModel = result.model ?? answeredModel
@@ -258,26 +359,40 @@ export async function POST(req: NextRequest) {
           putCached(chatCacheKey, full.trim())
           void writeAiEntry(chatCacheKey, full.trim()).catch(() => undefined)
         }
-        send({ type: 'done', degraded: false, model: answeredModel, hops: result.hops, tools: result.toolsUsed })
+        send({
+          type: 'done',
+          degraded: false,
+          engine: 'agent',
+          mode: settings.brainMode,
+          tools: settings.toolsEnabled,
+          hops: result.hops,
+          toolsUsed: result.toolsUsed,
+          model: answeredModel,
+        })
       } catch (err) {
         // provider failure — the NLP copilot keeps the chat useful, and the real
         // reason is surfaced so misconfiguration is never silent
         const reason = err instanceof Error ? err.message : 'AI provider unavailable'
         console.error('[chat] AI degraded:', reason)
         if (streamed === 0) {
-          const reply = smartFallback(history, ctx)
-          if (chatCacheKey && reply.trim()) {
+          const { text: reply, toolUsed } = await smartFallback(subject, history, ctx, settings)
+          if (chatCacheKey && reply.trim() && !toolUsed) {
             void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
           }
-          send({ type: 'delta', text: reply })
+          for (const piece of smoothChunks(reply)) {
+            const clean = stripMarkdown(piece)
+            if (!clean) continue
+            streamed += clean.length
+            send({ type: 'delta', text: clean })
+          }
         } else if (streamed < MIN_ANSWER_CHARS) {
           // orphan 1-2 word bubble — append the real grounded answer below it
-          const reply = smartFallback(history, ctx)
+          const { text: reply } = await smartFallback(subject, history, ctx, settings)
           send({ type: 'delta', text: `\n\n${reply}` })
         } else {
           send({ type: 'delta', text: '\n\n(Connection dipped mid-answer — check the dashboard for the latest numbers.)' })
         }
-        send({ type: 'done', degraded: true, engine: 'nlp', reason })
+        send({ type: 'done', degraded: true, engine: 'nlp', mode: settings.brainMode, tools: settings.toolsEnabled, reason })
       } finally {
         controller.close()
       }

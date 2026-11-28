@@ -193,3 +193,83 @@ test('degraded data (location known, feed down) keeps the honest fetch-failure l
   assert.match(reply, /can'?t reach the live reading/i)
   assert.doesNotMatch(reply, /\/location/i)
 })
+
+/* ------------------------------------------------------------ v2 intents (breadth) */
+
+test('classifyIntent: v2 intents map correctly', () => {
+  assert.equal(classifyIntent('are my alerts on?'), 'alerts_status')
+  assert.equal(classifyIntent('what is my current threshold?'), 'alerts_status')
+  assert.equal(classifyIntent('remind me when the air gets bad'), 'alerts_change')
+  assert.equal(classifyIntent('what commands do you have?'), 'settings_help')
+  assert.equal(classifyIntent('which engine is answering me?'), 'engine_mode')
+  assert.equal(classifyIntent('are you gemini or a bot?'), 'engine_mode')
+  assert.equal(classifyIntent('what is the WHO guideline for PM2.5?'), 'who_guideline')
+  assert.equal(classifyIntent('explain the AQI scale bands'), 'aqi_scale')
+  assert.equal(classifyIntent('what is NO2 and why does it matter?'), 'pollutants_info')
+  assert.equal(classifyIntent('will rain help clear the air?'), 'weather_impact')
+  assert.equal(classifyIntent('what causes this pollution?'), 'sources_general')
+  assert.equal(classifyIntent('is it safe to send kids to school today?'), 'school_day')
+  assert.equal(classifyIntent('is the air safe during pregnancy?'), 'pregnancy')
+  assert.equal(classifyIntent('good night, bye!'), 'bye')
+})
+
+test('classifyIntent: v2 Hinglish variants', () => {
+  assert.equal(classifyIntent('alert on hai kya?'), 'alerts_status')
+  assert.equal(classifyIntent('command kya kya hain'), 'settings_help')
+  assert.equal(classifyIntent('iska matlab kya hai pm10?'), 'pollutants_info')
+})
+
+test('nlpReply: alerts_status reads the REAL settings from context', () => {
+  const withAlerts: NlpContext = { ...CTX, alerts: { enabled: true, threshold: 200, home: 'Ghaziabad' }, surface: 'telegram' }
+  const reply = nlpReply([{ role: 'user', content: 'are my alerts on?' }], withAlerts)
+  assert.match(reply, /ON/i)
+  assert.match(reply, /200/)
+  assert.match(reply, /Ghaziabad/)
+  const muted = nlpReply([{ role: 'user', content: 'are my alerts on?' }], { ...withAlerts, alerts: { enabled: false, threshold: 150, home: null } })
+  assert.match(muted, /OFF/i)
+})
+
+test('nlpReply: engine_mode reflects the brain actually answering', () => {
+  const reply = nlpReply([{ role: 'user', content: 'which brain is answering?' }], { ...CTX, brainMode: 'nlp' })
+  assert.match(reply, /AERO Lite|NLP/i)
+  const auto = nlpReply([{ role: 'user', content: 'which brain is answering?' }], { ...CTX, brainMode: 'auto' })
+  assert.match(auto, /Auto|agent/i)
+})
+
+test('nlpReply: engine_mode surfaces the tools-off state honestly', () => {
+  const reply = nlpReply([{ role: 'user', content: 'which engine are you using?' }], { ...CTX, brainMode: 'auto', toolsEnabled: false })
+  assert.match(reply, /Tools are OFF|tools off/i)
+})
+
+test('nlpReply: WHO guideline and AQI scale answers are static and accurate', () => {
+  const who = nlpReply([{ role: 'user', content: 'what is the WHO guideline for pm2.5?' }], {})
+  assert.match(who, /15/)
+  assert.match(who, /WHO/)
+  const scale = nlpReply([{ role: 'user', content: 'explain the aqi scale' }], {})
+  assert.match(scale, /0-500/)
+  assert.match(scale, /Good 0-50|Good 0–50/)
+})
+
+test('nlpReply: weather, sources, school and pregnancy answers stay grounded and non-alarmist', () => {
+  const rain = nlpReply([{ role: 'user', content: 'will rain help clear the air?' }], CTX)
+  assert.match(rain, /rain|wash/i)
+  const sources = nlpReply([{ role: 'user', content: 'what causes this pollution?' }], CTX)
+  assert.match(sources, /vehicles|dust|industry/i)
+  const school = nlpReply([{ role: 'user', content: 'is it safe to send kids to school today?' }], CTX)
+  assert.match(school, /AQI 342|outdoor|indoor/i)
+  const preg = nlpReply([{ role: 'user', content: 'any precautions during pregnancy?' }], CTX)
+  assert.match(preg, /pregnancy|PM2.5/i)
+})
+
+test('nlpReply: settings_help lists the control-plane commands on Telegram', () => {
+  const reply = nlpReply([{ role: 'user', content: 'what commands do you have?' }], { surface: 'telegram' })
+  assert.match(reply, /\/mode/)
+  assert.match(reply, /\/tools/)
+  assert.match(reply, /\/settings/)
+})
+
+test('nlpReply: bye answers warmly without demanding data', () => {
+  const reply = nlpReply([{ role: 'user', content: 'bye, good night' }], { noLocation: true })
+  assert.ok(reply.length > 0)
+  assert.doesNotMatch(reply, /\/location/i)
+})

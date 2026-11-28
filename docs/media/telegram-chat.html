@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin:0; background:#0e1621; font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif; }
+  .app { width:1080px; height:980px; display:flex; background:#17212b; }
+  .sidebar { width:300px; background:#17212b; border-right:1px solid #0e1621; padding:16px; }
+  .chatlist-title { color:#8b9cb6; font-size:13px; font-weight:600; margin-bottom:12px; }
+  .chat-item { display:flex; gap:12px; align-items:center; padding:10px 12px; border-radius:10px; background:#2b5278; }
+  .avatar { width:44px; height:44px; border-radius:50%; background:linear-gradient(135deg,#3aa757,#2b5278); display:flex; align-items:center; justify-content:center; color:#fff; font-weight:700; font-size:16px; }
+  .chat-name { color:#fff; font-weight:600; font-size:14px; }
+  .chat-last { color:#9fb3ce; font-size:12px; margin-top:2px; }
+  .other-item { display:flex; gap:12px; align-items:center; padding:10px 12px; border-radius:10px; }
+  .main { flex:1; display:flex; flex-direction:column; }
+  .header { height:56px; background:#17212b; border-bottom:1px solid #0e1621; display:flex; align-items:center; gap:12px; padding:0 16px; }
+  .header .name { color:#fff; font-weight:600; font-size:14px; }
+  .header .status { color:#7ec56f; font-size:12px; }
+  .messages { flex:1; padding:18px 26px; display:flex; flex-direction:column; gap:8px; background:#0e1621; overflow:hidden; justify-content:flex-end; }
+  .row { display:flex; }
+  .row.out { justify-content:flex-end; }
+  .bubble { max-width:70%; padding:8px 12px 6px; border-radius:12px; font-size:14px; line-height:1.35; color:#e8edf4; white-space:pre-wrap; background:#182533; border-top-left-radius:4px; }
+  .row.out .bubble { background:#2b5278; border-top-right-radius:4px; border-top-left-radius:12px; }
+  .time { font-size:11px; color:#8b9cb6; text-align:right; margin-top:2px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="sidebar">
+    <div class="chatlist-title">CHATS</div>
+    <div class="chat-item">
+      <div class="avatar">AE</div>
+      <div>
+        <div class="chat-name">AeroGuard AERO Bot</div>
+        <div class="chat-last">Brain mode: NLP</div>
+      </div>
+    </div>
+    <div class="other-item"><div class="avatar" style="background:#5288c1">S</div><div><div class="chat-name" style="color:#c7d4e6">Saved Messages</div></div></div>
+  </div>
+  <div class="main">
+    <div class="header">
+      <div class="avatar" style="width:36px;height:36px;font-size:13px">AE</div>
+      <div><div class="name">AeroGuard AERO Bot</div><div class="status">bot</div></div>
+    </div>
+    <div class="messages">
+      <div class="row out"><div class="bubble">/location Raj Nagar Extension, Ghaziabad<span class="time">18:44</span></div></div>
+      <div class="row"><div class="bubble">Home location set: Ghaziabad, Uttar Pradesh. Now "/alerts on" to watch it, or ask "aqi abhi kaisa hai?" any time.<span class="time">18:44</span></div></div>
+      <div class="row out"><div class="bubble">/alerts on<span class="time">18:45</span></div></div>
+      <div class="row"><div class="bubble">Alerts ON. I will message this chat when AQI crosses 200 at Ghaziabad, Uttar Pradesh, plus a heads-up ~2 hours before a predicted crossing and a Sunday weekly report.<span class="time">18:45</span></div></div>
+      <div class="row out"><div class="bubble">aqi abhi kaisa hai<span class="time">18:46</span></div></div>
+      <div class="row"><div class="bubble">Ghaziabad, Uttar Pradesh ka current AQI 328 hai — category "Very Poor", dominant pollutant PM2.5. Air should improve in the coming hours — better news later in the day. Abhi sabse safe plan: ghar ke andar raho, purifier chalao, aur bahar ka kaam kal cleanest window par daalo.<span class="time">18:46</span></div></div>
+      <div class="row out"><div class="bubble">set my alert limit to 150<span class="time">18:47</span></div></div>
+      <div class="row"><div class="bubble">Done — your alert threshold is now AQI 150.<span class="time">18:47</span></div></div>
+      <div class="row out"><div class="bubble">/settings<span class="time">18:48</span></div></div>
+      <div class="row"><div class="bubble">AERO control panel — this chat
+
+Brain mode: Auto (agent + NLP fallback)
+Agent tools: ON — live fetches + settings writes enabled
+Alerts: ON · threshold AQI 150 · home Ghaziabad, Uttar Pradesh
+
+Switch the brain with /mode auto|gemini|nlp — Auto (default) uses the Gemini agent and falls back to the instant NLP engine; Gemini is always-AI; NLP is offline, zero-quota, instant.
+Everything is set — just ask: "compare Delhi and Mumbai", "set my limit to 150", "alerts off".<span class="time">18:48</span></div></div>
+      <div class="row out"><div class="bubble">/mode nlp<span class="time">18:49</span></div></div>
+      <div class="row"><div class="bubble">Brain mode set to NLP. Offline engine — zero quota, instant answers, tools still work.<span class="time">18:49</span></div></div>
+      <div class="row out"><div class="bubble">which engine is answering me?<span class="time">18:50</span></div></div>
+      <div class="row"><div class="bubble">AERO Lite (the NLP engine) is answering right now — offline, zero quota, instant.<span class="time">18:50</span></div></div>
+      <div class="row out"><div class="bubble">will rain help clear the air?<span class="time">18:51</span></div></div>
+      <div class="row"><div class="bubble">Weather drives it directly: rain washes particles out and AQI can drop fast — but a brief shower’s effect fades within hours. Strong wind disperses smog; calm + cold + night-time inversion traps pollution near the surface, which is why winter nights are the worst. High humidity with calm air helps secondary particles form. Right now: 23°C, 50% humidity, wind 2.7 km/h.<span class="time">18:51</span></div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

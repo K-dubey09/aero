@@ -1,0 +1,135 @@
+# AERO Agent — architecture (v4.2)
+
+One agent, two mouths, and a control plane that lets every user decide how it
+thinks and what it may touch. This document maps the moving parts.
+
+```
+                      ┌──────────────────────────────────────────────┐
+   web chat (SSE) ───► │  /api/chat            /api/settings          │
+   Telegram webhook ─► │  /api/telegram/webhook                       │
+                      └───────────────┬──────────────────────────────┘
+                                      │
+                    ┌─────────────────▼──────────────────┐
+                    │  CONTROL PLANE (user-settings.ts)  │
+                    │  brainMode: auto | gemini | nlp    │
+                    │  toolsEnabled: boolean             │
+                    │  KV: agent:settings:<kind>:<id>    │  ← Turso, survives cold starts
+                    └─────────────────┬──────────────────┘
+                                      │
+         ┌────────────────────────────┼─────────────────────────────┐
+         ▼                            ▼                             ▼
+┌──────────────────┐        ┌───────────────────┐         ┌────────────────────┐
+│  AERO AGENT      │        │  AERO LITE (NLP)  │         │  COMMAND DECK      │
+│  agent.ts        │◄──────►│  nlp-chat.ts      │         │  telegram-bot.ts   │
+│  Gemini function │ bridge │  30+ intents,     │         │  /aqi /forecast    │
+│  calling loop,   │        │  deterministic,   │         │  /alerts /threshold│
+│  10 tools, 4 hops│        │  zero quota,      │         │  /location /digest │
+│  bounded budget  │        │  agentic too      │         │  /settings /mode   │
+│                  │        │                   │         │  /tools /reset     │
+└────────┬─────────┘        └─────────┬─────────┘         └────────────────────┘
+         └──────────────┬─────────────┘
+                        ▼
+   ┌─────────────────────────────────────────────────┐
+   │  TOOL EXECUTORS (executeToolCall — shared)      │
+   │  get_air_snapshot · compare_places              │
+   │  family_profiles · my_alert_settings            │
+   │  set_alert_threshold · set_alerts_enabled       │
+   │  set_home_location · set_brain_mode             │
+   │  set_tools_enabled · reset_memory               │
+   │  (all wrap existing engines — zero new APIs)    │
+   └─────────────────────────────────────────────────┘
+                        │
+   Turso: air cache · agent:mem:<kind>:<id> · agent:settings:<kind>:<id>
+```
+
+## The control plane (`src/lib/user-settings.ts`)
+
+Two knobs per subject (web account/IP id, or Telegram chat), stored in the
+DataCache KV table so they survive serverless recycles and redeploys:
+
+- **brainMode** — `auto` (default): the Gemini agent answers while quota and
+  providers are healthy, and AERO Lite takes over instantly on any dip;
+  `gemini`: always the AI agent; `nlp`: always the offline engine.
+- **toolsEnabled** — when false the agent runs WITHOUT tool declarations (pure
+  conversation) and the NLP tool bridge stands down. App features (`/aqi`,
+  `/threshold`, the bell menu) are unaffected.
+
+Settings are read defensively on every turn: a database hiccup returns the
+defaults instead of blocking the answer, and writes report
+`persisted: false` honestly when they could not be saved.
+
+Both surfaces read AND write the same rows: the web chat's settings row goes
+through `GET/POST /api/settings` (origin-guarded), Telegram goes through
+`/mode`, `/tools` and the plain-language bridge — the change is visible on the
+other surface on the very next turn.
+
+## The agent loop (`src/lib/agent.ts`)
+
+`runAgentTurn()` = system prompt + CONTEXT block (the dashboard's live data) +
+persisted history + the user turn → bounded function-calling loop (max 4 tool
+rounds, max 6 calls, wall-clock budget, 8 s degrade guard) → final grounded
+answer. Tool results are clamped/truncated before reaching the model. On
+budget exhaustion an honest deterministic answer is composed from the last
+snapshot ACTUALLY fetched — never a hallucinated one.
+
+With `disableTools: true` (the user's tools switch) no tool declarations are
+sent at all, and the context block tells the model to explain the limit and
+how to re-enable instead of promising a fetch it cannot make.
+
+## The NLP engine (`src/lib/nlp-chat.ts`) — agentic on zero quota
+
+AERO Lite v2 is a dependency-free engine: language detection (EN / Hinglish /
+Devanagari), weighted-keyword intent classification across 30+ intents
+(aqi, masks, family, asthma, pregnancy, school, travel, purifiers,
+ventilation, forecasts, comparisons, WHO guidelines, AQI scale, pollutant
+chemistry, weather impact, pollution sources, alert settings introspection,
+engine introspection, settings help, greetings, thanks, bye, off-topic…),
+multi-turn inheritance for short follow-ups, and honest degraded answers that
+never quote "AQI 0".
+
+**The tool bridge** keeps agentic features alive when the AI layer is off:
+
+1. `nlpToolPlan(text)` — conservative free-text → tool plan (threshold, alerts
+   on/off, home, brain mode, tools switch, memory reset). Fires ONLY on
+   unambiguous patterns; a limit ask without a number never guesses. Handles
+   both word orders ("set my home to X" and "location X kar do") and places
+   with digits ("Noida Sector 62").
+2. `executeToolCall(subject, tool, args)` — the SAME executors the Gemini loop
+   uses (exported from agent.ts).
+3. `nlpToolConfirm(plan, result, lang, surface)` — confirmation composed from
+   the REAL result: success with actual numbers, honest refusal with the
+   tool's own error, or a "could not save" note when persistence failed.
+
+The deterministic plan is pure and unit-pinned in
+`tests/unit/nlp-tool-bridge.test.ts`; Telegram routing under every
+mode × tools combination is pinned in `tests/unit/agent.test.ts`.
+
+## Telegram (`src/lib/telegram-bot.ts`)
+
+`replyForUpdate()` pipeline: dedupe → chat state → control-plane load →
+commands (`/settings`, `/mode`, `/tools`, `/reset` added in v4.2) →
+mode-aware hybrid routing → agent turn (durable memory) → NLP tool bridge →
+legacy fast pipeline (snapshot-grounded NLP, opportunistic AI). Proactive
+alerting (threshold breach, predictive crossing, Sunday digest) is unchanged
+and stays outside the control plane.
+
+## Web chat (`src/components/airq/chat-panel.tsx`)
+
+The header's gear icon opens the control row: a 3-segment brain selector
+(Auto / Gemini / NLP with one-line hints) and the agent-tools switch — both
+persisted through `/api/settings` and mirrored on Telegram immediately. The
+engine chip shows what actually answered (Agent + model name, or AERO Lite
+(NLP) + tool badge) and the tools executed during the turn; the SSE meta/done
+events carry `engine`, `mode`, `tools`, `hops` and the tool list so the chip
+corrects itself after the answer completes. Quick prompts include agent-grade
+asks (compare cities, crossing prediction, threshold write) so the agentic
+features are discoverable in one tap.
+
+## Testing
+
+`npm test` covers 280 unit tests, including: settings normalisation and
+validation; the NLP tool bridge (planner, confirmations, refusals, unsaved
+notes); intent coverage for every v2 intent; `routeTelegram` under
+auto/gemini/nlp × tools-on/off; the full Telegram command deck executed
+through the real pipeline; and the agent's tool declarations (all three
+control-plane tools present, mode enum exact).

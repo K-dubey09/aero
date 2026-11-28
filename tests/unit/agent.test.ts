@@ -133,6 +133,35 @@ test('routeTelegram sends multi-place asks and long messages to the agent', () =
   assert.equal(routeTelegram(long), 'agent')
 })
 
+/* ------------------------------------------------------------ control-plane routing (v4.2) */
+
+test('routeTelegram: nlp mode pins EVERYTHING to the quota-free fast-path', () => {
+  assert.equal(routeTelegram('compare Delhi and Mumbai air', 'nlp'), 'fast')
+  assert.equal(routeTelegram('will AQI cross 300 tonight in Ghaziabad', 'nlp'), 'fast')
+  assert.equal(routeTelegram('set my alert limit to 150', 'nlp'), 'fast')
+  assert.equal(routeTelegram('hello', 'nlp'), 'fast')
+})
+
+test('routeTelegram: gemini mode pins EVERYTHING to the agent', () => {
+  assert.equal(routeTelegram('hi', 'gemini'), 'agent')
+  assert.equal(routeTelegram("what's the aqi here", 'gemini'), 'agent')
+  assert.equal(routeTelegram('kya mask pehnu', 'gemini'), 'agent')
+})
+
+test('routeTelegram: auto mode keeps the classic hybrid policy', () => {
+  assert.equal(routeTelegram('hi', 'auto'), 'fast')
+  assert.equal(routeTelegram('compare Delhi and Mumbai air', 'auto'), 'agent')
+  assert.equal(routeTelegram('set my alert limit to 150', 'auto'), 'agent')
+})
+
+test('routeTelegram: tools-off keeps write asks on the honest fast-path', () => {
+  assert.equal(routeTelegram('set my alert limit to 150', 'auto', false), 'fast')
+  assert.equal(routeTelegram('alerts off', 'auto', false), 'fast')
+  assert.equal(routeTelegram('change my location to Noida', 'auto', false), 'fast')
+  // comparisons still need the agent's conversational grounding
+  assert.equal(routeTelegram('compare Delhi and Mumbai air', 'auto', false), 'agent')
+})
+
 test('placeMentionCount counts distinct known cities only', () => {
   assert.equal(placeMentionCount('hello there'), 0)
   assert.equal(placeMentionCount('delhi'), 1)
@@ -214,7 +243,7 @@ test('trimMemory drops junk rows and empty content', () => {
 
 test('every declared agent tool has a unique name, a schema, and an executor-style contract', () => {
   const names = AGENT_TOOLS.map((t) => t.name as string)
-  assert.ok(names.length >= 6, 'read + write tools are both declared')
+  assert.ok(names.length >= 9, 'read + write + control-plane tools are all declared')
   assert.equal(new Set(names).size, names.length, 'tool names are unique')
   for (const t of AGENT_TOOLS) {
     assert.equal(typeof t.name, 'string')
@@ -228,6 +257,13 @@ test('every declared agent tool has a unique name, a schema, and an executor-sty
   for (const required of ['set_alert_threshold', 'set_alerts_enabled', 'set_home_location']) {
     assert.ok(names.includes(required), `${required} declared`)
   }
+  // the control-plane tools (v4.2) let the MODEL customise the agent itself
+  for (const required of ['set_brain_mode', 'set_tools_enabled', 'reset_memory']) {
+    assert.ok(names.includes(required), `${required} declared`)
+  }
+  const brain = AGENT_TOOLS.find((t) => t.name === 'set_brain_mode')
+  const modes = ((brain?.parameters as { properties?: { mode?: { enum?: string[] } } }).properties?.mode?.enum) ?? []
+  assert.deepEqual(modes.sort(), ['auto', 'gemini', 'nlp'], 'set_brain_mode declares exactly the three modes')
 })
 
 test('the agent system prompt forbids invented numbers and demands tool grounding', () => {
@@ -235,4 +271,5 @@ test('the agent system prompt forbids invented numbers and demands tool groundin
   assert.match(AGENT_SYSTEM_PROMPT, /get_air_snapshot/)
   assert.match(AGENT_SYSTEM_PROMPT, /do NOT call write tools/i)
   assert.match(AGENT_SYSTEM_PROMPT, /health guide, NOT a doctor/)
+  assert.match(AGENT_SYSTEM_PROMPT, /set_brain_mode/, 'the control-plane tools are in the model-facing prompt')
 })

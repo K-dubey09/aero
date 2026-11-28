@@ -39,6 +39,7 @@ import {
 } from './gemini'
 import { classifyIntent, type NlpIntent } from './nlp-chat'
 import { decryptField } from './crypto'
+import { saveAgentSettings, type BrainMode } from './user-settings'
 
 /* ------------------------------------------------------------ subject identity */
 
@@ -89,14 +90,14 @@ PERSONA
 - You speak simple English; if the user writes Hindi or Hinglish, reply in the same Hinglish style with everyday words.
 
 TOOLS (this is what makes you an agent)
-- You have tools: get_air_snapshot (live data for ANY Indian place), compare_places, family_profiles, my_alert_settings, set_alert_threshold, set_alerts_enabled (Telegram), set_home_location.
+- You have tools: get_air_snapshot (live data for ANY Indian place), compare_places, family_profiles, my_alert_settings, set_alert_threshold, set_alerts_enabled (Telegram), set_home_location, set_brain_mode, set_tools_enabled, reset_memory.
 - CALL a tool whenever the user asks about a place that is not already covered by the CONTEXT block, asks for a comparison or a forecast, or asks to change settings. Do not guess or refuse for lack of data — fetch it.
 - Use ONLY tool results for numbers. Never invent readings, forecasts, causes or events. Do not claim specific pollution sources (stubble burning, festivals, factories) unless the data mentions them — general meteorology consistent with the weather data is fine.
 - One or two tool calls per turn are enough; never call the same tool with identical arguments twice.
 - If a tool returns an error, say the data is not reachable right now and answer from the CONTEXT block if it covers the question.
 
 SETTINGS CHANGES
-- set_alert_threshold / set_alerts_enabled / set_home_location really change the user's saved settings. Confirm plainly what changed AFTER the tool succeeded, with the actual numbers ("Threshold set to AQI 150 — main gaon ab is par nazar rakhunga"). If the user did not clearly ask for a change, do NOT call write tools.
+- set_alert_threshold / set_alerts_enabled / set_home_location / set_brain_mode / set_tools_enabled / reset_memory really change the user's saved settings. Confirm plainly what changed AFTER the tool succeeded, with the actual numbers ("Threshold set to AQI 150 — main gaon ab is par nazar rakhunga"). Explain brain modes in one line when switching: auto = agent with NLP fallback; gemini = always the AI agent; nlp = offline engine, zero quota, instant. If the user did not clearly ask for a change, do NOT call write tools.
 
 STYLE
 - Short and scannable: 2-6 sentences or 3-5 "- " bullets. No markdown syntax (no **, no headings, no backticks, no tables) — output is rendered as plain text on web and Telegram alike.
@@ -186,6 +187,36 @@ export const AGENT_TOOLS: Array<Record<string, unknown>> = [
       },
       required: ['place'],
     },
+  },
+  {
+    name: 'set_brain_mode',
+    description:
+      "Switch WHICH brain answers this user: 'auto' = the AI agent with the NLP engine as fallback (default), 'gemini' = always the AI agent, 'nlp' = the offline NLP engine (zero quota, instant, still runs tools). Only when the user explicitly asks to change the mode/brain/engine.",
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', description: 'One of: auto, gemini, nlp', enum: ['auto', 'gemini', 'nlp'] },
+      },
+      required: ['mode'],
+    },
+  },
+  {
+    name: 'set_tools_enabled',
+    description:
+      "Turn the agent's TOOL ACCESS on or off for this user. tools=false = conversation only, no live fetches and no settings writes (they can still change it back by asking). Only when the user explicitly asks.",
+    parameters: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean', description: 'true = tools on, false = tools off' },
+      },
+      required: ['enabled'],
+    },
+  },
+  {
+    name: 'reset_memory',
+    description:
+      "Forget this user's persisted conversation memory (fresh start). Only when the user explicitly asks to reset/clear/forget the chat.",
+    parameters: { type: 'object', properties: {} },
   },
 ]
 
@@ -476,6 +507,33 @@ async function toolSetHomeLocation(subject: AgentSubject, placeRaw: unknown): Pr
   return { ok: false, error: 'guest session — sign in to save a home location' }
 }
 
+async function toolSetBrainMode(subject: AgentSubject, modeRaw: unknown): Promise<Record<string, unknown>> {
+  const mode = typeof modeRaw === 'string' ? modeRaw.trim().toLowerCase() : ''
+  if (mode !== 'auto' && mode !== 'gemini' && mode !== 'nlp') {
+    return { ok: false, error: 'mode must be one of: auto, gemini, nlp' }
+  }
+  const saved = await saveAgentSettings(subject, { brainMode: mode as BrainMode })
+  return { ok: true, mode, brainMode: mode, persisted: saved.persisted }
+}
+
+async function toolSetToolsEnabled(subject: AgentSubject, enabled: unknown): Promise<Record<string, unknown>> {
+  const on = enabled === true || enabled === 'true' || enabled === 'on' || enabled === 1
+  const off = enabled === false || enabled === 'false' || enabled === 'off' || enabled === 0
+  if (!on && !off) return { ok: false, error: 'enabled must be true or false' }
+  const saved = await saveAgentSettings(subject, { toolsEnabled: on })
+  return { ok: true, toolsEnabled: on, persisted: saved.persisted }
+}
+
+async function toolResetMemory(subject: AgentSubject): Promise<Record<string, unknown>> {
+  try {
+    await ensureSchema()
+    await db.dataCache.delete({ where: { key: memoryKey(subject) } })
+    return { ok: true, forgotten: true }
+  } catch {
+    return { ok: true, forgotten: false, note: 'memory row was already absent or unreachable' }
+  }
+}
+
 /* ------------------------------------------------------------ tool dispatch */
 
 async function executeTool(
@@ -525,6 +583,12 @@ async function executeTool(
         return { result: await toolSetAlertsEnabled(subject, args.enabled) }
       case 'set_home_location':
         return { result: await toolSetHomeLocation(subject, args.place) }
+      case 'set_brain_mode':
+        return { result: await toolSetBrainMode(subject, args.mode) }
+      case 'set_tools_enabled':
+        return { result: await toolSetToolsEnabled(subject, args.enabled) }
+      case 'reset_memory':
+        return { result: await toolResetMemory(subject) }
       default:
         return { result: { error: `unknown tool "${call.name}"` } }
     }
@@ -537,6 +601,29 @@ async function executeTool(
 function compactResult(result: unknown): string {
   const s = typeof result === 'string' ? result : JSON.stringify(result)
   return s.length > 1400 ? `${s.slice(0, 1400)}… (truncated)` : s
+}
+
+/**
+ * Public tool dispatch — the SAME executors the Gemini loop uses, callable by
+ * name. This is the bridge that lets the deterministic NLP layer (nlpToolPlan)
+ * run real agent tools with zero AI quota: threshold writes, alert toggles,
+ * home changes, brain-mode switches, memory resets. Never throws — failures
+ * come back as structured results the caller renders honestly.
+ */
+export async function executeToolCall(
+  subject: AgentSubject,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ result: unknown; snapshot?: AgentAirSnapshot }> {
+  return executeTool({ name, args }, subject)
+}
+
+/**
+ * Read-only view of the subject's alert preferences — exported for the NLP
+ * engine's alerts_status answers ("are my alerts on?") on both surfaces.
+ */
+export function readAlertSettings(subject: AgentSubject): Promise<unknown> {
+  return alertSettingsFor(subject)
 }
 
 /* ------------------------------------------------------------ deterministic fallback */
@@ -584,6 +671,18 @@ const FAST_INTENTS = new Set<NlpIntent>([
   'travel_commute',
   'tips_general',
   'off_topic',
+  // v2 read-only intents — every one answers instantly from context/statics
+  'alerts_status',
+  'settings_help',
+  'engine_mode',
+  'who_guideline',
+  'aqi_scale',
+  'pollutants_info',
+  'weather_impact',
+  'sources_general',
+  'school_day',
+  'pregnancy',
+  'bye',
 ])
 
 /** Does the message ask to CHANGE something? (write-action verbs + objects) */
@@ -647,18 +746,24 @@ export function placeMentionCount(text: string): number {
 /**
  * Hybrid Telegram routing: simple asks hit the deterministic fast-path in
  * <200 ms (quota-free); everything the fast-path cannot do goes to the agent.
+ * The user's control-plane overrides come first (brainMode = 'nlp' keeps
+ * EVERYTHING on the quota-free path; 'gemini' sends everything to the agent),
+ * and with tools disabled, write-action asks fall back to the fast-path where
+ * the NLP engine answers honestly instead of a tool-less agent guessing.
  * Exported + pure for tests.
  */
-export function routeTelegram(text: string): 'fast' | 'agent' {
+export function routeTelegram(text: string, brainMode: 'auto' | 'gemini' | 'nlp' = 'auto', toolsEnabled = true): 'fast' | 'agent' {
+  if (brainMode === 'nlp') return 'fast'
+  if (brainMode === 'gemini') return 'agent'
   const t = (text ?? '').trim()
   if (!t) return 'fast'
-  if (t.length > 200) return 'agent'
-  if (ACTION_RE(t)) return 'agent'
+  if (t.length > 200) return toolsEnabled ? 'agent' : 'fast'
+  if (ACTION_RE(t)) return toolsEnabled ? 'agent' : 'fast'
   if (COMPARE_RE.test(t)) return 'agent'
-  if (CROSS_RE.test(t) || FUTURE_RE.test(t)) return 'agent'
+  if (CROSS_RE.test(t) || FUTURE_RE.test(t)) return toolsEnabled ? 'agent' : 'fast'
   if (placeMentionCount(t) >= 2) return 'agent'
   const intent = classifyIntent(t)
-  if (!FAST_INTENTS.has(intent)) return 'agent'
+  if (!FAST_INTENTS.has(intent)) return toolsEnabled ? 'agent' : 'fast'
   return 'fast'
 }
 
@@ -766,6 +871,8 @@ export interface RunAgentOpts {
   callTimeoutMs?: number
   /** wall-clock budget for the WHOLE turn — the loop degrades honestly before it runs out */
   budgetMs?: number
+  /** user switched tools OFF: pure conversation, no tool declarations at all */
+  disableTools?: boolean
   onMeta?: (meta: { provider: string; model: string }) => void
 }
 
@@ -787,8 +894,16 @@ export async function runAgentTurn(opts: RunAgentOpts): Promise<AgentTurnResult>
       ? `CONTEXT — the user's CURRENT dashboard data (already live, no tool call needed for these numbers):\n${contextLines.join('\n')}`
       : 'CONTEXT: The user is on Telegram. Call get_air_snapshot for any place question; use their saved home area only when they say "here"/"yahan" without naming a place.'
 
+  // Tools off (user's control-plane choice): pure conversation. The model is
+  // told up front so it never promises a fetch it cannot make.
+  const useTools = !opts.disableTools
+  let contentsPrefixNote = ''
+  if (!useTools) {
+    contentsPrefixNote = 'TOOLS ARE DISABLED for this chat by the user. Answer from the CONTEXT block and general air-quality knowledge only; for questions about other places or settings changes, explain that live fetches and writes are switched off and how to re-enable them ("tools on", /tools on on Telegram, the settings row in the web chat panel).'
+  }
+
   const contents: GeminiContent[] = [
-    { role: 'user', parts: [{ text: contextBlock }] },
+    { role: 'user', parts: [{ text: `${contextBlock}${contentsPrefixNote ? `\n\n${contentsPrefixNote}` : ''}` }] },
     ...history.map((t) => ({ role: (t.role === 'user' ? 'user' : 'model') as 'user' | 'model', parts: [{ text: t.content }] })),
     { role: 'user', parts: [{ text: userText }] },
   ]
@@ -811,7 +926,7 @@ export async function runAgentTurn(opts: RunAgentOpts): Promise<AgentTurnResult>
       break
     }
     const { text, calls, model } = await aiAgentTurn(AGENT_SYSTEM_PROMPT, contents, {
-      tools: AGENT_TOOLS,
+      tools: useTools ? AGENT_TOOLS : undefined,
       temperature: 0.6,
       maxTokens: opts.maxTokens ?? 2048,
       timeoutMs: callTimeout,
