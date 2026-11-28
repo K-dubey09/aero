@@ -136,13 +136,15 @@ test('mentionsHomeArea: home pronouns detected, real places not', async () => {
 
 /* ------------------------------------------------------------ control-plane commands (v4.2) */
 
-test('modeFromArg maps aliases and rejects junk', async () => {
+test('modeFromArg maps aliases and rejects junk (gemini aliases → retired → auto)', async () => {
   const { modeFromArg } = await import('../../src/lib/telegram-bot')
   assert.equal(modeFromArg('auto'), 'auto')
   assert.equal(modeFromArg('AUTO'), 'auto')
-  assert.equal(modeFromArg('gemini'), 'gemini')
-  assert.equal(modeFromArg('ai'), 'gemini')
-  assert.equal(modeFromArg('agent'), 'gemini')
+  // v4.4: the remote agent was retired as a user-facing brain — gemini
+  // aliases land on Auto, which runs the on-device SLM
+  assert.equal(modeFromArg('gemini'), 'auto')
+  assert.equal(modeFromArg('ai'), 'auto')
+  assert.equal(modeFromArg('agent'), 'auto')
   assert.equal(modeFromArg('nlp'), 'nlp')
   assert.equal(modeFromArg('lite'), 'nlp')
   assert.equal(modeFromArg('offline'), 'nlp')
@@ -159,16 +161,18 @@ test('/settings returns the full control card (brain, tools, alerts, home)', asy
   assert.match(res.reply, /Brain mode:/i)
   assert.match(res.reply, /Agent tools:/i)
   assert.match(res.reply, /Alerts:/i)
-  assert.match(res.reply, /\/mode auto\|gemini\|nlp/i)
+  assert.match(res.reply, /\/mode auto\|nlp/i)
 })
 
 test('/mode switches the brain and /mode reports it', async () => {
   const { replyForUpdate } = await import('../../src/lib/telegram-bot')
   const chatId = 991002
+  // the retired gemini alias lands on Auto (the on-device SLM) with an honest note
   const set = await replyForUpdate({ message: { chat: { id: chatId }, text: '/mode gemini' } })
-  assert.match(set.reply ?? '', /GEMINI/)
+  assert.match(set.reply ?? '', /AUTO/)
+  assert.match(set.reply ?? '', /retired/i)
   const show = await replyForUpdate({ message: { chat: { id: chatId }, text: '/mode' } })
-  assert.match(show.reply ?? '', /GEMINI/)
+  assert.match(show.reply ?? '', /AUTO/)
   const junk = await replyForUpdate({ message: { chat: { id: chatId }, text: '/mode gpt-9' } })
   assert.match(junk.reply ?? '', /Pick one/i)
 })

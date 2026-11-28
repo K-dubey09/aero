@@ -19,8 +19,10 @@ test('normalizeAgentSettings: defaults when nothing (or junk) is given', () => {
   assert.deepEqual(normalizeAgentSettings({}), DEFAULT_AGENT_SETTINGS)
 })
 
-test('normalizeAgentSettings: accepts the three brain modes in any case', () => {
-  assert.equal(normalizeAgentSettings({ brainMode: 'gemini' }).brainMode, 'gemini')
+test('normalizeAgentSettings: accepts the brain modes in any case; gemini migrates to auto', () => {
+  // v4.4: the remote agent is retired as a user-facing brain — stored legacy
+  // 'gemini' rows migrate to the on-device SLM instead of ever serving it
+  assert.equal(normalizeAgentSettings({ brainMode: 'gemini' }).brainMode, 'auto')
   assert.equal(normalizeAgentSettings({ brainMode: 'NLP' }).brainMode, 'nlp')
   assert.equal(normalizeAgentSettings({ brainMode: ' AUTO ' }).brainMode, 'auto')
 })
@@ -42,7 +44,9 @@ test('normalizeAgentSettings: tools switch coerces booleans, strings and numbers
 
 test('validSettingsPatch: keeps only well-typed fields', () => {
   assert.deepEqual(validSettingsPatch({ brainMode: 'nlp', toolsEnabled: false }), { brainMode: 'nlp', toolsEnabled: false })
-  assert.deepEqual(validSettingsPatch({ brainMode: 'gemini' }), { brainMode: 'gemini' })
+  // a legacy 'gemini' request maps to 'auto' — no surface can steer replies
+  // back to the remote agent
+  assert.deepEqual(validSettingsPatch({ brainMode: 'gemini' }), { brainMode: 'auto' })
   assert.deepEqual(validSettingsPatch({ toolsEnabled: 'off' }), { toolsEnabled: false })
 })
 

@@ -83,24 +83,27 @@ function fallbackReply(ctx: ChatContext): string {
 }
 
 /**
- * The NLP copilot turn — used when the brain is AERO Lite (user-selected NLP
- * mode, no provider, quota cooldown, provider outage). Deterministic, zero
- * quota, and STILL agentic: an unambiguous settings request goes through
- * nlpToolPlan → the SAME tool executors the Gemini agent uses → an honest
- * confirmation from the actual tool result.
+ * The LOCAL copilot turn — the DEFAULT answering brain of the app (v4.4):
+ * deterministic harness first, then the on-device SLM. Used for every mode
+ * unless an operator disabled the SLM tier via env (the legacy remote-agent
+ * block below serves only that configuration).
  *
- * When NO deterministic intent matches (or the question is out-of-lane), the
- * LOCAL tier takes the turn: harness tool assist (live snapshot for any named
- * place) + RAG over our own database + the ≤150 MB on-device SLM composing a
- * VERIFIED reply (the answer ships only after the grounding gate; the
- * deterministic skeleton answers otherwise). Falls back to the canned reply.
+ * Flow: an unambiguous settings request goes through nlpToolPlan → the SAME
+ * tool executors the remote agent uses → an honest confirmation from the
+ * actual tool result; deterministic intents (AQI, compare, forecast, health)
+ * answer instantly from the live context.
+ *
+ * When NO deterministic intent matches, the SLM tier takes the turn: harness
+ * tool assist (live snapshot for any named place) + RAG over our own database
+ * + the ≤150 MB on-device SLM composing a VERIFIED reply (the answer ships
+ * only after the grounding gate; the deterministic skeleton answers otherwise).
  */
 async function smartFallback(
   subject: AgentSubject,
   history: Array<{ role: string; content: string }>,
   ctx: ChatContext,
   settings: LoadedSettings,
-): Promise<{ text: string; toolUsed: string | null; lang: NlpLang; engine: 'nlp' | 'local-slm'; model?: string }> {
+): Promise<{ text: string; toolUsed: string | null; lang: NlpLang; engine: 'nlp' | 'local-slm'; model?: string; usedSlm?: boolean }> {
   const last = history[history.length - 1]
   const lang = detectLanguage(last?.content ?? '')
 
@@ -172,7 +175,7 @@ async function smartFallback(
       surface: 'web',
     })
     if (local?.text) {
-      return { text: local.text, toolUsed: local.toolUsed, lang, engine: 'local-slm', model: local.model }
+      return { text: local.text, toolUsed: local.toolUsed, lang, engine: 'local-slm', model: local.model, usedSlm: local.usedSlm }
     }
   }
   if (nlpText) return { text: nlpText, toolUsed: null, lang, engine: 'nlp' }
@@ -286,25 +289,29 @@ export async function POST(req: NextRequest) {
       let full = ''
 
       const info = aiProviderInfo()
+      const slmOn = localSlmEnabled()
       const nlpMode = nlpBrain || info.provider === 'none'
       const nlpReason = nlpBrain
         ? info.provider === 'none'
           ? 'NLP mode selected — no AI provider configured'
           : 'NLP mode selected — the offline engine answers (zero quota)'
         : info.provider === 'none'
-          ? 'no AI provider configured — NLP copilot answering (set GEMINI_API_KEY to upgrade)'
+          ? 'no AI provider configured — the local brain answers (set GEMINI_API_KEY only for the operator-off fallback)'
           : 'provider cooldown'
+      const localReason =
+        'answered by the on-device SLM (runtime-downloaded, ~135 MB) grounded by RAG over our own live database — zero remote AI quota'
 
-      // fail-fast paths that cost ZERO model quota: the user chose the NLP
-      // brain, or no provider is configured, or the governor is cooling down.
-      if (nlpMode) {
-        const { text: reply, toolUsed, engine, model } = await smartFallback(subject, history, ctx, settings)
+      // THE answering path (default): deterministic harness + the on-device
+      // SLM tier. The remote agent below is reached ONLY when the operator
+      // disabled this tier (AERO_LOCAL_SLM=off) — never by user modes.
+      if (nlpMode || slmOn) {
+        const { text: reply, toolUsed, engine, model, usedSlm } = await smartFallback(subject, history, ctx, settings)
         if (chatCacheKey && reply.trim() && !toolUsed) {
-          void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
+          void writeAiEntry(chatCacheKey, reply, { degraded: engine !== 'local-slm' || !usedSlm }).catch(() => undefined)
         }
         send({
           type: 'meta',
-          provider: 'none',
+          provider: engine === 'local-slm' ? 'on-device' : 'none',
           model:
             engine === 'local-slm'
               ? (model ?? 'AERO Local (SLM)')
@@ -327,14 +334,19 @@ export async function POST(req: NextRequest) {
         }
         send({
           type: 'done',
-          degraded: settings.brainMode !== 'nlp', // user-chosen NLP is not degradation
+          degraded: engine === 'local-slm' ? false : settings.brainMode !== 'nlp',
           engine,
           mode: settings.brainMode,
           tools: settings.toolsEnabled,
           toolUsed,
-          reason: engine === 'local-slm'
-            ? 'answering with the on-device SLM (runtime-downloaded, ~135 MB) grounded by RAG over our own database — zero AI quota'
-            : nlpReason,
+          reason:
+            engine === 'local-slm' && usedSlm
+              ? localReason
+              : engine === 'local-slm'
+                ? 'the SLM output did not pass the grounding gate — the deterministic grounded composer answered from the same facts'
+                : slmOn && !nlpBrain
+                  ? 'on-device SLM skipped this turn (busy/queue) — deterministic grounded answer shipped instead'
+                  : nlpReason,
         })
         controller.close()
         return
@@ -343,8 +355,12 @@ export async function POST(req: NextRequest) {
       // the model that ACTUALLY answered (the chip corrects itself via done)
       let answeredModel: string | null = null
 
+      // ---- LEGACY remote agent — reachable ONLY when the operator disabled
+      // the on-device tier (AERO_LOCAL_SLM=off) and a provider is configured.
+      // Users never land here in the default deployment: every user-facing
+      // reply comes from the local brain above, grounded in our own data.
       try {
-        // ---- AERO Agent: the tool-using loop (shared with the Telegram bot).
+        // ---- the tool-using loop (kept for the operator-off configuration).
         // The model fetches any Indian place's live data itself, reads family
         // profiles, and applies settings changes; the CONTEXT block keeps the
         // current dashboard location free (zero tool calls for the common ask).

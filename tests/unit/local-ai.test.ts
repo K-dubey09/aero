@@ -12,6 +12,7 @@ import {
   validateLocalAnswer,
   noInventedNumbers,
   groundedEnough,
+  adviceConsistent,
 } from '../../src/lib/local-ai'
 import { composeSkeleton } from '../../src/lib/local-brain'
 import { adviceForCategory } from '../../src/lib/rag-core'
@@ -31,7 +32,7 @@ const FACTS = [
   'Cleanest 3-hour window ahead: 13:00-16:00',
 ]
 
-test('buildGroundedMessages composes system + facts + example + question', () => {
+test('buildGroundedMessages composes the FACTS→ANSWER few-shot contract', () => {
   const msgs = buildGroundedMessages({
     question: 'Should I go for a run?',
     facts: FACTS,
@@ -41,12 +42,16 @@ test('buildGroundedMessages composes system + facts + example + question', () =>
     surface: 'web',
   })
   assert.equal(msgs[0].role, 'system')
-  const sys = msgs[0].content
-  assert.ok(sys.includes('FACTS'), 'facts block present')
-  assert.ok(sys.includes('338'), 'real AQI in prompt')
-  assert.ok(sys.includes('N95 for everyone outdoors'), 'knowledge injected')
-  assert.ok(sys.includes('EXAMPLE ANSWER'), 'few-shot example present (no template)')
-  assert.ok(sys.includes('Should I go for a run?'), 'question present')
+  assert.ok(msgs[0].content.includes('air-quality copilot'), 'persona present')
+  assert.equal(msgs[1].role, 'user')
+  assert.ok(msgs[1].content.includes('ANSWER:'), 'demonstration turn ends in the completion cue')
+  assert.equal(msgs[2].role, 'assistant')
+  assert.ok(msgs[2].content.length > 20, 'demonstrated answer present')
+  const real = msgs[msgs.length - 1].content
+  assert.ok(real.includes('FACTS'), 'facts block present')
+  assert.ok(real.includes('338'), 'real AQI in prompt')
+  assert.ok(real.includes('N95 for everyone outdoors'), 'knowledge injected')
+  assert.ok(real.includes('Should I go for a run?'), 'question present')
 })
 
 test('buildGroundedMessages switches to the rewrite contract when a template answer exists', () => {
@@ -60,18 +65,26 @@ test('buildGroundedMessages switches to the rewrite contract when a template ans
     templateAnswer: 'AQI is 338 (Very Poor) right now. Avoid outdoor exertion.',
   })
   const sys = msgs[0].content
-  assert.ok(sys.includes('DRAFT ANSWER'), 'rewrite contract active')
-  assert.ok(sys.includes('AQI is 338 (Very Poor) right now'), 'template embedded verbatim')
-  assert.ok(!sys.includes('EXAMPLE ANSWER'), 'fixed example replaced')
+  assert.ok(/rewrite/i.test(sys), 'rewrite contract active (short focused system)')
+  assert.ok(!sys.includes('copilot'), 'long persona prompt is NOT used on the rewrite path')
+  assert.equal(msgs[1].role, 'user')
+  assert.ok(msgs[1].content.includes('DRAFT:'), 'demonstration draft turn')
+  assert.equal(msgs[2].role, 'assistant')
+  assert.ok(msgs[2].content.length > 20, 'demonstrated rewrite present')
+  const real = msgs[msgs.length - 1].content
+  assert.ok(real.includes('DRAFT: "AQI is 338 (Very Poor) right now. Avoid outdoor exertion."'), 'template embedded verbatim')
+  assert.ok(real.trim().endsWith('REWRITE:'), 'pattern-completion cue')
 })
 
-test('buildGroundedMessages caps knowledge at 2 when facts exist and trims history to 4', () => {
+test('buildGroundedMessages caps knowledge at 2 when facts exist and trims history to 2', () => {
   const kn = ['a', 'b', 'c', 'd', 'e'].map((k) => ({ title: k, body: `body ${k}`, kind: 'knowledge' }))
   const hist = Array.from({ length: 9 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `turn ${i}` }))
   const msgs = buildGroundedMessages({ question: 'q', facts: FACTS, knowledge: kn, history: hist, lang: 'en', surface: 'web' })
-  const sys = msgs[0].content
-  assert.ok(sys.includes('body d') === false, 'knowledge capped at 2 with facts')
-  assert.equal(msgs.length, 1 + 4, 'system (question inside) + last-4 history')
+  const real = msgs[msgs.length - 1].content
+  assert.ok(real.includes('body b'), 'first knowledge chunk injected')
+  assert.ok(real.includes('body d') === false, 'knowledge capped at 2 with facts')
+  // system + demonstrated pair + last-2 history + real turn
+  assert.equal(msgs.length, 3 + 2 + 1, 'few-shot skeleton + trimmed history')
 })
 
 test('validateLocalAnswer strips debris, lead-ins and refusals', () => {
@@ -92,6 +105,20 @@ test('noInventedNumbers blocks fabricated readings and allows copied ones', () =
   assert.equal(noInventedNumbers('AQI is 338 (Very Poor) — wear N95', grounding), true)
   assert.equal(noInventedNumbers('AQI is 250 (Poor) — wear a mask', grounding), false)
   assert.equal(noInventedNumbers('Masks are advised outdoors today.', grounding), true)
+})
+
+test('adviceConsistent blocks advice flips but allows faithful rewrites', () => {
+  const unsafe = 'AQI is 338 (Very Poor) right now — outdoor plans look fine today, and everyone can join.'
+  const safe = 'Raisina Hill is at AQI 338 (Very Poor) right now — uncomfortable air for most people, and sensitive families can head indoors as usual.'
+  const negSkeleton = 'AQI is 338 (Very Poor) right now. Avoid outdoor exertion; wear N95 masks outside.'
+  const posSkeleton = 'AQI is 92 (Satisfactory) right now. Air is comfortable for most people; sensitive groups can go outdoors normally.'
+  // a copied "fine outdoors" tail on a Very Poor draft is REJECTED
+  assert.equal(adviceConsistent(unsafe, negSkeleton), false)
+  // faithful advice direction survives
+  assert.equal(adviceConsistent(safe, negSkeleton), true)
+  assert.equal(adviceConsistent('Pune sits at AQI 92 (Satisfactory) — comfortable air, sensitive groups can head outdoors as usual.', posSkeleton), true)
+  // positive skeleton answered with an indoor-lockdown reply is a flip → rejected
+  assert.equal(adviceConsistent('AQI is 92 (Satisfactory) right now — stay indoors all day with masks on.', posSkeleton), false)
 })
 
 test('groundedEnough enforces overlap + mandatory data echo', () => {

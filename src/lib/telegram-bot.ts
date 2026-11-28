@@ -32,7 +32,7 @@ import { db, ensureSchema } from './db'
 import { CITIES, categoryFor } from './aqi'
 import { buildGeocode } from './air-data-core'
 import { getAirQuality, airCacheKey } from './data-store'
-import { aiChatText, aiProviderInfo, type AiMessage } from './ai-provider'
+import { aiProviderInfo } from './ai-provider'
 import { nlpReply, nlpToolPlan, nlpToolConfirm, detectLanguage, classifyIntent } from './nlp-chat'
 import { localBrainTurn } from './local-brain'
 import { localSlmEnabled } from './local-ai'
@@ -725,22 +725,6 @@ function liveDataBlock(s: AirSnapshot): string {
 
 /* ------------------------------------------------------------ AI + NLP answers */
 
-const BOT_SYSTEM_PROMPT = `You are AERO — the air-quality copilot of AeroGuard, answering inside a Telegram chat for India's CPCB National AQI (0-500 scale).
-
-PERSONA
-- Mission-control copilot: precise, calm, action-first. Slightly warm, never robotic.
-- If the user writes Hindi or Hinglish, reply in the same Hinglish style with everyday words.
-
-GROUNDING RULES (critical)
-- Use ONLY the LIVE DATA block for numbers. Never invent readings, forecasts or causes.
-- Do NOT claim specific pollution sources (stubble burning, festivals) unless the data mentions them; general meteorology consistent with the weather data is fine.
-- If asked about another place, tell them to ask like "aqi in <place>" and you will pull it live.
-
-STYLE
-- Telegram message: 2-6 short sentences or 3-5 "- " bullets. No markdown (no **, no headings, no tables) — Telegram renders it as text.
-- Concrete advice: N95/FFP2 masks, HEPA purifiers, clean-room setup, best time windows. Indoor plants are NOT effective filters.
-- You are a health guide, NOT a doctor: serious symptoms (severe breathlessness, chest pain) mean seek medical care immediately.`
-
 /** per-chat short memory for multi-turn follow-ups (serverless-ephemeral is fine) */
 const HISTORY = new Map<string, Array<{ role: string; content: string }>>()
 const HISTORY_MAX = 10
@@ -758,21 +742,6 @@ async function answerNatural(
   if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)
 
   let reply = ''
-  if (snap) {
-    const info = aiProviderInfo()
-    if (info.provider !== 'none') {
-      const messages: AiMessage[] = [
-        { role: 'assistant', content: BOT_SYSTEM_PROMPT },
-        { role: 'assistant', content: `LIVE DATA for this conversation:\n${liveDataBlock(snap)}` },
-        ...history,
-      ]
-      try {
-        reply = (await aiChatText(messages, { temperature: 0.7, maxTokens: 1200 })).trim()
-      } catch {
-        reply = '' // fall through to NLP
-      }
-    }
-  }
   if (!reply) {
     const nlpCtx = snap ? {
       location: snap.label,
@@ -912,7 +881,9 @@ function helpText(): string {
 export function modeFromArg(arg: string): BrainMode | null {
   const a = (arg ?? '').trim().toLowerCase()
   if (/^(auto|automatic|hybrid|default|normal|dono|both)$/.test(a)) return 'auto'
-  if (/^(gemini|ai|agent|smart|google)$/.test(a)) return 'gemini'
+  // the remote agent was retired as a user-facing brain in v4.4 — gemini
+  // aliases land on Auto, which now runs the on-device SLM
+  if (/^(gemini|ai|agent|smart|google)$/.test(a)) return 'auto'
   if (/^(nlp|lite|offline|basic|fast|simple)$/.test(a)) return 'nlp'
   return null
 }
@@ -1024,7 +995,7 @@ async function replyForCommand(chat: ChatRow, raw: string, settings: Awaited<Ret
         ...describeSettings(settings),
         `Alerts: ${chat.alertsEnabled ? 'ON' : 'OFF'} · threshold AQI ${chat.threshold}${chat.locLabel ? ` · home ${chat.locLabel}` : ''}`,
         '',
-        'Switch the brain with /mode auto|gemini|nlp — Auto (default) uses the Gemini agent and falls back to the instant NLP engine; Gemini is always-AI; NLP is offline, zero-quota, instant.',
+        'Switch the brain with /mode auto|nlp — Auto (default) answers with the on-device SLM grounded in our live AQI database; NLP is the instant deterministic engine. Both are zero remote quota.',
         settings.toolsEnabled
           ? 'Everything is set — just ask: "compare Delhi and Mumbai", "set my limit to 150", "alerts off".'
           : 'Tools are OFF: I answer conversation-only right now — /tools on to re-enable live fetches and settings writes.',
@@ -1037,22 +1008,21 @@ async function replyForCommand(chat: ChatRow, raw: string, settings: Awaited<Ret
         return [
           `Current brain mode: ${settings.brainMode.toUpperCase()}.`,
           '',
-          'auto — Gemini agent answers, NLP engine takes over on quota/provider dips (recommended)',
-          'gemini — always the AI agent (tool-using live fetches + settings writes)',
-          'nlp — always the offline NLP engine: zero quota, instant, still runs tools',
+          'auto — the on-device SLM answers, grounded in our live AQI database via RAG (recommended, zero remote quota)',
+          'nlp — always the deterministic NLP engine: instant, still runs tools',
           '',
-          'Switch: "/mode gemini", "/mode nlp", "/mode auto".',
+          'Switch: "/mode auto" or "/mode nlp". (Gemini was retired in v4.4 — Auto runs the on-device SLM now.)',
         ].join('\n')
       }
       const mode = modeFromArg(arg)
-      if (!mode) return 'Pick one: "/mode auto", "/mode gemini" or "/mode nlp".'
+      if (!mode) return 'Pick one: "/mode auto", "/mode nlp".'
+      const retiredAsk = /^(gemini|ai|agent|smart|google)$/i.test(arg.trim())
       const saved = await saveAgentSettings(subject, { brainMode: mode })
-      const note =
-        mode === 'auto'
-          ? 'Gemini agent when healthy, NLP engine when quota or providers dip.'
-          : mode === 'gemini'
-            ? 'Always the AI agent — live fetches and settings writes included.'
-            : 'Offline engine — zero quota, instant answers, tools still work.'
+      const note = retiredAsk
+        ? 'Gemini was retired as an answering brain in v4.4 — Auto now runs the on-device SLM (≤150 MB, zero remote quota) grounded in our own live data.'
+        : mode === 'auto'
+          ? 'The on-device SLM answers, grounded in our live AQI database via RAG — zero remote quota, tools included.'
+          : 'Deterministic engine — instant answers, tools still work.'
       return `Brain mode set to ${mode.toUpperCase()}${saved.persisted ? '' : ' (not saved to the database — retry shortly)'}. ${note}`
     }
     case '/tools': {
@@ -1130,16 +1100,20 @@ export async function replyForUpdate(update: TelegramUpdate): Promise<{ chatId: 
       reply = 'I could not save that setting just now (the database blinked). Please try the same command again in a few seconds.'
     }
   } else {
-    // ---- hybrid routing under the user's control plane ----
-    // auto (default): simple asks stay on the instant deterministic fast-path
-    // (<200 ms, zero quota); comparisons, forecasts, open questions and
-    // settings changes go to the AERO AGENT — the tool-using loop.
-    // gemini: everything goes to the agent. nlp: everything stays on the
-    // quota-free fast-path (the NLP engine still runs agent tools through the
-    // deterministic bridge below). With tools disabled, write-action and
-    // fetch-heavy asks stay on the fast-path where the honest NLP answer
-    // explains the limit instead of a tool-less agent guessing.
-    if (routeTelegram(text, settings.brainMode, settings.toolsEnabled) === 'agent') {
+    // ---- routing under the user's control plane (v4.4: the on-device SLM
+    // is the brain) ----
+    // auto (default): every non-command message falls through to the fast
+    // pipeline below — deterministic intents answer instantly (<200 ms), and
+    // open-ended asks go to the on-device SLM tier (grounded by RAG over our
+    // own database, verified, zero remote quota). nlp: everything stays on
+    // the deterministic fast-path. The legacy remote agent below is reached
+    // ONLY when the operator disabled the SLM tier via env (AERO_LOCAL_SLM=off)
+    // and a provider is configured — never by a user mode.
+    if (
+      !localSlmEnabled() &&
+      aiProviderInfo().provider !== 'none' &&
+      routeTelegram(text, settings.brainMode, settings.toolsEnabled) === 'agent'
+    ) {
       try {
         const subject = telegramSubject(chat)
         const mem = await loadAgentMemory(subject)

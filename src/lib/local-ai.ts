@@ -77,22 +77,73 @@ const SYSTEM_RULES = [
   'Write 2-3 short plain-text sentences (no markdown, no lists, no emojis), mirroring the example pattern.',
 ].join(' ')
 
+/** Short, focused system line for the skeleton-rewrite path — measured to be
+ *  the only configuration a 135M model keeps on-pattern (a long persona
+ *  prompt derails it into meta-text about "rewriting"). */
+const REWRITE_RULES = 'You rewrite air-quality drafts in a friendly tone, keeping every number exactly.'
+
 const EXAMPLE_FACTS = ['Current AQI (CPCB): 92', 'category "Satisfactory"', 'Dominant pollutant: PM10']
 const EXAMPLE_ANSWER = 'AQI is 92 (Satisfactory) right now. Air is comfortable for most people; sensitive groups can go outdoors normally. Cleanest window: see the dashboard.'
+/** Worked draft→rewrite pair: teaches the 135M model the STYLE transformation
+ *  (numbers survive, tone changes, nothing new is invented) instead of
+ *  describing it — small models copy patterns, they do not follow rules.
+ *  CRITICAL: the example rewrite PRESERVES the draft's advice semantics — a
+ *  pattern-copied tail must never flip "safe" into "unsafe" for poor air. */
+const EXAMPLE_DRAFT = 'AQI is 92 (Satisfactory) right now in Pune. Air is comfortable for most people; sensitive groups can go outdoors normally.'
+const EXAMPLE_REWRITE = 'Pune sits at AQI 92 (Satisfactory) right now — comfortable air for most people, and sensitive groups can head outdoors as usual.'
+
+/**
+ * Pure + tested: the SAFETY guard for the rewrite path. The gate already
+ * forces numbers + category into the answer; this clause forces the ADVICE
+ * direction to survive the rewrite: when the skeleton is advisory-negative
+ * (avoid/indoors/masks...), the answer must carry at least one of those
+ * keywords, and vice versa. Blocks "AQI 338 — outdoor plans look fine!".
+ */
+export function adviceConsistent(answer: string, skeleton: string): boolean {
+  const a = (answer ?? '').toLowerCase()
+  const s = (skeleton ?? '').toLowerCase()
+  const NEG = ['avoid', 'indoors', 'indoor', 'n95', 'mask', 'exertion', 'limit', 'shorten', 'reduce', 'stay inside', 'keep', 'purifier', 'minimise', 'minimize']
+  const POS = ['comfortable', 'enjoy', 'fine', 'clean', 'normal', 'outdoor', 'good', 'moderate']
+  const negSkeleton = NEG.some((k) => s.includes(k))
+  const posSkeleton = POS.some((k) => s.includes(k))
+  if (negSkeleton && !NEG.some((k) => a.includes(k))) return false
+  if (posSkeleton && !POS.some((k) => a.includes(k))) return false
+  return true
+}
 
 /**
  * Pure + tested: builds the chat messages for the grounded SLM turn.
  *
- * A 135M model cannot follow abstract negative instructions — it COPIES
- * patterns. So the prompt is a fill-in template: a worked example with
- * DIFFERENT numbers teaches the shape, the FACTS block carries today's real
- * values, and the instruction says to reuse the structure with the new facts.
+ * A 135M model cannot follow instructions — it continues PATTERNS. So the
+ * prompt is true few-shot through chat turns: one demonstrated DRAFT→REWRITE
+ * (or FACTS→ANSWER) pair, then the real input as the next user turn for the
+ * model to complete. The verified skeleton carries all numbers; the model
+ * only changes the wording.
  */
 export function buildGroundedMessages(input: GroundedPromptInput): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
-  const parts: string[] = [SYSTEM_RULES]
-  if (input.lang === 'hinglish') parts.push('The user writes Hindi/Hinglish — reply in the same mix (Latin script).')
+  type Msg = { role: 'system' | 'user' | 'assistant'; content: string }
+  const msgs: Msg[] = [{ role: 'system', content: SYSTEM_RULES }]
+
+  if (input.templateAnswer) {
+    // ---- skeleton-rewrite path: pure DRAFT→REWRITE pattern completion.
+    // Dialogue history is deliberately dropped here — the pattern and the
+    // numbers ARE the context; extra turns only pull the model off-pattern.
+    // (Config F measured best: short system line + one demonstrated pair.)
+    const tail = input.lang === 'hinglish' ? ' (reply in Hinglish, Latin script)' : ''
+    msgs[0] = { role: 'system', content: REWRITE_RULES }
+    msgs.push({ role: 'user', content: `DRAFT: "${EXAMPLE_DRAFT}"\nREWRITE:` })
+    msgs.push({ role: 'assistant', content: EXAMPLE_REWRITE })
+    msgs.push({ role: 'user', content: `DRAFT: "${input.templateAnswer}"\nREWRITE:${tail}` })
+    return msgs
+  }
+
+  // ---- knowledge/FACTS path: demonstrated FACTS→QUESTION→ANSWER turn
+  const demoFacts = EXAMPLE_FACTS.map((f) => `- ${f}`).join('\n')
+  msgs.push({ role: 'user', content: `FACTS:\n${demoFacts}\nQUESTION: Can we plan a picnic this weekend?\nANSWER:` })
+  msgs.push({ role: 'assistant', content: EXAMPLE_ANSWER })
+  const parts: string[] = []
   const factLines = input.facts.filter((f) => f && f.trim()).map((f) => `- ${f.trim()}`)
-  if (factLines.length) parts.push(`FACTS (the only numbers you may use):\n${factLines.join('\n')}`)
+  if (factLines.length) parts.push(`FACTS:\n${factLines.join('\n')}`)
   if (input.familyNote?.trim()) parts.push(`USER CONTEXT: ${input.familyNote.trim()}`)
   const kn = input.knowledge.slice(0, input.facts.length ? 2 : 4)
   if (kn.length) {
@@ -101,21 +152,16 @@ export function buildGroundedMessages(input: GroundedPromptInput): Array<{ role:
         kn.map((k) => `- (${k.kind}) ${k.title ? `${k.title}: ` : ''}${k.body}`).join('\n'),
     )
   }
-  parts.push(
-    input.templateAnswer
-      ? `DRAFT ANSWER (factually exact — rewrite it in a natural, friendly way; keep EVERY number and category word EXACTLY as written, 2-3 sentences):\n"${input.templateAnswer}"\n\nQUESTION it answers: ${input.question}`
-      : `EXAMPLE ANSWER (for DIFFERENT facts: ${EXAMPLE_FACTS.join(', ')}):\n"${EXAMPLE_ANSWER}"\n\n` +
-          `Now write the answer for the QUESTION using ONLY the FACTS above — same pattern, real numbers, 2-3 sentences:\n` +
-          `QUESTION: ${input.question}`,
-  )
-  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-    { role: 'system', content: parts.join('\n\n') },
-  ]
-  // last 4 turns of real history keep follow-ups coherent without bloating TTFT
-  for (const m of input.history.slice(-4)) {
-    if (m?.content?.trim()) messages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content.slice(0, 400) })
+  let real = parts.join('\n\n')
+  if (real) real += '\n\n'
+  real += `QUESTION: ${input.question}\nANSWER:`
+  if (input.lang === 'hinglish') real += ' (reply in Hinglish, Latin script)'
+  // last 2 turns of real history keep follow-ups coherent without bloating TTFT
+  for (const m of input.history.slice(-2)) {
+    if (m?.content?.trim()) msgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content.slice(0, 400) })
   }
-  return messages
+  msgs.push({ role: 'user', content: real })
+  return msgs
 }
 
 /**
@@ -343,7 +389,10 @@ export async function generateLocal(
     const genOpts: Record<string, unknown> = {
       max_new_tokens: Math.min(opts.maxNewTokens ?? SLM_MAX_NEW_TOKENS, SLM_MAX_NEW_TOKENS),
       do_sample: false,
-      repetition_penalty: 1.15,
+      // NO repetition_penalty here: transformers.js applies it to PROMPT
+      // tokens as well, which actively fights the few-shot pattern copying
+      // the grounded rewrite depends on (measured: penalty 1.15 derails the
+      // 135M model into hallucinated meta-text; plain greedy stays on-pattern).
       streamer,
     }
     if (stopping) {

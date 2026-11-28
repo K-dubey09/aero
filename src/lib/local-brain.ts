@@ -27,6 +27,7 @@ import {
   buildGroundedMessages,
   validateLocalAnswer,
   groundedEnough,
+  adviceConsistent,
 } from './local-ai'
 import { adviceForCategory } from './rag-core'
 import { ragRetrieve, type RagHit } from './rag'
@@ -186,14 +187,14 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
       const parsed = parseFacts(facts)
       const grounding = facts.join(' ') + ' ' + rag.map((h) => h.body).join(' ')
       const gen = await generateLocal(messages, {
-        maxNewTokens: opts.surface === 'telegram' ? 90 : 120,
+        maxNewTokens: opts.surface === 'telegram' ? 70 : 90,
         deadlineMs: opts.budgetMs,
       })
       const text = validateLocalAnswer(gen.text)
-      if (text && groundedEnough(text, grounding, { aqi: parsed.aqi, category: parsed.category })) {
+      if (text && groundedEnough(text, grounding, { aqi: parsed.aqi, category: parsed.category }) && adviceConsistent(text, skeleton)) {
         return {
           text,
-          model: 'AERO Local (SmolLM2-135M · q8 · on-device)',
+          model: 'AERO Local (SmolLM2-135M · q8)',
           toolUsed,
           ragCount: rag.length,
           tokens: gen.tokens,
@@ -230,7 +231,7 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
       if (text && groundedEnough(text, grounding)) {
         return {
           text,
-          model: 'AERO Local (SmolLM2-135M · q8 · on-device)',
+          model: 'AERO Local (SmolLM2-135M · q8)',
           toolUsed,
           ragCount: rag.length,
           tokens: gen.tokens,

@@ -3,6 +3,7 @@ import { aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
 import { quotaStats } from '@/lib/ai-quota'
 import { cacheStats } from '@/lib/ai-cache'
 import { kvStats } from '@/lib/kv-cache'
+import { localAiStatus } from '@/lib/local-ai'
 
 export const dynamic = 'force-dynamic'
 
@@ -10,6 +11,7 @@ export const dynamic = 'force-dynamic'
  * AI subsystem diagnostics — no secrets, no model calls.
  * Useful to verify (without opening server logs):
  *  - which provider is configured and which model negotiated
+ *  - the on-device SLM tier state (model id, loaded?, queue depth)
  *  - whether Google's region block / a quota cooldown is currently active
  *  - how much traffic the governor has throttled vs served
  *  - backend cache state (memory tier + persistent SQLite tier)
@@ -38,6 +40,7 @@ export async function GET() {
       },
       cache: cacheStats(),
       dataCache: kvStats(),
+      local: localAiStatus(),
       hints: {
         regionBlocked:
           quota.regionBlockedSec > 0

@@ -28,17 +28,44 @@ National AQI (0–500)** scale everywhere, explains the air in plain English,
 Hindi and Hinglish, protects sensitive family members one by one, and warns
 you on Telegram **before** the air crosses your personal limit.
 
+## What's new in v4.4 — the on-device SLM is THE answering brain (Gemini retired from the reply path)
+
+Every conversational reply on **web chat and Telegram** is now composed by the
+≤150 MB on-device SLM tier — no remote AI is called on any user-facing path:
+
+- **SLM-first routing.** `auto` (the default and only recommended mode) answers
+  like this: the deterministic harness first (unambiguous settings writes and
+  30+ intents, <200 ms), then the on-device SLM for everything open-ended —
+  grounded by RAG over our own live AQI database, tool-assisted for named
+  places, and released ONLY after the grounding gate passes. The legacy
+  Gemini agent is no longer reachable from any brain mode; stored `gemini`
+  settings migrate to `auto`, and the remote chain only serves an operator
+  who explicitly sets `AERO_LOCAL_SLM=off`.
+- **Measured few-shot prompting.** A 135M model copies patterns, it does not
+  follow instructions — so the prompt is a demonstrated DRAFT→REWRITE turn
+  pair over the verified skeleton (numbers copied by construction), greedy
+  decoding, and NO repetition penalty (it penalised prompt tokens and derailed
+  the pattern). Warm TTFT ≈ 0.5-0.8 s, ~6-11 tok/s on one vCPU.
+- **A new safety clause — advice consistency.** The grounding gate gained
+  `adviceConsistent`: a rewrite may only ship when the advice DIRECTION of the
+  skeleton survives (a "Very Poor" draft can never become "outdoor plans look
+  fine", and vice versa). Numbers, category and advice are all verified before
+  release; anything unverifiable falls to the deterministic composer.
+- **Diagnostics.** `/health` and `/api/ai-status` now expose the local tier
+  state (model id, loaded, queue depth) so the on-device brain is observable
+  in production.
+
 ## What's new in v4.3 — AERO Local: a ≤150 MB on-device brain (SLM + RAG, zero quota)
 
-The copilot no longer needs a provider key to GENERATE language. Two ONNX
-models are downloaded at runtime from the HF CDN (never committed, never
-bundled — the repo stays small) and give AERO an offline generative tier on
-both web chat and Telegram:
+Two ONNX models are downloaded at runtime from the HF CDN (never committed,
+never bundled — the repo stays small) and give AERO a fully offline generative
+tier on both web chat and Telegram:
 
 - **The SLM** — SmolLM2-135M-Instruct, int8 ONNX (~135 MB), CPU inference.
-  It answers open-ended questions the deterministic engine does not cover,
-  and fills in whenever the remote brain is missing, cooling down or out of
-  quota. Warm time-to-first-visible-answer ≈ 0.5-0.7 s, ~10 tok/s.
+  It composes the final reply for open-ended questions: the deterministic
+  engine answers instantly when an intent matches, and the SLM rewrites the
+  verified skeleton into natural language otherwise. Warm
+  time-to-first-visible-answer ≈ 0.5-0.8 s, ~6-11 tok/s.
 - **RAG over our own database** — a retrieval-tuned BGE-small embedder
   (~33 MB) indexes past AI answers, fresh AQI summaries and 8 seeded CPCB/WHO
   knowledge chunks. Embeddings run ONLY when data changes (new answers,
@@ -47,16 +74,29 @@ both web chat and Telegram:
 - **Verification before release** — a 135M model cannot be trusted raw, so
   every generated answer must survive a grounding gate (no invented numbers,
   ≥30% wording overlap with our own data, AQI + category echoed when the
-  facts carry them) and is released only after verification. When the gate
-  fails, a deterministic skeleton built from the same facts answers instead —
-  the tier cannot hallucinate its way past the checks, and it never answers
-  worse than the NLP engine.
+  facts carry them, advice direction preserved) and is released only after
+  verification. When the gate fails, a deterministic skeleton built from the
+  same facts answers instead — the tier cannot hallucinate its way past the
+  checks, and it never answers worse than the NLP engine.
 - **Still agentic** — the tier reuses the SAME harness: a named place pulls a
   live snapshot through the agent's own `get_air_snapshot` executor, and
   settings writes stay on the deterministic tool bridge.
 
 `AERO_LOCAL_SLM=auto|on|off` and `AERO_RAG=on|off` (plus tuning knobs) are in
 [`.env.example`](.env.example); the full design is in [`docs/agent.md`](docs/agent.md).
+
+### Choose your brain (web chat settings row ⇄ `/mode` on Telegram)
+
+Every user picks how AERO answers — the choice is stored per chat/account in
+Turso (`src/lib/user-settings.ts`) and **syncs across both surfaces**:
+
+| Mode | What happens | Where to set it |
+|---|---|---|
+| **auto** (default) | The on-device SLM answers, grounded in our live AQI database via RAG — zero remote quota; deterministic intents stay instant | gear icon in the chat panel · `/mode auto` |
+| **nlp** | ALWAYS the deterministic NLP engine — zero quota, instant, still runs agent tools; the SLM stands down | gear icon · `/mode nlp` |
+
+The retired `gemini` mode is accepted for compatibility and stored as `auto`
+(it can no longer steer any reply to a remote model).
 
 ## How the numbers stay accurate
 
@@ -106,27 +146,18 @@ chat and the Telegram bot — one loop, two mouths:
   store — follow-ups survive cold starts and redeploys (the old in-process
   history silently forgot everything on a serverless recycle). `/reset` clears
   it on demand.
-- **Hybrid Telegram routing**: simple asks ("aqi", "mask?", "hi") stay on the
-  deterministic fast-path in <200 ms with zero quota; comparisons, forecasts,
-  multi-place asks and settings changes go to the agent. The legacy NLP
-  pipeline remains the fallback when the provider is down — the bot degrades,
-  never dies.
+- **Hybrid Telegram routing (v4.4)**: simple asks ("aqi", "mask?", "hi") stay
+  on the deterministic fast-path in <200 ms with zero quota; everything
+  open-ended goes to the on-device SLM tier (RAG-grounded, verified). The
+  legacy remote agent only serves when the operator sets `AERO_LOCAL_SLM=off`
+  — the bot degrades, never dies.
 - **Zero new APIs**: every tool wraps the engines the dashboard already uses
   (`air-data-core`, `data-store`, Prisma). OpenAI-compatible providers without
-  function-calling degrade gracefully to context-only answers.
+  function-calling degrade gracefully to context-only answers — and serve
+  only in the operator-off configuration (`AERO_LOCAL_SLM=off`); user-facing
+  replies always come from the on-device tier.
 
-### Choose your brain (web chat settings row ⇄ `/mode` on Telegram)
-
-Every user picks how AERO answers — the choice is stored per chat/account in
-Turso (`src/lib/user-settings.ts`) and **syncs across both surfaces**:
-
-| Mode | What happens | Where to set it |
-|---|---|---|
-| **auto** (default) | The Gemini agent answers while quota/providers are healthy; AERO Lite (NLP) takes over instantly on any dip | gear icon in the chat panel · `/mode auto` |
-| **gemini** | ALWAYS the AI agent — tool-using live fetches + settings writes | gear icon · `/mode gemini` |
-| **nlp** | ALWAYS the offline NLP engine — zero quota, instant, still runs agent tools deterministically | gear icon · `/mode nlp` |
-
-A second switch, **agent tools** (`/tools on|off`), locks the agent to pure
+A second switch, **agent tools** (`/tools on|off`), locks AERO to pure
 conversation (no live fetches, no writes) without touching app features like
 `/threshold` or the bell menu.
 
@@ -146,7 +177,7 @@ English and Hinglish.
 
 `/aqi [place]` · `/forecast [place]` · `/alerts on\|off` · `/threshold <n>` ·
 `/location <place>` · `/digest` · **`/settings`** (full status card) ·
-**`/mode auto\|gemini\|nlp`** · **`/tools on\|off`** · **`/reset`** · `/help` —
+**`/mode auto\|nlp`** · **`/tools on\|off`** · **`/reset`** · `/help` —
 plus plain language for everything ("compare Delhi and Mumbai", "bacche bahar
 khel sakte hain?").
 
@@ -161,12 +192,12 @@ and Hinglish all work.
 | **Station-first CPCB AQI** | Ground monitors override the model grid; the 0–500 scale is never exceeded |
 | **AERO on Telegram** | Full assistant in English, Hindi and Hinglish — /start, /settings, /mode, /tools, honest errors, never fake data |
 | **AERO is an agent** | The same copilot calls real tools: fetches ANY Indian place's live data, compares cities, reads family profiles, and applies settings changes — then answers grounded in what it fetched |
-| **Agent control plane** | Pick the brain per chat/account: Auto (agent + NLP fallback), Gemini-always, or NLP-always; toggle tool access; `/reset` memory — synced web ⇄ Telegram |
+| **Agent control plane** | Pick the brain per chat/account: Auto (on-device SLM, recommended) or NLP (deterministic); toggle tool access; `/reset` memory — synced web ⇄ Telegram |
 | **Agentic NLP fallback** | The offline engine answers 30+ intents instantly and executes real settings writes with zero quota |
 | **AERO Local (≤150 MB brain)** | On-device SmolLM2 + BGE-RAG: grounded generative answers with zero AI quota, verified before release, runtime-downloaded models — the repo ships no weights |
 | **Predictive alerts** | Hourly scheduler watches your home, warns ~2 hours before a predicted crossing, and sends a Sunday weekly report |
 | **Bidirectional sync** | Connect the chat from the web app (bell icon → Telegram assistant); alert settings edit from either side |
-| **AI briefings & insights** | Gemini Flash family, auto-negotiated per key, cached and quota-aware, deterministic fallbacks |
+| **AI briefings & insights** | Deterministic grounded composers with SLM polish, cached and quota-free — no remote key required |
 | **Family health shield** | Per-member risk from age, conditions and outdoor hours; exposure in cigarette-equivalents |
 | **DB-mediated serving** | Air data is stored in Turso and served from there — users never wait on upstream APIs |
 | **Voice assistant** | Speech-to-text through the same AI layer |
@@ -252,7 +283,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 299 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core…) |
+| `npm test` | 300 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint |
@@ -293,7 +324,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **299 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **300 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
   local SLM prompt/validation/grounding gates, the RAG core (ranking, purge,
   dedupe), the scheduler cooldowns, quota classification, cache behaviour and
@@ -350,11 +381,12 @@ visible in the UI or API rather than hidden:
 7. **Single-tenant scheduler.** The built-in cron jobs assume one deployment
    per database; `CRON_SECRET` gates the endpoints so only the operator's
    pinger can trigger work.
-8. **Small-model honesty.** The on-device SLM (≤150 MB) is used only as a
-   verified REWRITE of deterministic, fact-built answers — it is never asked
-   to reason freely, its output must repeat the real numbers, and the
-   deterministic skeleton answers whenever verification fails. Family
-   profiles are never embedded (privacy stays encrypted at rest).
+8. **Small-model honesty.** The on-device SLM (≤150 MB) writes every chat
+   reply as a verified REWRITE of deterministic, fact-built answers — it is
+   never asked to reason freely, its output must repeat the real numbers AND
+   preserve the advice direction (`adviceConsistent`), and the deterministic
+   skeleton answers whenever verification fails. Family profiles are never
+   embedded (privacy stays encrypted at rest).
 
 ## Attribution & data sources
 

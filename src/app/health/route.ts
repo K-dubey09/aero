@@ -1,6 +1,7 @@
 import { NextResponse, after } from 'next/server'
 import { db, ensureSchema, dbTargetInfo } from '@/lib/db'
 import { aiProviderInfo } from '@/lib/ai-provider'
+import { localAiStatus } from '@/lib/local-ai'
 import { stationEnabled } from '@/lib/air-station'
 import { probeCpcbFeed, getCpcbFeed } from '@/lib/cpcb-server'
 import { istLabel, maybeTick, schedulerSnapshot, TICK_MIN_GAP_MS } from '@/lib/scheduler'
@@ -9,7 +10,7 @@ import { telegramStatus, ensureTelegramWebhook } from '@/lib/telegram-bot'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-const APP_VERSION = '3.9.2'
+const APP_VERSION = '4.4.0'
 
 /** Write probe — proves persistence END TO END: a real upsert + delete on the
  *  resolved store. A read-only or wrong-target database (e.g. a stray file DB)
@@ -126,6 +127,7 @@ export async function GET() {
       model: info.model,
       live: info.live,
     },
+    local: localAiStatus(),
     cpcb: {
       // official data.gov.in CPCB CAAQMS feed — the keyless primary ground-truth source
       feed: cpcbProbe.ok ? 'ok' : 'unreachable',

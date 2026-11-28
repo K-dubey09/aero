@@ -13,7 +13,7 @@ import type { AirQualityData } from '@/lib/airq-types'
 
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
 
-type BrainMode = 'auto' | 'gemini' | 'nlp'
+type BrainMode = 'auto' | 'nlp'
 
 interface Props {
   open: boolean
@@ -31,16 +31,15 @@ const QUICK_PROMPTS = [
 ]
 
 const BRAIN_OPTIONS: Array<{ id: BrainMode; label: string; hint: string }> = [
-  { id: 'auto', label: 'Auto', hint: 'Agent + NLP fallback' },
-  { id: 'gemini', label: 'Gemini', hint: 'Always AI agent' },
-  { id: 'nlp', label: 'NLP', hint: 'Offline, no quota' },
+  { id: 'auto', label: 'AERO Local', hint: 'On-device SLM · zero quota' },
+  { id: 'nlp', label: 'NLP', hint: 'Instant deterministic' },
 ]
 
 interface StreamMeta {
   provider?: string
   model?: string
   live?: boolean
-  engine?: 'agent' | 'nlp'
+  engine?: 'agent' | 'nlp' | 'local-slm'
   mode?: string
   tools?: boolean
 }
@@ -88,7 +87,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
       .then((r) => (r.ok ? r.json() : null))
       .then((j: { brainMode?: BrainMode; toolsEnabled?: boolean } | null) => {
         if (!alive || !j) return
-        if (j.brainMode === 'auto' || j.brainMode === 'gemini' || j.brainMode === 'nlp') setBrainMode(j.brainMode)
+        if (j.brainMode === 'auto' || j.brainMode === 'nlp') setBrainMode(j.brainMode)
         if (typeof j.toolsEnabled === 'boolean') setToolsEnabled(j.toolsEnabled)
         setSettingsLoaded(true)
       })
@@ -392,7 +391,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   /* ---------------- render ---------------- */
 
   const nlpAnswering = engine === 'nlp'
-  const agentAnswering = engine === 'agent' && meta?.model
+  const agentAnswering = (engine === 'agent' || engine === 'local-slm') && meta?.model
   const modeChip = meta?.mode ? meta.mode.toUpperCase() : null
 
   return (
@@ -405,8 +404,8 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
             </span>
             Ask AERO
             {agentAnswering && (
-              <Badge variant="outline" className="ml-1 text-[10px] font-normal text-muted-foreground capitalize" title="Live AI agent answering (tool-using)">
-                {meta?.provider === 'gemini' ? 'Agent' : meta?.provider} · {meta?.model}
+              <Badge variant="outline" className="ml-1 text-[10px] font-normal text-muted-foreground capitalize" title={engine === 'local-slm' ? 'On-device SLM answering (grounded in our live database)' : 'Live AI agent answering (tool-using)'}>
+                {engine === 'local-slm' ? 'On-device' : meta?.provider === 'gemini' ? 'Agent' : meta?.provider} · {meta?.model}
               </Badge>
             )}
             {nlpAnswering && (
@@ -472,9 +471,9 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
                   )
                 })}
               </div>
-              {brainMode === 'gemini' && (
+              {brainMode === 'auto' && (
                 <p className="mt-1.5 text-[10px] leading-snug text-muted-foreground">
-                  Always the AI agent — live fetches and settings writes. Falls back to NLP with an honest note if Gemini is unreachable.
+                  Answers come from the on-device SLM (SmolLM2, ~135 MB, downloaded once at runtime) grounded in the live AQI database through RAG — no remote AI, no quota.
                 </p>
               )}
               {brainMode === 'nlp' && (

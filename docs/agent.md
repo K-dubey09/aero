@@ -11,7 +11,7 @@ thinks and what it may touch. This document maps the moving parts.
                                       │
                     ┌─────────────────▼──────────────────┐
                     │  CONTROL PLANE (user-settings.ts)  │
-                    │  brainMode: auto | gemini | nlp    │
+                    │  brainMode: auto | nlp             │
                     │  toolsEnabled: boolean             │
                     │  KV: agent:settings:<kind>:<id>    │  ← Turso, survives cold starts
                     └─────────────────┬──────────────────┘
@@ -47,9 +47,11 @@ thinks and what it may touch. This document maps the moving parts.
 Two knobs per subject (web account/IP id, or Telegram chat), stored in the
 DataCache KV table so they survive serverless recycles and redeploys:
 
-- **brainMode** — `auto` (default): the Gemini agent answers while quota and
-  providers are healthy, and AERO Lite takes over instantly on any dip;
-  `gemini`: always the AI agent; `nlp`: always the offline engine.
+- **brainMode** — `auto` (default): the ON-DEVICE SLM answers — the
+  deterministic harness takes instant intents, the SLM composes everything
+  open-ended (RAG-grounded, verified); `nlp`: always the offline engine (the
+  SLM stands down). The retired `gemini` value migrates to `auto` on load and
+  is rejected on write — no surface can steer a reply to a remote model.
 - **toolsEnabled** — when false the agent runs WITHOUT tool declarations (pure
   conversation) and the NLP tool bridge stands down. App features (`/aqi`,
   `/threshold`, the bell menu) are unaffected.
@@ -117,9 +119,11 @@ weight: two ONNX models downloaded from the HF CDN on first use and cached in
   BGE s2p query prefix; retrieval runs cosine in JS over the app's own
   database (hundreds of rows — no vector service needed).
 
-**When it answers:** a question the deterministic engine classifies as
-`off_topic` (or a true NLP miss), a missing provider, quota cooldown, or a
-provider outage — on BOTH the web chat and Telegram, still at zero quota.
+**When it answers (v4.4): EVERY open-ended turn on BOTH surfaces.** In
+`auto` (the default) the deterministic harness answers instant intents and the
+SLM composes the rest — a missing provider or quota cooldown no longer change
+anything. The remote agent chain only serves when the operator sets
+`AERO_LOCAL_SLM=off`.
 
 **The pipeline** (`localBrainTurn`):
 1. harness tool assist — a named place pulls a live snapshot through the SAME
@@ -127,12 +131,16 @@ provider outage — on BOTH the web chat and Telegram, still at zero quota.
 2. RAG retrieval — top-k over our own store: past AI answers, fresh AQI
    summaries, and 8 seeded static knowledge chunks (CPCB scale, WHO 2021,
    masks, PM2.5, indoor tips, timing, ozone, sources);
-3. SLM composition — the model REWRITES a verified skeleton (a template
-   contract with a worked example; a 135M model copies patterns, it does not
+3. SLM composition — the model REWRITES a verified skeleton (a measured
+   few-shot contract: short system line + one demonstrated DRAFT→REWRITE turn
+   pair, greedy decoding, NO repetition penalty — it penalised prompt tokens
+   and derailed the pattern copy; a 135M model copies patterns, it does not
    reason);
 4. verification gate — the generated text ships only if every 3+ digit number
-   exists in the grounding text, ≥30% of its 4+ letter words are grounded and
-   the AQI + category are repeated when the facts carry them. Answers are
+   exists in the grounding text, ≥30% of its 4+ letter words are grounded, the
+   AQI + category are repeated when the facts carry them, AND the advice
+   direction of the skeleton survives (`adviceConsistent`: a "Very Poor" draft
+   can never be rewritten into "outdoor plans look fine"). Answers are
    buffered, never streamed to the user before the gate;
 5. skeleton floor — when the SLM is busy, unavailable or fails the gate, a
    deterministic composer built from the same facts answers. The tier cannot
@@ -157,20 +165,22 @@ dedupe → embed → retrieve against a throwaway DB).
 
 `replyForUpdate()` pipeline: dedupe → chat state → control-plane load →
 commands (`/settings`, `/mode`, `/tools`, `/reset` added in v4.2) →
-mode-aware hybrid routing → agent turn (durable memory) → NLP tool bridge →
-legacy fast pipeline (snapshot-grounded NLP, opportunistic AI). Proactive
+mode-aware routing (the legacy remote agent only when the operator disables
+the SLM) → NLP tool bridge → fast pipeline: deterministic intents instantly,
+then the on-device SLM for open-ended asks (14 s Telegram budget). Proactive
 alerting (threshold breach, predictive crossing, Sunday digest) is unchanged
 and stays outside the control plane.
 
 ## Web chat (`src/components/airq/chat-panel.tsx`)
 
-The header's gear icon opens the control row: a 3-segment brain selector
-(Auto / Gemini / NLP with one-line hints) and the agent-tools switch — both
+The header's gear icon opens the control row: a 2-segment brain selector
+(AERO Local / NLP with one-line hints) and the agent-tools switch — both
 persisted through `/api/settings` and mirrored on Telegram immediately. The
 engine chip shows what actually answered (Agent + model name, or AERO Lite
 (NLP) + tool badge) and the tools executed during the turn; the SSE meta/done
-events carry `engine`, `mode`, `tools`, `hops` and the tool list so the chip
-corrects itself after the answer completes. Quick prompts include agent-grade
+events carry `engine` (`local-slm` or `nlp`), `mode`, `tools` and the tool
+list so the chip corrects itself after the answer completes. Quick prompts
+include agent-grade
 asks (compare cities, crossing prediction, threshold write) so the agentic
 features are discoverable in one tap.
 
