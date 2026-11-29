@@ -10,10 +10,24 @@ const LOCAL_AI_INCLUDES = [
   "./node_modules/@huggingface/transformers/**/*",
   "./node_modules/onnxruntime-node/dist/**/*",
   "./node_modules/onnxruntime-node/package.json",
-  // onnxruntime-node's native dir name varies by version (napi-v3 → napi-v6
-  // since transformers.js v4); include every variant we may ship against.
-  "./node_modules/onnxruntime-node/bin/napi-v3/linux/x64/**/*",
-  "./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**/*",
+  // The onnxruntime native dir carries CUDA (272 MB) and TensorRT providers a
+  // CPU serverless function can never use — tracing the whole dir would blow
+  // the 250 MB lambda limit. Trace exactly what inference dlopens: the shared
+  // library, the NAPI binding and the tiny shared-provider stub. The dir
+  // prefix varies by onnxruntime version (napi-v3 → napi-v6); list both.
+  "./node_modules/onnxruntime-node/bin/napi-v3/linux/x64/libonnxruntime.so.1",
+  "./node_modules/onnxruntime-node/bin/napi-v3/linux/x64/onnxruntime_binding.node",
+  "./node_modules/onnxruntime-node/bin/napi-v3/linux/x64/libonnxruntime_providers_shared.so",
+  "./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1",
+  "./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/onnxruntime_binding.node",
+  "./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime_providers_shared.so",
+  // The AI runtime's own deps are loaded dynamically, so the tracer captures
+  // only HALF of some packages (onnxruntime-common traced esm but not cjs).
+  // Force the full trees in — small packages, correctness over kilobytes.
+  "./node_modules/onnxruntime-common/dist/**/*",
+  "./node_modules/@huggingface/jinja/**/*",
+  "./node_modules/@huggingface/tokenizers/**/*",
+  "./node_modules/sharp/**/*",
 ];
 
 const nextConfig: NextConfig = {

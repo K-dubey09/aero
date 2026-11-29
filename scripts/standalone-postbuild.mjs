@@ -54,10 +54,24 @@ try {
   if (napiDir) {
     const ortSrc = path.join(ortBin, napiDir, process.platform, process.arch)
     const ortDest = path.join(dest, 'node_modules', 'onnxruntime-node', 'bin', napiDir, process.platform, process.arch)
+    // copy ONLY what CPU inference dlopens — the dir also holds a 272 MB CUDA
+    // provider and a TensorRT provider that a serverless CPU never loads
+    const ORT_NATIVE_FILES = [
+      'libonnxruntime.so.1',
+      'onnxruntime_binding.node',
+      'libonnxruntime_providers_shared.so',
+    ]
     if (existsSync(ortSrc)) {
       mkdirSync(ortDest, { recursive: true })
-      cpSync(ortSrc, ortDest, { recursive: true })
-      console.log(`[postbuild] copied onnxruntime-node native libs (${napiDir}, ${process.platform}/${process.arch})`)
+      let copied = 0
+      for (const f of ORT_NATIVE_FILES) {
+        const src = path.join(ortSrc, f)
+        if (existsSync(src)) {
+          cpSync(src, path.join(ortDest, f))
+          copied++
+        }
+      }
+      console.log(`[postbuild] copied onnxruntime-node native libs (${napiDir}, ${process.platform}/${process.arch}, ${copied}/${ORT_NATIVE_FILES.length} files — CPU-only, no CUDA)`)
     } else {
       console.warn(`[postbuild] onnxruntime-node ${napiDir} has no ${process.platform}/${process.arch} build — AERO Local stays disabled`)
     }
@@ -95,11 +109,24 @@ try {
   for (const name of staged) {
     const base = name.replace(/-([0-9a-f]{16})$/, '')
     const srcPkg = path.join(root, 'node_modules', base)
+    if (!existsSync(srcPkg)) continue
+    // 1) standalone tree (local `next start` / Docker / Render resolve here)
     const destPkg = path.join(dest, 'node_modules', name)
-    if (existsSync(destPkg) || !existsSync(srcPkg)) continue
-    mkdirSync(path.dirname(destPkg), { recursive: true })
-    cpSync(srcPkg, destPkg, { recursive: true })
-    materialised++
+    if (!existsSync(destPkg)) {
+      mkdirSync(path.dirname(destPkg), { recursive: true })
+      cpSync(srcPkg, destPkg, { recursive: true })
+      materialised++
+    }
+    // 2) ROOT node_modules under its hashed name — Vercel does NOT use
+    //    .next/standalone; it packages the nft.json traces relative to the
+    //    repo root into the lambda (/var/task/node_modules/<pkg>-<hash>).
+    //    The staged copy must exist in the project tree when that packaging
+    //    happens (postbuild runs inside the build command, so it does).
+    const rootStaged = path.join(root, 'node_modules', name)
+    if (!existsSync(rootStaged)) {
+      cpSync(srcPkg, rootStaged, { recursive: true })
+      materialised++
+    }
     console.log(`[postbuild] materialised Turbopack-staged external: ${name}`)
   }
   if (!materialised) console.log('[postbuild] no staged externals to materialise')
@@ -118,7 +145,6 @@ try {
 try {
   const AI_RUNTIME_PKGS = [
     'onnxruntime-common',
-    'onnxruntime-web',
     '@huggingface/jinja',
     '@huggingface/tokenizers',
     'sharp',
