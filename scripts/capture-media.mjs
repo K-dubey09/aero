@@ -50,7 +50,6 @@ await openTab(vp, 'Compare')
 await openTab(vp, 'Insights')
 await openTab(vp, 'Health')
 await vp.waitForTimeout(2500)
-const video = vp.video()
 await videoCtx.close()
 
 // ---------------- static screenshots ----------------

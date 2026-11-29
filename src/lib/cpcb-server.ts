@@ -78,7 +78,6 @@ const FEED_STALE_OK_MS = 6 * 60 * 60 * 1000
 const PAGE_SIZE = 100
 const PAGE_MAX = 14
 const PAGE_BUDGET_MS = 20_000
-const GEO_TTL_MS = 30 * 24 * 60 * 60 * 1000 // resolved monitor coords ≈ permanent
 const GEO_FAIL_TTL_MS = 24 * 60 * 60 * 1000 // retry broken lookups once a day
 const GEO_PER_REQUEST_BUDGET = 3 // Nominatim policy — stay small per request
 

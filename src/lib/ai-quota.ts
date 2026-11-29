@@ -74,7 +74,7 @@ export function isRegionBlockedError(status: number, body: string): boolean {
 }
 
 /** Cooldown plan: how long to wait after a 429 (honouring Google's hint, capped). */
-export function planCooldown(retryHintMs: number | null, now = Date.now()): number {
+export function planCooldown(retryHintMs: number | null, _now = Date.now()): number {
   const base = retryHintMs ?? COOLDOWN_DEFAULT_MS
   const jitter = Math.round(Math.random() * 1_500)
   const planned = Math.min(base + jitter, COOLDOWN_MAX_MS)

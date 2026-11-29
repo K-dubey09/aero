@@ -168,7 +168,6 @@ test('jobDue: the weekly digest runs once per ISO week', () => {
 
 test('jobDue: a new ISO week re-arms the digest', () => {
   const def = JOB_DEFS.find((j) => j.id === 'weekly-digest')!
-  const ist = istParts(SUNDAY_0900_IST)
   const oldKey = `digest:1999-W01`
   const state = stateWith({ lastPeriodKey: oldKey })
   assert.equal(jobDue(def, state, SUNDAY_0900_IST).due, true)

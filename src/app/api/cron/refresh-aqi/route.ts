@@ -32,7 +32,6 @@ function authorized(req: NextRequest): boolean {
 
 const MAX_HOT_KEYS = 40 // recently served places first
 const MAX_CITIES = 70 // then the monitored network
-const MAX_MEMBERS = 24 // then every member's own location
 const STAGGER_MS = 150 // polite pacing — never a burst
 const DEADLINE_MS = 45_000
 

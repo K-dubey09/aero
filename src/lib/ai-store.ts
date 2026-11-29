@@ -27,7 +27,9 @@ export interface AiEnvelope {
 
 const FAIL_TTL_MS = 5 * 60_000 // failed lookups are re-attempted after this
 
-export async function dbAiGet(key: string, ttlMs: number): Promise<AiEnvelope | null> {
+// `_ttlMs` stays in the signature for call-site compatibility; freshness is
+// enforced by CALLERS, which compare the returned `ts` against their own TTL.
+export async function dbAiGet(key: string, _ttlMs: number): Promise<AiEnvelope | null> {
   try {
     await ensureSchema()
     const row = await db.aiCache.findUnique({ where: { key } })

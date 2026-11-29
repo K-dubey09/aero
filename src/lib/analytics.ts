@@ -329,15 +329,20 @@ export interface ContributionRow {
 
 export function contribution(readings: Partial<Record<PollutantKey, number | null>>): ContributionRow[] {
   const { subIndices } = computeAqi(readings)
-  const present = (Object.keys(POLLUTANT_META) as PollutantKey[]).filter((k) => subIndices[k] != null)
-  const total = present.reduce((s, k) => s + subIndices[k]!, 0) || 1
+  // pair each present pollutant with its sub-index once, so the rest of the
+  // function works on plain (key, value) tuples without non-null assertions
+  const present: Array<[PollutantKey, number]> = (Object.keys(POLLUTANT_META) as PollutantKey[]).flatMap((k) => {
+    const v = subIndices[k]
+    return v != null ? [[k, v] as [PollutantKey, number]] : []
+  })
+  const total = present.reduce((s, [, v]) => s + v, 0) || 1
   return present
-    .map((k) => ({
+    .map(([k, v]) => ({
       key: k,
       name: POLLUTANT_META[k].name,
-      subIndex: subIndices[k]!,
-      share: Math.round((subIndices[k]! / total) * 100),
-      hex: categoryFor(subIndices[k]!).hex,
+      subIndex: v,
+      share: Math.round((v / total) * 100),
+      hex: categoryFor(v).hex,
     }))
     .sort((a, b) => b.subIndex - a.subIndex)
     .slice(0, 6)

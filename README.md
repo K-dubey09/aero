@@ -12,7 +12,7 @@ AI briefings & insights · family health shield · predictive Telegram alerts ·
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-299%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-307%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -27,6 +27,45 @@ CPCB ground monitors** for the headline index, keeps the official **CPCB
 National AQI (0–500)** scale everywhere, explains the air in plain English,
 Hindi and Hinglish, protects sensitive family members one by one, and warns
 you on Telegram **before** the air crosses your personal limit.
+
+## What's new in v4.5 — the quality system (strict gates, modular code, verified SLM delivery)
+
+A full quality overhaul with **zero compromise**, verified end to end:
+
+- **Strict lint is now a hard gate.** The config had every meaningful rule off;
+  it now enforces zero `any`, zero non-null assertions in `src/`, zero unused
+  vars, hook-correctness as errors — and CI runs it with `--max-warnings 0`.
+  Result: **0 errors, 0 warnings** across the codebase.
+- **Typecheck is a gate, not a hope.** `ignoreBuildErrors` removed; `tsc --noEmit`
+  added to CI. Fixing it surfaced and repaired a real v4.4 bug (the `local-slm`
+  engine chip could never render — the SSE mapping dropped the value).
+- **Dead code removed at scale:** 42 unused dependencies and 32 unused UI
+  components deleted (`sidebar` 726 lines, `calendar`, `carousel`, `form`, …);
+  `src/components/ui/` now contains only what the app truly renders.
+- **Modularity:** the 707-line health view is split into
+  `health-view.tsx` + `health-member-dialog.tsx`; hierarchy documented in
+  [`CONTRIBUTING.md`](CONTRIBUTING.md) — the contract every change must clear.
+- **Dependencies current:** lucide-react 1.x, framer-motion 14, recharts 3,
+  transformers.js 4 (smoke-verified), Prisma pinned to the vulnerability-free
+  6.12 line, `prisma` CLI moved to devDependencies — **0 npm audit
+  vulnerabilities** (prod and full).
+- **CI hardened:** three blocking jobs (lint 0/0 + typecheck + audit; unit
+  tests on Node 22 AND 24; production build + both E2E harnesses). The old
+  `continue-on-error` lint step is gone.
+- **The SLM verified INSIDE the server.** The standalone/Vercel bundle could
+  silently lose the SLM tier (Turbopack deletes its staged external packages;
+  output tracing dropped `onnxruntime-common`'s CJS half and the napi-v6
+  native libs). The build now materialises everything it needs — proven by
+  booting the standalone server: `slmLoaded: true`, real `engine: local-slm`
+  replies, deterministic fallback intact. Single server, no side services.
+- **Security headers** on every route (clickjacking, sniffing, referrer,
+  permissions policy — voice/geo stay `(self)`).
+- **UI & accessibility polish:** smart prompt chips that adapt to your live
+  location, current AQI band and real family-member names; skip-to-content
+  link; live-region chat log; busy announcements for screen readers.
+- **Testing:** 307 unit tests (was 299) + both E2E harnesses green — including
+  the agent-loop harness, now zombie-server-proof with port pre-flight and
+  abort-signal timeouts.
 
 ## What's new in v4.4 — the on-device SLM is THE answering brain (Gemini retired from the reply path)
 

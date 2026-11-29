@@ -10,18 +10,41 @@ const LOCAL_AI_INCLUDES = [
   "./node_modules/@huggingface/transformers/**/*",
   "./node_modules/onnxruntime-node/dist/**/*",
   "./node_modules/onnxruntime-node/package.json",
+  // onnxruntime-node's native dir name varies by version (napi-v3 → napi-v6
+  // since transformers.js v4); include every variant we may ship against.
   "./node_modules/onnxruntime-node/bin/napi-v3/linux/x64/**/*",
+  "./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**/*",
 ];
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  typescript: {
-    ignoreBuildErrors: true,
-  },
+  // no ignoreBuildErrors — type safety is a CI gate, the build must fail loud
   reactStrictMode: false,
   // keep Prisma (and its engine binaries) out of the bundle and handled by
   // output file tracing so standalone builds work on any platform
   serverExternalPackages: ["@prisma/client", "prisma", "@huggingface/transformers", "onnxruntime-node"],
+  // Security headers on every route (Vercel only adds HSTS by default):
+  // clickjacking (frame), MIME sniffing, referrer leakage and feature abuse.
+  // microphone/geolocation stay (self) — voice input and member locations
+  // genuinely use them; everything else is denied.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(self), geolocation=(self), payment=(), usb=(), bluetooth=(), interest-cohort=()",
+          },
+          { key: "X-DNS-Prefetch-Control", value: "off" },
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+        ],
+      },
+    ];
+  },
   outputFileTracingIncludes: {
     "/api/chat": LOCAL_AI_INCLUDES,
     "/api/telegram/webhook": LOCAL_AI_INCLUDES,

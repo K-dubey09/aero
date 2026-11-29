@@ -22,13 +22,25 @@ interface Props {
   members: MemberProfile[]
 }
 
-const QUICK_PROMPTS = [
-  'Can my kids play outside today?',
-  'Compare Delhi and Mumbai air right now',
-  'Will AQI cross 200 tonight in Ghaziabad?',
-  'Set my alert threshold to 150',
-  'Explain today\'s air like I\'m five',
-]
+/**
+ * Smart prompt chips — adapt to what the app knows RIGHT NOW instead of a
+ * static list: the user's live location, the current AQI band (so a
+ * "cross tonight" question is actually answerable) and their real family
+ * member names. Contextual understanding without extra UI complexity.
+ */
+function contextualPrompts(data: AirQualityData | null, members: MemberProfile[]): string[] {
+  const city = data?.city.name
+  const aqi = data?.aqi
+  const target = aqi == null ? 200 : aqi < 250 ? 200 : 300
+  const kid = members.find((m) => m.ageGroup === 'child')?.name
+  return [
+    kid ? `Is the air safe for ${kid} today?` : 'Can my kids play outside today?',
+    city ? `What mask do I need in ${city} right now?` : 'What mask do I need today?',
+    city ? `Will AQI cross ${target} tonight in ${city}?` : 'Will AQI cross 200 tonight?',
+    'Compare Delhi and Mumbai air right now',
+    'Set my alert threshold to 150',
+  ]
+}
 
 const BRAIN_OPTIONS: Array<{ id: BrainMode; label: string; hint: string }> = [
   { id: 'auto', label: 'AERO Local', hint: 'On-device SLM · zero quota' },
@@ -51,7 +63,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [degraded, setDegraded] = useState(false)
-  const [engine, setEngine] = useState<'agent' | 'nlp' | null>(null)
+  const [engine, setEngine] = useState<'agent' | 'nlp' | 'local-slm' | null>(null)
   const [lastToolsUsed, setLastToolsUsed] = useState<string[] | null>(null)
   const [degradeReason, setDegradeReason] = useState<string | null>(null)
   const [meta, setMeta] = useState<StreamMeta | null>(null)
@@ -146,7 +158,10 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
         data.weather.precipitation != null && data.weather.precipitation > 0 ? 'rain' : 'no rain',
       ].filter(Boolean).join(', '),
       dispersion: data.analysis.dispersion.note,
-      pollutants: p.filter((x) => x.value != null).map((x) => `${x.name} ${x.key === 'co' ? x.value!.toFixed(1) : Math.round(x.value!)}${x.unit}`).join(', '),
+      pollutants: p
+        .filter((x): x is typeof x & { value: number } => x.value != null)
+        .map((x) => `${x.name} ${x.key === 'co' ? x.value.toFixed(1) : Math.round(x.value)}${x.unit}`)
+        .join(', '),
       whoNote: (() => {
         const w = data.analysis.who.filter((x) => x.ratio != null).sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0))[0]
         return w && w.ratio != null ? `${w.name} at ${w.ratio.toFixed(1)}× WHO guideline` : ''
@@ -262,17 +277,18 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
                 provider: ev.provider,
                 model: ev.model,
                 live: ev.live,
-                engine: ev.engine === 'nlp' ? 'nlp' : ev.engine === 'agent' ? 'agent' : undefined,
+                engine: ev.engine === 'nlp' ? 'nlp' : ev.engine === 'agent' ? 'agent' : ev.engine === 'local-slm' ? 'local-slm' : undefined,
                 mode: ev.mode,
                 tools: ev.tools,
               })
-              if (ev.engine === 'nlp' || ev.engine === 'agent') setEngine(ev.engine)
+              if (ev.engine === 'nlp' || ev.engine === 'agent' || ev.engine === 'local-slm') setEngine(ev.engine)
             } else if (ev.type === 'delta' && typeof ev.text === 'string') {
               pushDelta(ev.text)
             } else if (ev.type === 'done') {
               setDegraded(Boolean(ev.degraded))
               if (ev.engine === 'nlp') setEngine('nlp')
               if (ev.engine === 'agent') setEngine('agent')
+              if (ev.engine === 'local-slm') setEngine('local-slm')
               if (Array.isArray(ev.toolsUsed) && ev.toolsUsed.length) setLastToolsUsed(ev.toolsUsed)
               else if (typeof ev.toolUsed === 'string') setLastToolsUsed([ev.toolUsed])
               setDegradeReason(typeof ev.reason === 'string' && ev.reason.trim() ? ev.reason : null)
@@ -516,7 +532,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
                 </p>
               </div>
               <div className="flex w-full flex-col gap-2">
-                {QUICK_PROMPTS.map((q) => (
+                {contextualPrompts(data, members).map((q) => (
                   <button
                     key={q}
                     onClick={() => send(q)}
@@ -528,7 +544,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
               </div>
             </div>
           ) : (
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-3" role="log" aria-live="polite" aria-label="Conversation with AERO">
               {messages.map((m, i) => {
                 const isLast = i === messages.length - 1
                 const thinking = m.role === 'assistant' && isLast && busy && !m.content
@@ -542,13 +558,13 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
                     }
                   >
                     {thinking ? (
-                      <span className="flex items-center gap-1.5 py-0.5" aria-label="AERO is thinking">
+                      <span className="flex items-center gap-1.5 py-0.5" role="status" aria-label="AERO is thinking">
                         <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" />
                         <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" style={{ animationDelay: '0.2s' }} />
                         <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" style={{ animationDelay: '0.4s' }} />
                       </span>
                     ) : (
-                      m.content
+                      <span aria-busy={Boolean(busy && isLast)}>{m.content}</span>
                     )}
                   </div>
                 )

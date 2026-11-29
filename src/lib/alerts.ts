@@ -22,8 +22,14 @@ import type { ChannelTarget } from './messaging'
 
 /* ------------------------------------------------------------ pure helpers */
 
-/** A member becomes alertable only when a threshold was set explicitly. */
-export function isAlertable(member: { alertThreshold?: number | null; locLat?: number | null; locLon?: number | null }): boolean {
+/**
+ * A member becomes alertable only when a threshold was set explicitly.
+ * Type predicate: after this check the three alert fields are non-null, so
+ * call sites can use them without non-null assertions.
+ */
+export function isAlertable<T extends { alertThreshold?: number | null; locLat?: number | null; locLon?: number | null }>(
+  member: T,
+): member is T & { alertThreshold: number; locLat: number; locLon: number } {
   return (
     member.alertThreshold != null &&
     Number.isFinite(member.alertThreshold) &&
@@ -297,7 +303,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
       result.checked++
 
       // read the snapshot from the backend cache ONLY — no upstream calls
-      const snap = await db.dataCache.findUnique({ where: { key: airCacheKey(member.locLat!, member.locLon!) } })
+      const snap = await db.dataCache.findUnique({ where: { key: airCacheKey(member.locLat, member.locLon) } })
       if (!snap || now - (Date.parse(snap.updatedAt) || 0) > MAX_SNAPSHOT_AGE_MS) {
         result.skippedNoData++
         continue
@@ -323,7 +329,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
       // current air is still below the limit but the stored forecast shows the
       // personal threshold being crossed within the horizon — warn early, at
       // most once per 12 h, using the AlertLog ledger with kind='predictive'.
-      const crossing = predictCrossing(hourly, nowIndex, member.alertThreshold!, PREDICTIVE_HORIZON_H, aqi)
+      const crossing = predictCrossing(hourly, nowIndex, member.alertThreshold, PREDICTIVE_HORIZON_H, aqi)
       if (crossing) {
         const lastPredictive = await db.alertLog.findFirst({
           where: { memberId: member.id, kind: 'predictive' },
@@ -331,7 +337,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
         })
         const lastPredictiveAt = lastPredictive ? (Date.parse(lastPredictive.sentAt) || null) : null
         if (lastPredictiveAt == null || now - lastPredictiveAt >= PREDICTIVE_COOLDOWN_MS) {
-          const text = predictiveAlertText(name, crossing, member.alertThreshold!, place)
+          const text = predictiveAlertText(name, crossing, member.alertThreshold, place)
           const out = await dispatchAlert(member.userId, {
             title: text.title,
             body: text.body,
@@ -346,7 +352,7 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
               userId: member.userId,
               memberId: member.id,
               aqi: Math.round(crossing.aqi),
-              threshold: member.alertThreshold!,
+              threshold: member.alertThreshold,
               kind: 'predictive',
               sentAt: new Date(now).toISOString(),
             },
@@ -360,9 +366,9 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
         orderBy: { sentAt: 'desc' },
       })
       const lastSentAt = last ? (Date.parse(last.sentAt) || null) : null
-      if (!shouldAlert(aqi, member.alertThreshold!, lastSentAt, now)) continue
+      if (!shouldAlert(aqi, member.alertThreshold, lastSentAt, now)) continue
 
-      const text = alertText(name, Math.round(aqi), member.alertThreshold!, place)
+      const text = alertText(name, Math.round(aqi), member.alertThreshold, place)
       const out = await dispatchAlert(member.userId, {
         title: text.title,
         body: text.body,
@@ -371,14 +377,14 @@ export async function evaluateAlerts(now = Date.now()): Promise<AlertRunResult> 
       })
       result.sent++
       result.channelFallbacks += out.channelFallbacks
-      result.details.push({ member: name, aqi: Math.round(aqi), threshold: member.alertThreshold!, delivered: out.delivered })
+      result.details.push({ member: name, aqi: Math.round(aqi), threshold: member.alertThreshold, delivered: out.delivered })
       await db.alertLog.create({
         data: {
           id: randomUUID(),
           userId: member.userId,
           memberId: member.id,
           aqi: Math.round(aqi),
-          threshold: member.alertThreshold!,
+          threshold: member.alertThreshold,
           kind: 'threshold',
           sentAt: new Date(now).toISOString(),
         },

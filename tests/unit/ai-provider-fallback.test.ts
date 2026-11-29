@@ -61,7 +61,6 @@ const listModels = {
 }
 
 const genUrl = (model: string, action = 'generateContent') => `${BASE}/models/${model}:${action}`
-const isStreamGen = (url: string) => url.includes(':streamGenerateContent')
 const isList = (url: string) => url.includes('/models?')
 const isGen = (url: string) => url.includes(':generateContent')
 
@@ -184,7 +183,7 @@ test('sticky fatal error short-circuits the next call completely', async () => {
   // 2. next call must fail without touching the network at all
   const savedFetch = globalThis.fetch
   let fetchCalls = 0
-  globalThis.fetch = ((...a: unknown[]) => {
+  globalThis.fetch = ((..._a: unknown[]) => {
     fetchCalls++
     return Promise.resolve(jsonRes(200, okBody('anything')))
   }) as unknown as typeof fetch

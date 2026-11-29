@@ -1,7 +1,10 @@
 name: CI
 
-# Every push and pull request runs the unit suite, the production build and
-# the full end-to-end AI harness (mock Gemini API + standalone server).
+# Quality gates, newest → strictest:
+#   1. quality        — lint with ZERO warnings allowed + typecheck + dependency audit (blocking)
+#   2. test           — full unit suite on Node 22 AND 24 (both active/maintenance LTS)
+#   3. build-and-e2e  — production build + the end-to-end AI integrity harness
+# Every step must pass for the commit to count as green — no continue-on-error.
 
 on:
   push:
@@ -12,15 +15,48 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # onnxruntime-node's installer: never pull CUDA libs in CI (CPU-only tier)
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 jobs:
-  test:
-    name: Unit tests
+  quality:
+    name: Lint (0/0) + Typecheck + Audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint — zero errors AND zero warnings
+        run: npm run lint -- --max-warnings 0
+      - name: Typecheck (tsc --noEmit)
+        run: npx tsc --noEmit
+      - name: Dependency audit (production deps, high+ blocks)
+        run: npm audit --omit=dev --audit-level=high
+
+  test:
+    name: Unit tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    needs: quality
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
           cache: npm
       - name: Install dependencies
         run: npm ci
@@ -28,14 +64,15 @@ jobs:
         run: npm test
 
   build-and-e2e:
-    name: Build + E2E harness
+    name: Build + E2E integrity harness
     runs-on: ubuntu-latest
-    needs: test
+    needs: quality
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - name: Install dependencies
         run: npm ci
@@ -43,10 +80,7 @@ jobs:
         run: npm run build
         env:
           DATABASE_URL: "file:/tmp/ci-aeroguard.db"
-      - name: End-to-end AI integrity check
+      - name: End-to-end AI integrity check (mock Gemini API + standalone server)
         run: node scripts/e2e-ai-check.mjs
         env:
           DATABASE_URL: "file:/tmp/ci-aeroguard-e2e.db"
-      - name: Lint
-        run: npm run lint
-        continue-on-error: true # lint regressions surface as warnings, not red builds

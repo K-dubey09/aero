@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -33,7 +33,7 @@ export default function AuthDialog({ open, onOpenChange, onAuthed }: Props) {
     if (open) { setError(null); setPassword('') }
   }
 
-  const submit = async () => {
+  const submit = useCallback(async () => {
     if (busy) return
     const mail = email.trim()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(mail)) { setError('Please enter a valid email address.'); return }
@@ -51,14 +51,13 @@ export default function AuthDialog({ open, onOpenChange, onAuthed }: Props) {
     } finally {
       setBusy(false)
     }
-  }
+  }, [busy, email, password, mode, onAuthed, onOpenChange])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Enter' && open) void submit() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-     
-  }, [open, email, password, mode, busy])
+  }, [open, submit])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

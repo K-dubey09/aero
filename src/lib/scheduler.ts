@@ -355,13 +355,16 @@ async function runBriefings(): Promise<Record<string, unknown>> {
   const t0 = Date.now()
   const ranked = await rankedFromCache()
   const members = await db.familyMember.findMany()
-  const alertable = members.filter((m) => m.alertThreshold != null && m.locLat != null && m.locLon != null)
+  const alertable = members.filter(
+    (m): m is typeof m & { alertThreshold: number; locLat: number; locLon: number } =>
+      m.alertThreshold != null && m.locLat != null && m.locLon != null,
+  )
 
   const targets: Array<{ params: URLSearchParams; air: CachedAir; place: string }> = ranked
     .slice(0, 8)
     .map((r) => ({ params: r.params, air: r.air, place: r.air.city?.name || r.label }))
   for (const m of alertable) {
-    const params = new URLSearchParams({ lat: String(m.locLat!), lon: String(m.locLon!) })
+    const params = new URLSearchParams({ lat: String(m.locLat), lon: String(m.locLon) })
     const { key } = airKeyFromParams(params)
     try {
       const row = await db.dataCache.findUnique({ where: { key } })

@@ -16,20 +16,10 @@ import { fmtWind, timeAgo, useNow } from '@/lib/airq-client'
 import type { AirQualityData, MemberProfile } from '@/lib/airq-types'
 import { assessFamily } from '@/lib/health'
 import {
-  Activity, ArrowRight, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudSnow,
+  Activity, ArrowRight,
   Clock, Cigarette, Droplets, Flame, Gauge, HeartPulse, Home, Info, Minus,
-  RadioTower, Satellite, ShieldCheck, Sun, Thermometer, TrendingDown, TrendingUp, UserRound, Users, Wind,
+  RadioTower, Satellite, ShieldCheck, Thermometer, TrendingDown, TrendingUp, UserRound, Users, Wind,
 } from 'lucide-react'
-
-function WeatherIcon({ code, className }: { code: number | null; className?: string }) {
-  if (code == null) return <Cloud className={className} aria-hidden />
-  if (code === 0 || code === 1) return <Sun className={className} aria-hidden />
-  if (code === 45 || code === 48) return <CloudFog className={className} aria-hidden />
-  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return <CloudDrizzle className={className} aria-hidden />
-  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return <CloudSnow className={className} aria-hidden />
-  if (code >= 95) return <CloudLightning className={className} aria-hidden />
-  return <Cloud className={className} aria-hidden />
-}
 
 function Chip({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return (
@@ -206,7 +196,7 @@ function PollutantGrid({ data }: { data: AirQualityData }) {
                         <Progress value={Math.min(100, p.subIndex / 5)} className="h-1" style={{ ['--glow-rgb' as string]: cat.glow }} aria-hidden />
                         <p className="mt-1 text-[10px] text-muted-foreground mono">
                           sub-AQI {p.subIndex}
-                          {overWho && <span className="ml-1 text-destructive">· {p.who ? `${(p.value! / p.who).toFixed(1)}× WHO` : ''}</span>}
+                          {overWho && <span className="ml-1 text-destructive">· {p.who && p.value != null ? `${(p.value / p.who).toFixed(1)}× WHO` : ''}</span>}
                         </p>
                       </div>
                     )}

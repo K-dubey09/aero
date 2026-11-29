@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from 'sonner'
@@ -93,13 +93,13 @@ function drawCard(canvas: HTMLCanvasElement, data: AirQualityData) {
 export default function ShareDialog({ open, onOpenChange, data }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
-  const render = () => {
+  const render = useCallback(() => {
     if (data && canvasRef.current) {
       canvasRef.current.width = 1200
       canvasRef.current.height = 630
       drawCard(canvasRef.current, data)
     }
-  }
+  }, [data])
 
   // draw once the dialog content has actually mounted (Radix mounts lazily)
   useEffect(() => {
@@ -111,7 +111,7 @@ export default function ShareDialog({ open, onOpenChange, data }: Props) {
       if (tries > 20) clearInterval(t)
     }, 80)
     return () => clearInterval(t)
-  }, [open, data])
+  }, [open, data, render])
 
   const download = () => {
     if (!canvasRef.current || !data) return

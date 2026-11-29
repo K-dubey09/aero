@@ -277,7 +277,10 @@ export default function Home() {
       aqi: data.aqi,
       category: data.category.label,
       dominant: data.dominant?.name ?? 'unknown',
-      readings: p.filter((x) => x.value != null).map((x) => `${x.name} ${x.key === 'co' ? x.value!.toFixed(1) : Math.round(x.value!)}${x.unit}`).join(', '),
+      readings: p
+        .filter((x): x is typeof x & { value: number } => x.value != null)
+        .map((x) => `${x.name} ${x.key === 'co' ? x.value.toFixed(1) : Math.round(x.value)}${x.unit}`)
+        .join(', '),
       weather: [
         data.weather.temperature != null ? `${Math.round(data.weather.temperature)}°C` : null,
         data.weather.humidity != null ? `${data.weather.humidity}% RH` : null,
@@ -440,7 +443,7 @@ export default function Home() {
       </header>
 
       {/* main */}
-      <main className="relative mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-7">
+      <main id="main" tabIndex={-1} className="relative mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-7 focus:outline-none">
         {error && (
           <div className="mb-5 flex flex-wrap items-center gap-3 rounded-2xl border border-destructive/40 bg-destructive/10 p-4">
             <AlertTriangle className="h-5 w-5 text-destructive" aria-hidden />

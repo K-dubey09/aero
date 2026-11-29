@@ -118,6 +118,7 @@ async function smartFallback(
           text: nlpToolConfirm(plan, result, lang, 'web'),
           toolUsed: plan.tool,
           lang,
+          engine: 'nlp',
         }
       } catch {
         // executor threw — fall through to the conversational answer below

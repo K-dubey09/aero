@@ -176,7 +176,6 @@ export function dbTargetInfo(): DbTarget {
         : undefined
       globalForPrisma.dbTarget = { kind: 'turso-remote', host, envSource: remote.source, ...(warning ? { warning } : {}) }
     } else {
-      const url = resolveDatabaseUrl()
       globalForPrisma.dbTarget = {
         kind: IS_SERVERLESS ? 'file-ephemeral' : 'file-local',
         envSource: process.env.DATABASE_URL?.startsWith('file:') ? 'DATABASE_URL (file)' : 'auto-resolved',
@@ -413,7 +412,7 @@ export function ensureSchema(): Promise<void> {
           `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '${table}'`,
         )) as Array<{ sql?: string }>
         const ddl = meta[0]?.sql ?? ''
-        if (/\"\s*(updatedAt|createdAt|sentAt)\"\s+(INTEGER|BIGINT|REAL|FLOAT)/i.test(ddl)) {
+        if (/"\s*(updatedAt|createdAt|sentAt)"\s+(INTEGER|BIGINT|REAL|FLOAT)/i.test(ddl)) {
           await db.$executeRawUnsafe(`DROP TABLE "${table}"`)
           await db.$executeRawUnsafe(
             table === 'DataCache'

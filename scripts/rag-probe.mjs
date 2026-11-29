@@ -13,7 +13,6 @@ process.env.DATABASE_URL = `file:${join(mkdtempSync(join(tmpdir(), 'aero-rag-'))
 process.env.AERO_LOCAL_SLM = 'off' // embedder only — no SLM load here
 
 const { ragTick, ragRetrieve, queueEmbed, queueAqiBriefFromCache } = await import('../src/lib/rag.ts')
-const { EMBED_VERSION } = await import('../src/lib/rag-core.ts')
 
 let t = Date.now()
 const seeded = await ragTick(8)

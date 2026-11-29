@@ -9,22 +9,42 @@
  * Usage: node scripts/e2e-agent-check.mjs
  */
 import { spawn } from 'node:child_process'
+import net from 'node:net'
 
 const APP_PORT = 3111
 const MOCK_PORT = 4545
 const BASE = `http://127.0.0.1:${APP_PORT}`
 
+// everything the app printed so far — dumped on failure so CI shows WHY the
+// harness died, not just that it died
+let appLog = ''
+
 const fail = (msg) => {
+  if (appLog) console.error(`--- last app output ---\n${appLog.slice(-4000)}`)
   console.error(`E2E-AGENT FAIL: ${msg}`)
   process.exit(1)
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// Pre-flight: the harness binds fixed dev ports. A zombie server (Next
+// renames its process title to "next-server (vX)", so pkill -f misses it)
+// would silently answer every probe and make the assertions meaningless.
+// Fail loudly if either port is already bound.
+function assertPortsFree() {
+  for (const port of [APP_PORT, MOCK_PORT]) {
+    try {
+      const probe = net.createServer()
+      probe.once('error', () => fail(`port ${port} is already in use — kill the stale process (look for "next-server", NOT the original cmdline) and retry`))
+      probe.listen(port, '127.0.0.1', () => probe.close())
+    } catch { /* checked again by real bind */ }
+  }
+}
+
 async function waitFor(url, tries = 60, what = 'server') {
   for (let i = 0; i < tries; i++) {
     try {
-      const res = await fetch(url)
+      const res = await fetch(url, { signal: AbortSignal.timeout(5_000) })
       if (res.ok) return true
     } catch { /* not up yet */ }
     await sleep(500)
@@ -33,32 +53,8 @@ async function waitFor(url, tries = 60, what = 'server') {
 }
 
 async function main() {
-  // 1. seed the backend air cache for Ghaziabad so the loop does not depend on
-  //    upstream CPCB reachability from this sandbox (still real engine data)
-  const seed = {
-    city: { id: 'ghaziabad', name: 'Ghaziabad', region: 'Uttar Pradesh', lat: 28.6692, lon: 77.4538 },
-    updatedAt: new Date().toISOString(),
-    localTime: new Date().toISOString(),
-    aqi: 342,
-    category: { label: 'Very Poor', hex: '#7e22ce', glow: '#7e22ce', summary: 'severe load' },
-    dominant: { key: 'pm25', name: 'PM2.5', full: 'PM2.5 (fine particles)' },
-    pollutants: [
-      { key: 'pm25', name: 'PM2.5', full: 'PM2.5', unit: ' µg/m³', value: 198, subIndex: 342, who: 15 },
-      { key: 'pm10', name: 'PM10', full: 'PM10', unit: ' µg/m³', value: 260, subIndex: 260, who: 45 },
-      { key: 'no2', name: 'NO₂', full: 'Nitrogen dioxide', unit: ' µg/m³', value: 34, subIndex: 43, who: 25 },
-    ],
-    weather: { temperature: 16.4, humidity: 62, windSpeed: 1.2, windDirection: 290 },
-    hourly: Array.from({ length: 30 }, (_, i) => {
-      const t = new Date(Date.now() + (i - 6) * 60 * 60_000)
-      return { time: t.toISOString().slice(0, 13), aqi: 300 + Math.round(60 * Math.sin(i / 3)) + i }
-    }),
-    nowIndex: 6,
-    bestWindow: { start: '15:00', end: '18:00', aqi: 210, pretty: 'today 15:00-18:00 (AQI ~210)' },
-    daily: [],
-    trend: { direction: 'worsening', deltaPct: 18, pastMean: 290, nextMean: 342 },
-    source: { label: 'E2E-seeded CPCB NAQI (0-500)' },
-  }
-  // 2. boot the mock gemini + the app
+  assertPortsFree()
+  // 1. boot the mock gemini + the app
   const mock = spawn('node', ['scripts/mock-gemini.mjs'], {
     env: { ...process.env, MOCK_PORT: String(MOCK_PORT) },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -75,6 +71,9 @@ async function main() {
       GEMINI_API_KEY: 'mock-key-for-e2e',
       GEMINI_BASE_URL: `http://127.0.0.1:${MOCK_PORT}/v1beta`,
       AI_PROVIDER: 'gemini',
+      // this harness verifies the REMOTE agentic loop (mock Gemini second
+      // pass) — that path is the operator-off fallback since v4.4, so opt in:
+      AERO_LOCAL_SLM: 'off',
       DATABASE_URL: 'file:db/custom.db',
       CRON_SECRET: '',
       TELEGRAM_BOT_TOKEN: '',
@@ -82,16 +81,16 @@ async function main() {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  let appLog = ''
   app.stdout.on('data', (d) => { appLog += d })
   app.stderr.on('data', (d) => { appLog += d })
   await waitFor(`${BASE}/api/ai-status`, 60, 'app')
   await sleep(1500)
 
-  // 3. seed the air cache through the app's OWN API (builds DataCache row)
+  // 2. seed the air cache through the app's OWN API (builds DataCache row)
+  //    AbortSignal.timeout: an upstream hang must fail the harness, not freeze it
   const seedRes = await fetch(
     `${BASE}/api/air-quality?city=ghaziabad&refresh=hard`,
-    { headers: { Origin: BASE } },
+    { headers: { Origin: BASE }, signal: AbortSignal.timeout(45_000) },
   ).catch(() => null)
   if (seedRes) {
     const j = await seedRes.json().catch(() => null)
@@ -100,6 +99,7 @@ async function main() {
 
   // 4. the agent turn over SSE
   const chatRes = await fetch(`${BASE}/api/chat`, {
+    signal: AbortSignal.timeout(120_000),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: BASE },
     body: JSON.stringify({

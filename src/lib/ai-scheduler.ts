@@ -225,6 +225,11 @@ export function useAiContent<T>({
   const [failed, setFailed] = useState(false)
   const [cachedAt, setCachedAt] = useState<number | null>(null)
   const loadedKeyRef = useRef('')
+  // latest data, readable inside `load` without adding it to the callback's
+  // deps (a data-driven dep would recreate `load` on every fetch result and
+  // re-run the effect — the ref keeps the guard fresh without the loop)
+  const dataRef = useRef(data)
+  useEffect(() => { dataRef.current = data })
 
   const store: StorageLike | null = typeof window !== 'undefined' ? window.sessionStorage : null
 
@@ -239,7 +244,7 @@ export function useAiContent<T>({
           setCachedAt(null) // hydrated instantly — age unknown beyond TTL
           return
         }
-        if (loadedKeyRef.current === cacheKey && data) return // already fetched this body
+        if (loadedKeyRef.current === cacheKey && dataRef.current) return // already fetched this body
       }
       loadedKeyRef.current = cacheKey
       setBusy(true)

@@ -102,7 +102,9 @@ function parseFacts(facts: string[]): { label?: string; aqi?: number; category?:
  * correct by construction and used verbatim whenever the SLM cannot be
  * verified to have copied the facts.
  */
-export function composeSkeleton(facts: string[], question = ''): string | null {
+// `_question` stays in the signature for call-site compatibility (tests pass
+// it); the skeleton shape is derived purely from the parsed facts.
+export function composeSkeleton(facts: string[], _question = ''): string | null {
   const f = parseFacts(facts)
   const hasData = f.aqi != null || f.category
   if (!hasData && !f.label) return null

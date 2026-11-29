@@ -995,7 +995,6 @@ async function replyForCommand(chat: ChatRow, raw: string, settings: Awaited<Ret
       return snap ? digestSummary(snap) : 'Air data is not answering right now — try again shortly.'
     }
     case '/settings': {
-      const subject = telegramSubject(chat)
       const lines = [
         'AERO control panel — this chat',
         '',

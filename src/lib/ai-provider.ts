@@ -102,6 +102,13 @@ function openAiCompatConfig(): { key: string; base: string; model: string } | nu
   return { key, base, model }
 }
 
+/** openAiCompatConfig for call sites that already know the provider is openai. */
+function requireOpenAiCompatConfig(): { key: string; base: string; model: string } {
+  const cfg = openAiCompatConfig()
+  if (!cfg) throw new Error('AI_API_KEY is missing — set AI_API_KEY (or OPENAI_API_KEY) to use the OpenAI-compatible provider.')
+  return cfg
+}
+
 /** Configured provider without touching the network (no secrets returned). */
 export function aiProviderInfo(): ProviderInfo {
   const forced = (process.env.AI_PROVIDER ?? '').trim().toLowerCase()
@@ -722,7 +729,7 @@ export async function aiAgentTurn(
         .trim()
       if (text) messages.push({ role: c.role === 'model' ? 'assistant' : 'user', content: text })
     }
-    const cfg = openAiCompatConfig()!
+    const cfg = requireOpenAiCompatConfig()
     const text = await openAiText(cfg, messages, opts.timeoutMs ?? 55_000)
     opts.onMeta?.({ provider: 'openai', model: cfg.model })
     return { text, calls: [], model: cfg.model }
@@ -743,7 +750,7 @@ export async function aiChatText(messages: AiMessage[], opts: AiTextOpts = {}): 
     return text
   }
   if (info.provider === 'openai') {
-    const cfg = openAiCompatConfig()!
+    const cfg = requireOpenAiCompatConfig()
     const text = await openAiText(cfg, messages, 55_000)
     opts.onMeta?.({ provider: 'openai', model: cfg.model })
     return text
@@ -765,7 +772,7 @@ export async function* aiChatStream(messages: AiMessage[], opts: AiTextOpts = {}
     return
   }
   if (info.provider === 'openai') {
-    const cfg = openAiCompatConfig()!
+    const cfg = requireOpenAiCompatConfig()
     opts.onMeta?.({ provider: 'openai', model: cfg.model })
     yield* openAiStream(cfg, messages)
     return

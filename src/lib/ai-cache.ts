@@ -24,7 +24,7 @@ const inflight = new Map<string, Promise<unknown>>()
  * offset staggers expiries while keeping them stable for the same key, so
  * cron warm-ups and user reads agree on freshness.
  */
-export function subtleTtlMs(key: string, baseMs: number, jitterMs: number, now = Date.now()): number {
+export function subtleTtlMs(key: string, baseMs: number, jitterMs: number, _now = Date.now()): number {
   let h = 2166136261
   for (let i = 0; i < key.length; i++) {
     h ^= key.charCodeAt(i)
