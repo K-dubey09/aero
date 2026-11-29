@@ -1,19 +1,27 @@
 'use client'
 
+/**
+ * Ask AERO chat panel (Sheet) — the assistant UI facade. Owns conversation
+ * state, the streaming/JSON reply pipeline against /api/chat (typewriter
+ * reveal + abort) and the agent control-plane settings; message log, settings
+ * section, composer and voice capture live in the sibling chat-panel-* files.
+ * Public contract (default ChatPanel export, Props, ChatMessage) unchanged.
+ */
+
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
-import { Switch } from '@/components/ui/switch'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from 'sonner'
-import { BadgeAlert, Bot, BrainCircuit, CircleStop, Loader2, Mic, MicOff, RefreshCw, Send, Settings2, Sparkles, Wrench } from 'lucide-react'
+import { Bot, Settings2, Wrench } from 'lucide-react'
 import type { MemberProfile } from '@/lib/health'
 import type { AirQualityData } from '@/lib/airq-types'
+import { buildChatContext, type BrainMode, type ChatMessage, type StreamMeta } from './chat-panel-context'
+import { useVoiceRecorder } from './chat-panel-voice'
+import { ChatPanelSettings } from './chat-panel-settings'
+import { ChatPanelLog } from './chat-panel-messages'
+import { ChatPanelComposer } from './chat-panel-composer'
 
-export interface ChatMessage { role: 'user' | 'assistant'; content: string }
-
-type BrainMode = 'auto' | 'nlp'
+export type { ChatMessage } from './chat-panel-context'
 
 interface Props {
   open: boolean
@@ -22,46 +30,10 @@ interface Props {
   members: MemberProfile[]
 }
 
-/**
- * Smart prompt chips — adapt to what the app knows RIGHT NOW instead of a
- * static list: the user's live location, the current AQI band (so a
- * "cross tonight" question is actually answerable) and their real family
- * member names. Contextual understanding without extra UI complexity.
- */
-function contextualPrompts(data: AirQualityData | null, members: MemberProfile[]): string[] {
-  const city = data?.city.name
-  const aqi = data?.aqi
-  const target = aqi == null ? 200 : aqi < 250 ? 200 : 300
-  const kid = members.find((m) => m.ageGroup === 'child')?.name
-  return [
-    kid ? `Is the air safe for ${kid} today?` : 'Can my kids play outside today?',
-    city ? `What mask do I need in ${city} right now?` : 'What mask do I need today?',
-    city ? `Will AQI cross ${target} tonight in ${city}?` : 'Will AQI cross 200 tonight?',
-    'Compare Delhi and Mumbai air right now',
-    'Set my alert threshold to 150',
-  ]
-}
-
-const BRAIN_OPTIONS: Array<{ id: BrainMode; label: string; hint: string }> = [
-  { id: 'auto', label: 'AERO Local', hint: 'On-device SLM · zero quota' },
-  { id: 'nlp', label: 'NLP', hint: 'Instant deterministic' },
-]
-
-interface StreamMeta {
-  provider?: string
-  model?: string
-  live?: boolean
-  engine?: 'agent' | 'nlp' | 'local-slm'
-  mode?: string
-  tools?: boolean
-}
-
 export default function ChatPanel({ open, onOpenChange, data, members }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const [recording, setRecording] = useState(false)
-  const [transcribing, setTranscribing] = useState(false)
   const [degraded, setDegraded] = useState(false)
   const [engine, setEngine] = useState<'agent' | 'nlp' | 'local-slm' | null>(null)
   const [lastToolsUsed, setLastToolsUsed] = useState<string[] | null>(null)
@@ -74,9 +46,6 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const chunksRef = useRef<Blob[]>([])
-  const streamRef = useRef<MediaStream | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const revealTimer = useRef<ReturnType<typeof setInterval> | null>(null)
 
@@ -87,7 +56,6 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   useEffect(() => () => {
     // cleanup on unmount
     if (revealTimer.current) clearInterval(revealTimer.current)
-    streamRef.current?.getTracks().forEach((t) => t.stop())
     abortRef.current?.abort()
   }, [])
 
@@ -141,35 +109,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     }
   }, [])
 
-  const buildContext = useCallback(() => {
-    if (!data) return {}
-    const p = data.pollutants
-    return {
-      location: `${data.city.name}${data.city.region ? `, ${data.city.region}` : ''}`,
-      aqi: data.aqi,
-      category: data.category.label,
-      dominant: data.dominant?.full,
-      trend: `${data.trend.direction} (${data.trend.deltaPct}% vs past 6h)`,
-      bestWindow: data.bestWindow?.pretty ?? null,
-      weather: [
-        data.weather.temperature != null ? `${Math.round(data.weather.temperature)}°C` : null,
-        data.weather.humidity != null ? `${data.weather.humidity}% RH` : null,
-        data.weather.windSpeed != null ? `wind ${data.weather.windSpeed.toFixed(1)} km/h` : null,
-        data.weather.precipitation != null && data.weather.precipitation > 0 ? 'rain' : 'no rain',
-      ].filter(Boolean).join(', '),
-      dispersion: data.analysis.dispersion.note,
-      pollutants: p
-        .filter((x): x is typeof x & { value: number } => x.value != null)
-        .map((x) => `${x.name} ${x.key === 'co' ? x.value.toFixed(1) : Math.round(x.value)}${x.unit}`)
-        .join(', '),
-      whoNote: (() => {
-        const w = data.analysis.who.filter((x) => x.ratio != null).sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0))[0]
-        return w && w.ratio != null ? `${w.name} at ${w.ratio.toFixed(1)}× WHO guideline` : ''
-      })(),
-      activities: data.analysis.activities.map((a) => `${a.key}: ${a.verdictLabel}${a.bestStart ? ` (best ${a.bestDay} ${a.bestStart})` : ''}`).join('; '),
-      members: members.map((m) => ({ name: m.name, ageGroup: m.ageGroup, conditions: m.conditions || 'none', outdoorHours: m.outdoorHours ?? 2, location: m.locLabel || undefined })),
-    }
-  }, [data, members])
+  const buildContext = useCallback(() => buildChatContext(data, members), [data, members])
 
   /** progressive reveal for non-streamed JSON replies (cached answers, fallbacks) */
   const reveal = useCallback((full: string) => {
@@ -331,6 +271,9 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     }
   }, [messages, busy, buildContext, reveal])
 
+  // voice capture (mic button in the composer) — transcripts are sent as messages
+  const { recording, transcribing, startRecording, stopRecording } = useVoiceRecorder((text) => send(text))
+
   const stop = useCallback(() => {
     abortRef.current?.abort()
     if (revealTimer.current) clearInterval(revealTimer.current)
@@ -345,63 +288,6 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     setDegraded(false)
     setDegradeReason(null)
     setLastToolsUsed(null)
-  }
-
-  /* ---------------- voice ---------------- */
-
-  const stopRecording = useCallback(() => {
-    recorderRef.current?.stop()
-    setRecording(false)
-  }, [])
-
-  const startRecording = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      streamRef.current = stream
-      chunksRef.current = []
-      const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : ''
-      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
-      rec.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data) }
-      rec.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop())
-        const blob = new Blob(chunksRef.current, { type: mime || 'audio/webm' })
-        if (blob.size < 1200) {
-          toast.error('No speech captured — try again closer to the mic.')
-          return
-        }
-        setTranscribing(true)
-        try {
-          const buf = await blob.arrayBuffer()
-          let binary = ''
-          const bytes = new Uint8Array(buf)
-          const chunk = 0x8000
-          for (let i = 0; i < bytes.length; i += chunk) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-          }
-          const b64 = btoa(binary)
-          const res = await fetch('/api/asr', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audio: b64, mime: blob.type }),
-          })
-          const json = await res.json()
-          if (!res.ok || !json.text) throw new Error(json.error ?? 'Transcription failed')
-          toast.success('Voice captured')
-          await send(json.text)
-        } catch (e) {
-          toast.error(e instanceof Error ? e.message : 'Voice recognition unavailable right now')
-        } finally {
-          setTranscribing(false)
-        }
-      }
-      recorderRef.current = rec
-      rec.start()
-      setRecording(true)
-      // hard cap at 15 s to keep payload small
-      setTimeout(() => { if (recorderRef.current?.state === 'recording') stopRecording() }, 15000)
-    } catch {
-      toast.error('Microphone permission denied — type your question instead.')
-    }
   }
 
   /* ---------------- render ---------------- */
@@ -460,165 +346,37 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
         </SheetHeader>
 
         {settingsOpen && (
-          <div className="border-b bg-muted/30 px-4 py-3 space-y-3">
-            <div>
-              <p className="flex items-center gap-1.5 text-xs font-semibold">
-                <BrainCircuit className="h-3.5 w-3.5 text-primary" aria-hidden />
-                Brain mode
-                <span className="ml-auto font-normal text-[10px] text-muted-foreground">synced with Telegram</span>
-              </p>
-              <div className="mt-2 grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Brain mode">
-                {BRAIN_OPTIONS.map((o) => {
-                  const active = brainMode === o.id
-                  return (
-                    <button
-                      key={o.id}
-                      role="radio"
-                      aria-checked={active}
-                      disabled={savingSettings}
-                      onClick={() => { if (!active) void saveSettings({ brainMode: o.id }) }}
-                      className={`rounded-lg border px-2 py-1.5 text-center transition-colors ${
-                        active ? 'border-primary bg-primary/10' : 'hover:bg-accent'
-                      } ${savingSettings ? 'opacity-60' : ''}`}
-                    >
-                      <span className={`block text-xs font-medium ${active ? 'font-semibold text-foreground' : ''}`}>{o.label}</span>
-                      <span className="mt-0.5 block text-[9px] leading-tight text-muted-foreground">{o.hint}</span>
-                    </button>
-                  )
-                })}
-              </div>
-              {brainMode === 'auto' && (
-                <p className="mt-1.5 text-[10px] leading-snug text-muted-foreground">
-                  Answers come from the on-device SLM (SmolLM2, ~135 MB, downloaded once at runtime) grounded in the live AQI database through RAG — no remote AI, no quota.
-                </p>
-              )}
-              {brainMode === 'nlp' && (
-                <p className="mt-1.5 text-[10px] leading-snug text-muted-foreground">
-                  Offline engine — instant, zero quota, still runs agent tools (settings changes) deterministically.
-                </p>
-              )}
-            </div>
-            <label className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5">
-                <Wrench className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
-                <span className="text-xs font-medium">Agent tools</span>
-                <span className="text-[10px] text-muted-foreground">live fetches + settings writes</span>
-              </span>
-              <Switch
-                checked={toolsEnabled}
-                disabled={savingSettings}
-                onCheckedChange={(on) => void saveSettings({ toolsEnabled: on })}
-                aria-label="Toggle agent tools"
-              />
-            </label>
-            {!toolsEnabled && (
-              <p className="text-[10px] leading-snug text-muted-foreground">
-                Conversation-only mode: no live fetches, no writes. Alerts commands and the bell menu keep working.
-              </p>
-            )}
-          </div>
+          <ChatPanelSettings
+            brainMode={brainMode}
+            toolsEnabled={toolsEnabled}
+            savingSettings={savingSettings}
+            onBrainMode={(mode) => void saveSettings({ brainMode: mode })}
+            onTools={(on) => void saveSettings({ toolsEnabled: on })}
+          />
         )}
 
-        <div className="flex-1 overflow-y-auto px-4 py-4 min-h-0 scroll-slim">
-          {messages.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
-              <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10">
-                <Sparkles className="h-6 w-6 text-primary" aria-hidden />
-              </span>
-              <div>
-                <p className="text-sm font-medium">Your air copilot is on station</p>
-                <p className="mt-1 text-xs text-muted-foreground max-w-[280px]">
-                  Hindi / Hinglish bhi chalega. Ask anything — or tap a prompt — masks, purifiers, timing, comparisons, settings.
-                </p>
-              </div>
-              <div className="flex w-full flex-col gap-2">
-                {contextualPrompts(data, members).map((q) => (
-                  <button
-                    key={q}
-                    onClick={() => send(q)}
-                    className="rounded-lg border px-3 py-2 text-left text-sm hover:bg-accent transition-colors"
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3" role="log" aria-live="polite" aria-label="Conversation with AERO">
-              {messages.map((m, i) => {
-                const isLast = i === messages.length - 1
-                const thinking = m.role === 'assistant' && isLast && busy && !m.content
-                return (
-                  <div
-                    key={i}
-                    className={
-                      m.role === 'user'
-                        ? 'ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-primary px-3.5 py-2.5 text-sm text-primary-foreground whitespace-pre-wrap'
-                        : 'mr-auto max-w-[90%] rounded-2xl rounded-bl-sm bg-muted px-3.5 py-2.5 text-sm whitespace-pre-wrap leading-relaxed break-words min-w-0 hi-text'
-                    }
-                  >
-                    {thinking ? (
-                      <span className="flex items-center gap-1.5 py-0.5" role="status" aria-label="AERO is thinking">
-                        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" />
-                        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" style={{ animationDelay: '0.2s' }} />
-                        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 breathe" style={{ animationDelay: '0.4s' }} />
-                      </span>
-                    ) : (
-                      <span aria-busy={Boolean(busy && isLast)}>{m.content}</span>
-                    )}
-                  </div>
-                )
-              })}
-              <div ref={bottomRef} />
-            </div>
-          )}
-        </div>
+        <ChatPanelLog
+          messages={messages}
+          busy={busy}
+          data={data}
+          members={members}
+          send={send}
+          bottomRef={bottomRef}
+        />
 
-        <div className="border-t p-3">
-          {messages.length > 0 && (
-            <div className="mb-2 flex justify-end">
-              <Button variant="ghost" size="sm" onClick={reset} className="h-7 text-xs text-muted-foreground">
-                <RefreshCw className="h-3 w-3" aria-hidden /> New chat
-              </Button>
-            </div>
-          )}
-          <form
-            className="flex gap-2"
-            onSubmit={(e) => { e.preventDefault(); send(input) }}
-          >
-            <Input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask about today's air, masks, purifiers…"
-              disabled={busy || transcribing}
-              maxLength={500}
-              aria-label="Message"
-            />
-            {busy ? (
-              <Button type="button" size="icon" variant="outline" onClick={stop} aria-label="Stop generating">
-                <CircleStop className="h-4 w-4" aria-hidden />
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                size="icon"
-                variant={recording ? 'destructive' : 'outline'}
-                disabled={transcribing}
-                onClick={() => (recording ? stopRecording() : startRecording())}
-                aria-label={recording ? 'Stop recording' : 'Record voice question'}
-              >
-                {transcribing ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : recording ? <MicOff className="h-4 w-4" aria-hidden /> : <Mic className="h-4 w-4" aria-hidden />}
-              </Button>
-            )}
-            <Button type="submit" size="icon" disabled={busy || transcribing || !input.trim()} aria-label="Send message">
-              <Send className="h-4 w-4" aria-hidden />
-            </Button>
-          </form>
-          <p className="mt-2 text-[11px] leading-snug text-muted-foreground flex items-center gap-1">
-            <BadgeAlert className="h-3 w-3" aria-hidden />
-            Guidance, not diagnosis. Emergencies → doctor. Voice clips are transcribed, not stored.
-          </p>
-        </div>
+        <ChatPanelComposer
+          hasMessages={messages.length > 0}
+          busy={busy}
+          transcribing={transcribing}
+          recording={recording}
+          input={input}
+          setInput={setInput}
+          send={send}
+          stop={stop}
+          reset={reset}
+          startRecording={startRecording}
+          stopRecording={stopRecording}
+        />
       </SheetContent>
     </Sheet>
   )

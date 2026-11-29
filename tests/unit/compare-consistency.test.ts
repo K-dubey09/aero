@@ -95,3 +95,32 @@ test('istClock: null and garbage inputs yield null (callers keep their fallback)
   assert.equal(istClock(undefined), null)
   assert.equal(istClock('garbage'), null)
 })
+
+// -------------------------------------------------- cross-surface single read path
+
+test('every answering surface reads the SAME backend read path (single source of truth)', () => {
+  const agent = readFileSync(join(ROOT, 'src', 'lib', 'agent', 'snapshot.ts'), 'utf8')
+  const telegram = readFileSync(join(ROOT, 'src', 'lib', 'telegram', 'snapshot.ts'), 'utf8')
+  const route = readFileSync(join(ROOT, 'src', 'app', 'api', 'compare', 'route.ts'), 'utf8')
+  assert.ok(agent.includes('getAirQuality'), 'agent snapshot must read through data-store.getAirQuality')
+  assert.ok(telegram.includes('getAirQuality'), 'telegram snapshot must read through data-store.getAirQuality')
+  assert.ok(route.includes('getAirQuality'), '/api/compare must read the user reading through data-store.getAirQuality')
+})
+
+test('no answering surface talks to the upstream air API directly', () => {
+  for (const f of [
+    'src/lib/agent/snapshot.ts',
+    'src/lib/telegram/snapshot.ts',
+    'src/app/api/compare/route.ts',
+    'src/app/api/air-quality/route.ts',
+  ]) {
+    const src = readFileSync(join(ROOT, f), 'utf8')
+    assert.ok(!src.includes('air-quality-api.open-meteo.com'), `${f} must never call the upstream air API directly — all reads flow through the data-store`)
+  }
+})
+
+test('the insights view renders the dashboard payload, not a parallel fetch', () => {
+  const insights = readFileSync(join(ROOT, 'src', 'components', 'airq', 'insights-view.tsx'), 'utf8')
+  assert.ok(!insights.includes("fetch('/api/air-quality"), 'insights-view must derive from the dashboard payload, not re-fetch air data')
+  assert.match(insights, /data\.aqi != null \? String\(data\.aqi\) : '–'/, 'the Now-AQI stat must show an explicit dash in the no-data state, never the string "null"')
+})

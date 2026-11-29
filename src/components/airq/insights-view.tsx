@@ -92,7 +92,7 @@ export default function InsightsView({ data, briefingInput, onOpenChat }: Props)
           All telemetry feeding AERO&apos;s analysis for {data.city.name}{data.city.region ? ` · ${data.city.region}` : ''}
         </p>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-          <Stat icon={<Gauge className="h-3 w-3" />} label="Now AQI" value={String(data.aqi)} hint={data.category.label} />
+          <Stat icon={<Gauge className="h-3 w-3" />} label="Now AQI" value={data.aqi != null ? String(data.aqi) : '–'} hint={data.category.label} />
           <Stat icon={<History className="h-3 w-3" />} label="Past 24h avg" value={pastMean != null ? String(pastMean) : '–'} hint="hourly mean" />
           <Stat icon={<LineChart className="h-3 w-3" />} label="Next 24h avg" value={nextMean != null ? String(nextMean) : '–'} hint={data.trend.direction} />
           <Stat icon={<Sun className="h-3 w-3" />} label="Temp / RH" value={w.temperature != null ? `${Math.round(w.temperature)}°C` : '–'} hint={w.humidity != null ? `${w.humidity}% humidity` : undefined} />

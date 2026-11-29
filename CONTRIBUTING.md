@@ -58,9 +58,18 @@ Run from the repo root after `npm ci`:
   channel for serverless).
 - **Hooks rules are errors** — `exhaustive-deps` included; use refs/useCallback
   rather than suppressing.
-- **Modularity rules (review-enforced):**
-  - one module = one job; a UI file over ~400 lines is split into focused
-    child components (see `health-member-dialog.tsx`);
+- **Modularity rules (CI-enforced, not just review-enforced):**
+  - one module = one job; ESLint ceilings fail the build on regression —
+    no production file over 420 lines, no function over 320 lines, nesting
+    depth ≤ 4 (`eslint.config.mjs`, scoped to `src/**`);
+  - big engines are decomposed into focused packages behind stable facades —
+    `air-data/` (snapshot · compare · geocode · http · cache), `agent/`
+    (loop · tools · routing · memory), `telegram/`, `nlp/`, `ai/`,
+    `local-ai/`, `scheduler/`, `db/` — existing import paths keep working;
+  - the per-function cyclomatic-complexity ceiling (≤ 12) and the nesting
+    depth ceiling (≤ 4) are the next contract steps: they are currently
+    documented, not enforced, because the SSE frame parsers and the
+    command-dispatcher switches need a deliberate flattening first;
   - shared logic lives in `src/lib` and is unit-tested;
   - no new cross-layer imports (UI never imports Prisma; routes never render).
 - **Comments explain WHY**, never what. Every workaround carries the reason
@@ -89,13 +98,16 @@ src/
                              insights, health, chat-panel, share-dialog …)
     ui/                      shadcn primitives ONLY — dead ones are deleted
   lib/
-    agent.ts                 one tool-using brain, both surfaces
-    local-ai.ts / local-brain.ts   on-device SLM tier (≤150 MB) + composer
+    aqi.ts                   pure CPCB NAQI engine (breakpoints, rankFor, istClock)
+    air-data/                snapshot · compare · geocode · http · cache
+    data-store.ts            one read path: two-tier kv-cache over air-data
+    agent/                   one tool-using brain, both surfaces (loop · tools)
+    local-ai/ / local-brain.ts   on-device SLM tier (≤150 MB) + composer
     rag.ts / rag-core.ts     event-triggered RAG over our own DB
-    nlp-chat.ts              deterministic 30+ intent engine
-    air-data-core.ts / aqi.ts   CPCB data + official scale engine
-    alerts.ts / scheduler.ts    predictive alerts + cron jobs
-    db.ts / crypto.ts        Turso/Prisma + AES-256-GCM field encryption
+    nlp/                     deterministic 30+ intent engine (facade: nlp-chat.ts)
+    cpcb/ · cpcb-server.ts   official feed parsers + city-scoped feed cache
+    alerts.ts / scheduler/   predictive alerts + cron jobs
+    db/ · crypto.ts          Turso/Prisma + AES-256-GCM field encryption
 tests/unit/                  every pure helper, mirrored 1:1 by file name
 scripts/                     e2e harnesses, smoke tests, build tooling
 .github/workflows/ci.yml     the gates, as CI runs them

@@ -62,7 +62,7 @@ for pushes until it is green.
 | 1 | Lint | `npm run lint -- --max-warnings 0` | 0 errors, 0 warnings |
 | 2 | Typecheck | `npx tsc --noEmit` | 0 errors |
 | 3 | Audit | `npm audit --omit=dev --audit-level=high` | 0 high/critical |
-| 4 | Unit tests | `npm test` (or `npm run coverage` for the c8 floor) | all pass (336 as of v4.7.0) |
+| 4 | Unit tests | `npm test` (or `npm run coverage` for the c8 floor) | all pass (394 as of v4.8.0) |
 | 5 | Build | `npm run build` | standalone build + postbuild materialisation logs present |
 | 6 | E2E integrity | `node scripts/e2e-ai-check.mjs` | 46/46 checks |
 | 7 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS |

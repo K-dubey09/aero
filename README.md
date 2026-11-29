@@ -12,7 +12,7 @@ AI briefings & insights · family health shield · predictive Telegram alerts ·
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-336%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-394%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -50,8 +50,9 @@ worse?*
   erroring, predicts crossings ~2 hours ahead on Telegram, and installs as a
   PWA that fits any phone screen.
 - **Clean and maintainable code.** Zero-warning lint with `any`/dead code
-  banned, typecheck and dependency audit as blocking gates, 336 unit tests +
-  a 46-check E2E harness, documented modularity contract
+  banned, typecheck and dependency audit as blocking gates, 394 unit tests +
+  a 46-check E2E harness, CI-enforced size ceilings (no production file
+  exceeds 420 lines), a documented modularity contract
   ([`CONTRIBUTING.md`](CONTRIBUTING.md)) and the full process in
   [`PROCESS.md`](PROCESS.md).
 
@@ -59,10 +60,10 @@ worse?*
 
 | Criterion | Where it lives |
 |---|---|
-| **Code Quality** — structure, readability, maintainability | One job per module (`src/lib` engines, `src/components/airq` UI, `src/app/api` routes); the 700-line health view is split into focused child components; zero-warning ESLint bans `any`, non-null assertions and unused code; `tsc --noEmit` is a gate; architecture documented in the README + [`docs/agent.md`](docs/agent.md) + [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| **Code Quality** — structure, readability, maintainability | One job per module: the big engines are decomposed into focused packages (`src/lib/air-data/`, `agent/`, `telegram/`, `nlp/`, `ai/`, `scheduler/`, `db/`, `local-ai/`) behind stable facades; every production file ≤ 420 lines and every function ≤ 320 lines — **CI-enforced ESLint ceilings**; zero-warning ESLint bans `any`, non-null assertions and unused code; `tsc --noEmit` is a gate; architecture documented in the README + [`docs/agent.md`](docs/agent.md) + [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | **Security** — safe and responsible implementation | AES-256-GCM field encryption, scrypt passwords, signed sessions; same-origin + rate limits on AI endpoints; secret-token-validated Telegram webhook; `Bearer`-gated cron; security headers everywhere; no secrets or weights in the repo — see [`SECURITY.md`](SECURITY.md) |
 | **Efficiency** — optimal use of resources | In-process 135M SLM (no second server); event-triggered RAG embeddings with body-hash dedupe; DB-mediated serving so users never wait on upstreams; single-flight caches; bounded tool hops and wall-clock budgets; repo < 10 MB with runtime-downloaded weights |
-| **Testing** — validation of functionality | 336 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core, scheduler, quota, crypto, WCAG contrast) + 46-check E2E harness + CI matrix on Node 22 and 24 |
+| **Testing** — validation of functionality | 394 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core, scheduler, quota, crypto, WCAG contrast, negative-path API suites, cross-surface consistency guards) + 46-check E2E harness + CI matrix on Node 22 and 24 |
 | **Accessibility** — inclusive and usable design | Skip-to-content link, `role="log" aria-live` chat transcript, labelled dialogs, `aria-pressed` toggles, global `:focus-visible` indicator, `prefers-reduced-motion` honoured in CSS **and** framer-motion, English/Hindi/Hinglish input as first-class — and a unit test that converts the theme tokens through the CSS Color 4 pipeline and asserts **WCAG AA (≥ 4.5:1) for every rendered text pair** in both light and dark themes |
 | **Problem Statement Alignment** — relevance to the stated problem | Built around the urban-air persona end to end: station-first CPCB accuracy, family health shield, personal alert thresholds, predictive Telegram warnings, activity guidance, multilingual chat — every feature above traces to an air-quality need, not to generic AI demo |
 
@@ -92,11 +93,36 @@ story. That contract is enforced in code and locked in by tests:
    monitors where available · CAMS model estimates elsewhere"; model-only
    rows carry a `≈` marker with an explanatory tooltip, and the AERO
    verdict on your rank uses the same vocabulary.
+5. **One read path for every answering surface.** The dashboard, the compare
+   page, AERO's chat answers and the Telegram bot all pull air data through
+   the same `data-store` cache — none of them touches an upstream API
+   directly. That invariant is locked by source-level CI tests that fail if
+   any surface ever regresses to a private fetch or its own AQI math
+   (`tests/unit/compare-consistency.test.ts`).
 
 The v4.7.0 release fixed a real user-reported inconsistency (a pinpoint
 reading displayed against a stale list position — "#30 of 67 — 314" while
-#1 read 288) and documented the post-mortem in
-[`CHANGELOG.md`](CHANGELOG.md).
+#1 read 288); v4.8.0 locked the remaining surface end to end. The full
+post-mortems live in [`CHANGELOG.md`](CHANGELOG.md).
+
+## Requirement traceability — Challenge 6, item by item
+
+Every requirement of the *Urban Air Quality Assistant* brief maps to named
+modules and named test suites — nothing is a demo-only stub:
+
+| Challenge 6 requirement | Implementation | Verified by |
+|---|---|---|
+| Live CPCB AQI (0–500) for any Indian locality | `src/lib/air-data/snapshot.ts` (station-first merge), `air-station.ts`, `cpcb/` feed parsers | `aqi.test.ts` · `cpcb.test.ts` · `predictive-crossing.test.ts` |
+| Hourly CAMS forecast + official averaging windows | `cpcbWindowed` in `src/lib/aqi.ts`, hourly series in `air-data/snapshot.ts` | `cpcb-windows.test.ts` · `aqi.test.ts` |
+| English / Hindi / Hinglish responses | `src/lib/nlp/` (intents + language routing), `telegram/` pipeline, `local-ai/prompt.ts` | `nlp-chat.test.ts` · `telegram-bot.test.ts` · `local-ai.test.ts` |
+| Smart, tool-using assistant | `src/lib/agent/` (loop, tools, memory), `src/lib/ai/` provider routing | `agent.test.ts` · `nlp-tool-bridge.test.ts` |
+| Individual family health profiles | `/api/family` + `src/lib/health.ts`, AES-256-GCM at rest in `crypto.ts` | `health.test.ts` · `auth-crypto.test.ts` · `crypto-guard.test.ts` |
+| ~2-hour predictive Telegram alerts | `src/lib/scheduler/` (tick + runners), `alerts.ts` crossing forecast, `telegram/alerts.ts` | `scheduler.test.ts` · `alerts.test.ts` · `predictive-crossing.test.ts` |
+| Low-emission routines & indoor air guidance | `planActivities` + `indoorEstimate` in `src/lib/analytics.ts`, indoor simulator card | `analytics.test.ts` |
+| Sustainable commute impact | Activity verdicts (walk/cycle) in `planActivities`, hourly activity strip | `analytics.test.ts` |
+| Weekly air report | `src/lib/weekly-digest.ts` + `/api/cron/weekly-digest` | `weekly-digest.test.ts` |
+| Multilingual PWA, accessible | `public/manifest.webmanifest`, WCAG-AA token pipeline, ARIA contracts | `a11y.test.ts` + axe-core CI job (light/dark × mobile/desktop) |
+| Cross-surface data consistency | `rankFor` + one `data-store` read path, atomic `/api/compare` | `compare-consistency.test.ts` |
 
 ## Release notes
 
@@ -151,7 +177,8 @@ The full methodology, verified case studies and known limits:
 ## AERO is now an agent — with a control plane
 
 The chat used to see ONE pre-baked data block and refuse everything else.
-Now a single tool-using brain (`src/lib/agent.ts`) serves **both** the web
+Now a single tool-using brain (`src/lib/agent/` — loop, tools, routing behind
+a stable facade) serves **both** the web
 chat and the Telegram bot — one loop, two mouths:
 
 - **Tools the model calls itself** (Gemini function calling, max 4 bounded hops,
@@ -185,7 +212,7 @@ conversation (no live fetches, no writes) without touching app features like
 
 ### The NLP engine is agentic too
 
-AERO Lite v2 (`src/lib/nlp-chat.ts`) is a 30+-intent deterministic engine —
+AERO Lite v2 (`src/lib/nlp/`) is a 30+-intent deterministic engine —
 and it runs REAL agent tools with zero AI quota through a conservative
 free-text → tool planner (`nlpToolPlan`): "set my alert limit to 150",
 "alerts off", "nlp mode karo", "tools off", "reset our chat" all execute
@@ -266,11 +293,12 @@ Next.js 16 (App Router, single deployment — UI + API + scheduler)
 ├─ /api/cron/tick (+ prefetch, refresh-aqi, weekly-digest)
 │                                 ← secret-gated scheduler: refresh, alerts, digest
 ├─ /health                        ← liveness: DB target, IST clock, AI provider
-├─ src/lib: cpcb.ts · cpcb-server.ts · air-data-core.ts · aqi.ts
-│            agent.ts (tool loop) · nlp-chat.ts (30+ intents + tool bridge)
-│            local-ai.ts + local-brain.ts (on-device SLM, verified) · rag.ts (triggered embeddings)
-│            user-settings.ts (brain mode + tools KV) · telegram-bot.ts · scheduler.ts
-│            kv-cache.ts · data-store.ts · messaging.ts · push-client.ts
+├─ src/lib: aqi.ts (pure CPCB engine) · air-data/ (snapshot·compare·geocode)
+│            data-store.ts + kv-cache.ts (two-tier cache, one read path)
+│            agent/ (tool loop) · nlp/ (30+ intents + tool bridge)
+│            ai/ (provider routing) · local-ai/ + local-brain.ts (on-device SLM)
+│            rag.ts (triggered embeddings) · user-settings.ts (control-plane KV)
+│            telegram/ · scheduler/ · db/ · messaging.ts · push-client.ts
 └─ Prisma + @prisma/adapter-libsql ← hosted Turso (libSQL), Mumbai
 ```
 
@@ -353,7 +381,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 336 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core, WCAG contrast…) |
+| `npm test` | 394 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core, WCAG contrast, negative-path API suites…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint (warnings are errors) |
@@ -433,7 +461,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **325 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **394 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
   local SLM prompt/validation/grounding gates, the RAG core (dimension/finiteness
   validation, ranking, purge, dedupe), the scheduler cooldowns, quota

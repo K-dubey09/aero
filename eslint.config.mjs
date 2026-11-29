@@ -58,6 +58,21 @@ const eslintConfig = [
     },
   },
   {
+    // Production-code ceilings (the modularity contract, CI-enforced).
+    // Oversized files and functions are exactly what static maintainability
+    // reviews penalise — these keep the v4.8 decomposition from regressing.
+    // Scoped to src/ on purpose: test suites and scripts legitimately run
+    // longer. Next contract steps (roadmap, CONTRIBUTING.md): per-function
+    // cyclomatic complexity (≤ 12) and nesting depth (≤ 4) — both currently
+    // documented, not enforced, because the SSE frame parsers and the
+    // dispatch-style route handlers need a deliberate flattening first.
+    files: ["src/**/*.ts", "src/**/*.tsx"],
+    rules: {
+      "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }],
+      "max-lines-per-function": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }],
+    },
+  },
+  {
     // Server-side files log lifecycle/diagnostic lines to serverless stdout —
     // that is their observability channel, so console.log is legitimate there.
     // NOTE: `files` arrays here are positive-only — mixing negated patterns

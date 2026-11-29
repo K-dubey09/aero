@@ -9,6 +9,64 @@ Dates are the commit dates in this repository (all development happened in
 the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
 challenge).
 
+## [4.8.0] — 2026-11-29
+
+### Whole-codebase modularity, CI-enforced size ceilings, and the consistency contract locked on every answering surface
+
+A follow-up audit after the v4.7.0 data-integrity fix went through the whole
+tree and closed every remaining gap in three areas: consistency logic,
+maintainability and negative-path coverage.
+
+**Consistency — no surface can tell its own data story anymore**
+
+- **One read path, now enforced by CI.** The dashboard, the compare page,
+  AERO's chat answers and the Telegram bot all already read through the same
+  `data-store` cache (v4.7.0); four new source-level tests in
+  `tests/unit/compare-consistency.test.ts` now FAIL the build if any surface
+  regresses to a direct upstream call or a private fetch — the invariant no
+  longer depends on review discipline.
+- **Honest no-data rendering everywhere.** The insights view's "Now AQI" stat
+  rendered `String(data.aqi)` — the literal string "null" — for a no-data
+  reading; every AQI stat now renders an explicit dash in the no-data state,
+  guarded by a test.
+
+**Modularity — the big engines decomposed, the ceilings CI-enforced**
+
+- **Every oversized module split into cohesive packages behind stable
+  facades** (public export surfaces unchanged, all 394 tests green):
+  `telegram-bot.ts` 1376→66, `nlp-chat.ts` 1021→67, `agent.ts` 995→43,
+  `ai-provider.ts` 839→40, `air-data-core.ts` 791→34, `scheduler.ts` 670→52,
+  `local-ai.ts` 518→45, `db.ts` 516→32, `cpcb.ts` 486→58, `/api/chat`
+  490→325, `chat-panel.tsx` 625→383, `page.tsx` 570→325,
+  `dashboard.tsx` 529→60 (hero/reports/daystrip modules),
+  `alerts-menu.tsx` 480→347, `health-member-dialog.tsx` 335→230.
+  The largest production file in `src/` is now 384 lines (was 1376).
+- **Maintainability ceilings are ESLint errors, not conventions:** `max-lines`
+  420 and `max-lines-per-function` 320 over `src/**` — the
+  decomposition cannot regress. The per-function cyclomatic-complexity
+  ceiling (≤ 12) is documented as the next contract step in
+  [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **Module-top doc comments** on every new module: purpose, inputs/outputs,
+  failure behaviour.
+
+**Testing & accessibility**
+
+- **Negative-path API suites** (`tests/unit/api-negative-auth.test.ts`,
+  `api-negative-validation.test.ts`): fail-closed auth gates on the protected
+  routes, cron bearer rejection, Telegram webhook secret rejection and
+  payload-validation negatives — locking the v4.6 hardening in as regression
+  guards. Suite total: **394 unit tests, all passing** (was 336).
+- The a11y source-contract test follows the chat-panel split (the live-region
+  markup lives in `chat-panel-messages.tsx`), and the skeleton/Telegram
+  status regions gained `role="status"`.
+- README gains the **Challenge 6 requirement traceability matrix** — every
+  brief requirement mapped to the exact modules and test suites that
+  implement and verify it.
+
+**Quality cycle:** zero-warning lint (with the new ceilings), strict
+`tsc --noEmit`, `npm audit` clean, full unit suite green, production build
+verified.
+
 ## [4.7.0] — 2026-11-29
 
 ### Data integrity & consistency — the compare page can no longer contradict the dashboard
@@ -182,7 +240,8 @@ passing**; `tsc --noEmit` and zero-warning lint green.
   accounts with encrypted family data, per-member locations, hyperlocal AQI,
   streaming chat, cached insights, rate limits, serverless-aware resilience.
 
-[4.7.0]: https://github.com/K-dubey09/aero/compare/v4.6.0...main
+[4.8.0]: https://github.com/K-dubey09/aero/compare/v4.7.0...main
+[4.7.0]: https://github.com/K-dubey09/aero/compare/v4.6.0...v4.7.0
 [4.6.0]: https://github.com/K-dubey09/aero/compare/v4.5.2...v4.6.0
 [4.5.2]: https://github.com/K-dubey09/aero/compare/v4.5.1...v4.5.2
 [4.5.1]: https://github.com/K-dubey09/aero/compare/v4.5.0...v4.5.1

@@ -1,3 +1,16 @@
+/**
+ * POST /api/chat — the web app's chat endpoint. PUBLIC FACADE: the request
+ * pipeline (origin guard → validation → rate limit → control plane → first-
+ * turn answer cache → SSE stream) lives here; the grounding context renders
+ * in @/lib/chat/context, pure reply helpers in @/lib/chat/helpers and the
+ * default local answering brain (deterministic harness + on-device SLM) in
+ * @/lib/chat/smart-fallback. Key inputs: message history + ChatContext.
+ * Key outputs: an SSE stream of meta/delta/done events. Failure modes: the
+ * legacy remote-agent path degrades into smartFallback on provider errors;
+ * every reply is cached only when pure conversational; the stream always
+ * closes with a done event.
+ */
+
 import { NextRequest } from 'next/server'
 import { smoothChunks, aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
 import { getCached, putCached, subtleTtlMs } from '@/lib/ai-cache'
@@ -5,199 +18,21 @@ import { readAiEntry, writeAiEntry, aiCacheScope } from '@/lib/ai-store'
 import { AI_LIMITS, rateLimitGlobal, subjectKey, clientIp } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth'
 import { sameOriginGuard } from '@/lib/origin-guard'
-import {
-  nlpReply,
-  nlpToolPlan,
-  nlpToolConfirm,
-  detectLanguage,
-  classifyIntent,
-  isRewritableIntent,
-  type NlpContext,
-  type NlpLang,
-} from '@/lib/nlp-chat'
-import { localBrainTurn } from '@/lib/local-brain'
-import { localSlmEnabled } from '@/lib/local-ai'
 import { MIN_ANSWER_CHARS } from '@/lib/gemini'
-import {
-  runAgentTurn,
-  executeToolCall,
-  readAlertSettings,
-  mentionsOtherLocation,
-  type AgentSubject,
-  type AgentTurn,
-} from '@/lib/agent'
-import { loadAgentSettings, type LoadedSettings } from '@/lib/user-settings'
+import { runAgentTurn, mentionsOtherLocation, type AgentSubject, type AgentTurn } from '@/lib/agent'
+import { loadAgentSettings } from '@/lib/user-settings'
+import { localSlmEnabled } from '@/lib/local-ai'
 import { requestId as reqId, logEvent } from '@/lib/obs'
+import { contextLines, type ChatMessage, type ChatContext } from '@/lib/chat/context'
+import { stripMarkdown, hashString } from '@/lib/chat/helpers'
+import { smartFallback } from '@/lib/chat/smart-fallback'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-interface ChatMessage { role: 'user' | 'assistant'; content: string }
-
-export interface ChatContext {
-  location?: string
-  aqi?: number
-  category?: string
-  dominant?: string
-  trend?: string
-  bestWindow?: string | null
-  weather?: string
-  dispersion?: string
-  pollutants?: string
-  whoNote?: string
-  briefing?: string
-  activities?: string
-  members?: Array<{ name: string; ageGroup: string; conditions: string; outdoorHours?: number; location?: string }>
-}
-
-function contextLines(ctx: ChatContext): string[] {
-  const lines: string[] = []
-  if (ctx.location) lines.push(`Location: ${ctx.location}`)
-  if (ctx.aqi != null) lines.push(`Current AQI (CPCB): ${ctx.aqi} — category "${ctx.category ?? 'unknown'}"`)
-  if (ctx.dominant) lines.push(`Dominant pollutant: ${ctx.dominant}`)
-  if (ctx.pollutants) lines.push(`Readings: ${ctx.pollutants}`)
-  if (ctx.whoNote) lines.push(`WHO comparison: ${ctx.whoNote}`)
-  if (ctx.weather) lines.push(`Weather now: ${ctx.weather}`)
-  if (ctx.dispersion) lines.push(`Atmospheric dispersal: ${ctx.dispersion}`)
-  if (ctx.trend) lines.push(`Next-hours trend: ${ctx.trend}`)
-  if (ctx.bestWindow) lines.push(`Cleanest 3-hour window ahead: ${ctx.bestWindow}`)
-  if (ctx.activities) lines.push(`Activity planner verdicts: ${ctx.activities}`)
-  if (ctx.briefing) lines.push(`AI daily briefing (already computed, reuse facts): ${ctx.briefing}`)
-  if (ctx.members?.length) {
-    lines.push('FAMILY: ' + ctx.members
-      .map((m) => `${m.name} (${m.ageGroup}${m.conditions && m.conditions !== 'none' ? `, ${m.conditions.replace(',', ', ')}` : ''}${m.location ? `, at ${m.location}` : ''}${m.outdoorHours != null ? `, ~${m.outdoorHours}h outdoors/day` : ''})`)
-      .join('; '))
-  }
-  return lines
-}
-
-/** strip markdown decorations per delta (streaming-safe: deletes leftovers too) */
-const stripMarkdown = (s: string) => s.replace(/\*\*|__|#{1,6}\s*|`{1,3}/g, '')
-
-function fallbackReply(ctx: ChatContext): string {
-  const aqi = ctx.aqi ?? 0
-  const cat = (ctx.category ?? '').toLowerCase()
-  return aqi >= 301 || cat.includes('very poor') || cat.includes('severe')
-    ? 'Air is at unhealthy levels right now. Keep everyone indoors, run HEPA purifiers, and wear N95 masks if you must step out. If a family member feels breathless or wheezy, contact a doctor.'
-    : aqi >= 201 || cat.includes('poor')
-      ? 'Air quality is poor today. Shorten outdoor time, use N95 masks outside, and let the family exercise indoors instead.'
-      : 'Air quality is manageable today, but sensitive members (children, seniors, asthma) should still limit long outdoor exertion. Check the cleanest window on the dashboard before planning outings.'
-}
-
-/**
- * The LOCAL copilot turn — the DEFAULT answering brain of the app (v4.4):
- * deterministic harness first, then the on-device SLM. Used for every mode
- * unless an operator disabled the SLM tier via env (the legacy remote-agent
- * block below serves only that configuration).
- *
- * Flow: an unambiguous settings request goes through nlpToolPlan → the SAME
- * tool executors the remote agent uses → an honest confirmation from the
- * actual tool result; deterministic intents (AQI, compare, forecast, health)
- * answer instantly from the live context.
- *
- * When NO deterministic intent matches, the SLM tier takes the turn: harness
- * tool assist (live snapshot for any named place) + RAG over our own database
- * + the ≤150 MB on-device SLM composing a VERIFIED reply (the answer ships
- * only after the grounding gate; the deterministic skeleton answers otherwise).
- */
-async function smartFallback(
-  subject: AgentSubject,
-  history: Array<{ role: string; content: string }>,
-  ctx: ChatContext,
-  settings: LoadedSettings,
-): Promise<{ text: string; toolUsed: string | null; lang: NlpLang; engine: 'nlp' | 'local-slm'; model?: string; usedSlm?: boolean; slmError?: string; slmAttempted?: boolean }> {
-  const last = history[history.length - 1]
-  const lang = detectLanguage(last?.content ?? '')
-
-  // deterministic tool bridge (only when the user allows agent tools)
-  if (settings.toolsEnabled && last?.content) {
-    const plan = nlpToolPlan(last.content)
-    if (plan) {
-      try {
-        const { result } = await executeToolCall(subject, plan.tool, plan.args)
-        return {
-          text: nlpToolConfirm(plan, result, lang, 'web'),
-          toolUsed: plan.tool,
-          lang,
-          engine: 'nlp',
-        }
-      } catch {
-        // executor threw — fall through to the conversational answer below
-      }
-    }
-  }
-
-  // ground the intent engine with the alert settings (cheap read; never blocks)
-  let alerts: NlpContext['alerts'] = undefined
-  try {
-    const s = (await readAlertSettings(subject)) as {
-      alertsEnabled?: boolean
-      threshold?: number
-      homeLocation?: string | null
-      surface?: string
-    }
-    if (s && typeof s.threshold === 'number') {
-      alerts = {
-        enabled: Boolean(s.alertsEnabled),
-        threshold: s.threshold,
-        home: s.homeLocation ?? null,
-      }
-    }
-  } catch { /* alerts info is an enhancement */ }
-
-  const nlpCtx: NlpContext = {
-    location: ctx.location,
-    aqi: ctx.aqi,
-    category: ctx.category,
-    dominant: ctx.dominant,
-    trend: ctx.trend,
-    bestWindow: ctx.bestWindow ?? null,
-    weather: ctx.weather,
-    dispersion: ctx.dispersion,
-    pollutants: ctx.pollutants,
-    whoNote: ctx.whoNote,
-    activities: ctx.activities,
-    members: ctx.members,
-    alerts,
-    brainMode: settings.brainMode,
-    toolsEnabled: settings.toolsEnabled,
-    surface: 'web',
-  }
-  const nlpText = nlpReply(history, nlpCtx)
-  const intent = last?.content ? classifyIntent(last.content) : null
-  let slmAttempted = false
-  // v4.4 SLM-first: DATA/KNOWLEDGE intents build their verified text here and
-  // the on-device SLM composes the final reply from it; open-ended / off-topic
-  // questions go straight to the tier (RAG knowledge path). Tool writes and
-  // pure chat mechanics (greetings, settings reads/writes) stay instant.
-  const rewriteable = isRewritableIntent(intent) && Boolean(nlpText)
-  const openEnded = !nlpText || intent === 'off_topic'
-  if ((rewriteable || openEnded) && localSlmEnabled() && last?.content) {
-    slmAttempted = true
-    const local = await localBrainTurn({
-      subject,
-      question: last.content,
-      history: history.slice(0, -1),
-      facts: contextLines(ctx),
-      toolsEnabled: settings.toolsEnabled,
-      surface: 'web',
-      preferredTemplate: rewriteable ? (nlpText ?? undefined) : undefined,
-    })
-    if (local?.text) {
-      // usedSlm=true → SLM-composed and verified; usedSlm=false → the verified
-      // skeleton answered and local.slmError (if any) says why the SLM stood down
-      return { text: local.text, toolUsed: local.toolUsed, lang, engine: 'local-slm', model: local.model, usedSlm: local.usedSlm, slmError: local.slmError }
-    }
-  }
-  if (nlpText) return { text: nlpText, toolUsed: null, lang, engine: 'nlp', slmAttempted }
-  return { text: fallbackReply(ctx), toolUsed: null, lang, engine: 'nlp', slmAttempted }
-}
-
-function hashString(s: string): string {
-  let h = 5381
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0
-  return (h >>> 0).toString(36)
-}
+// Re-exported for existing type imports — the payload shape lives in
+// @/lib/chat/context (pure code motion, same public surface as before).
+export type { ChatContext, ChatMessage } from '@/lib/chat/context'
 
 export async function POST(req: NextRequest) {
   const rid = reqId(req)

@@ -123,7 +123,12 @@ test('a skip-to-content link is the first focusable element (WCAG 2.4.1)', () =>
 })
 
 test('the chat transcript is a polite live region so answers are announced (WCAG 4.1.3)', () => {
-  const chat = readFileSync(join(ROOT, 'src', 'components', 'airq', 'chat-panel.tsx'), 'utf8')
+  // The transcript markup lives in the chat-panel-messages module since the
+  // chat-panel split — the a11y contract covers the whole module family.
+  const chatDir = join(ROOT, 'src', 'components', 'airq')
+  const chat = ['chat-panel.tsx', 'chat-panel-messages.tsx']
+    .map((f) => readFileSync(join(chatDir, f), 'utf8'))
+    .join('\n')
   assert.match(chat, /role="log"/)
   assert.match(chat, /aria-live="polite"/)
 })
