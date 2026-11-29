@@ -97,10 +97,18 @@ function fallback(b: InsightBody): InsightResult {
   if (b.mode === 'compare') {
     const c = b.compare
     return {
-      headline: c?.rank ? `#${c.rank} of ${c.total} cities — ${c.rank <= 10 ? 'among the most polluted' : c.rank <= 30 ? 'moderately polluted' : 'on the cleaner side'}` : `${loc} vs the city network`,
+      headline: c?.rank
+        ? `#${c.rank} of ${c.total} cities — ${c.rank === 1 ? 'the dirtiest reading right now' : c.rank <= 10 ? 'among the most polluted' : c.rank <= 30 ? 'moderately polluted' : 'on the cleaner side'}`
+        : `${loc} vs the city network`,
       points: [
-        c?.rank ? `Your location ranks #${c.rank} of ${c.total} monitored cities.` : 'Live CPCB ranking refreshed every 10 minutes.',
-        c?.dirtiest ? `Dirtiest now: ${c.dirtiest.name} (AQI ${c.dirtiest.aqi})${c.cleanest ? ` · cleanest: ${c.cleanest.name} (AQI ${c.cleanest.aqi})` : ''}.` : `Your pinpoint AQI is ${c?.myAqi ?? aqi}.`,
+        c?.rank
+          ? `Your location ranks #${c.rank} of ${c.total} monitored cities${c.rank === 1 ? ' — every city in the network reads cleaner than your air right now' : ''}.`
+          : 'City-network snapshot: official CPCB monitors plus model estimates.',
+        c?.dirtiest
+          ? (c.rank === 1
+              ? `Your ${c.myAqi ?? aqi} tops the snapshot — the dirtiest city, ${c.dirtiest.name}, reads ${c.dirtiest.aqi}.${c.cleanest ? ` Cleanest: ${c.cleanest.name} (AQI ${c.cleanest.aqi}).` : ''}`
+              : `Dirtiest now: ${c.dirtiest.name} (AQI ${c.dirtiest.aqi})${c.cleanest ? ` · cleanest: ${c.cleanest.name} (AQI ${c.cleanest.aqi})` : ''}.`)
+          : `Your pinpoint AQI is ${c?.myAqi ?? aqi}.`,
         `The delta column shows which cities breathe dirtier or cleaner air than your ${c?.myAqi ?? aqi}.`,
       ],
       actions: [aqi >= 201 ? 'Your air is unhealthy — mask up outdoors.' : aqi >= 101 ? 'Sensitive members should limit outdoor exertion.' : 'Air is acceptable for normal activity.'],

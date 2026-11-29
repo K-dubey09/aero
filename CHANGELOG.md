@@ -1,0 +1,194 @@
+# Changelog
+
+All notable changes to AeroGuard AI are documented here. Versions follow
+semver; the released app version always comes from `package.json` via
+`src/lib/app-version.ts` (single source of truth — `/health` and the API
+index report exactly what ships).
+
+Dates are the commit dates in this repository (all development happened in
+the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
+challenge).
+
+## [4.7.0] — 2026-11-29
+
+### Data integrity & consistency — the compare page can no longer contradict the dashboard
+
+A user report against the live deployment (`2026-11-29 ~17:00 IST`) exposed a
+real correctness bug: a pinpoint location at Crossings Republik (Ghaziabad)
+showed **AQI 314 on the dashboard**, while the compare page displayed
+**"#30 of 67 — 314"** right next to **Mumbai ranked #1 at 288** — an
+impossible combination, plus two different AQI stories for the same air.
+
+**Root causes found and fixed:**
+
+- **Rank was derived by id-matching, not by value.** The compare UI located
+  the *nearest monitored city's* id inside the ranking list (Ghaziabad sat at
+  position 30) and printed the user's fresh pinpoint value (314) next to that
+  stale list position. `rankFor()` in `src/lib/aqi.ts` is now THE single
+  ranking rule — competition ranking (1 + rows with strictly higher AQI,
+  ties share the better rank, null rows never outrank values, a null reading
+  has no rank) — used by the server snapshot, the client fallback and the
+  tests. At 314 with a network maximum of 288, the correct rank is **#1**.
+- **The rank is now computed server-side, atomically.** `/api/compare`
+  returns one `CompareSnapshot` (`cities` + `you` + `rank` + `observedAt`):
+  the city list comes from the shared backend sweep cache, and the user's
+  reading flows through the SAME read path and cache as the dashboard gauge
+  (station-first), so `you.aqi` is always the number the dashboard shows and
+  the rank always describes the values on screen.
+- **Observation timestamps instead of vague freshness.** Every compare row
+  now carries `observedAt` (official feed instant or model hour); a new
+  `istClock()` helper renders both timestamp shapes the backend emits — ISO
+  instants from the CPCB feed are converted UTC → IST (a blind slice used to
+  print UTC), local wall-clock model hours pass through. The dashboard
+  shows "reading HH:MM IST · fetched N min ago" instead of a bare cache age.
+- **Honest labels.** "City ranking — live CPCB AQI" became "CPCB National
+  AQI · official ground monitors where available · CAMS model estimates
+  elsewhere", with a `≈` superscript on model-estimated rows (tooltip
+  explains) and a per-row `title` naming the source. The AERO compare
+  verdict fallback uses the same language, with a dedicated #1 wording
+  ("every city in the network reads cleaner than your air right now").
+
+**Quality cycle:** 11 new unit tests in `tests/unit/compare-consistency.test.ts`
+— including the exact reported snapshot (314 vs max 288 → #1) and
+source-level guards that fail CI if the view ever ranks by `findIndex` again
+or relabels model data as "live CPCB". Suite total: **336 unit tests, all
+passing**; `tsc --noEmit` and zero-warning lint green.
+
+## [4.6.0] — 2026-11-29
+
+### Audit hardening — security fail-closed, honest data, verified everywhere
+
+- **Authentication fails closed.** Production refuses to authenticate while
+  `AUTH_SECRET` is unset (a well-known fallback could otherwise forge
+  sessions and decrypt fields). The Telegram webhook answers **503** when its
+  expected secret cannot be resolved — a database outage can never switch
+  authentication off. Cron endpoints close without `CRON_SECRET` in
+  production and accept the secret only through the `Authorization` header
+  (the `?key=` escape is dev/test-only; secrets in URLs leak into logs).
+- **Zero-downtime encryption-key rotation.** Ciphertext stays `v1`-versioned;
+  `ENCRYPTION_KEY_CURRENT` + `ENCRYPTION_KEY_PREVIOUS` decrypt across a
+  rotation while login lookups keep deriving from the master secret. An
+  idempotent, verified, backed-up migration (`scripts/encrypt-legacy-fields.mjs`)
+  encrypts legacy plaintext rows.
+- **Missing data can never look like clean air.** `computeAqi({})` returns
+  **null** — an empty/partial/stale reading set renders an explicit grey
+  "No Data" state (gauge, compare grid, daily rows), never AQI 0/"Good", and
+  alerts/forecasts/briefings skip it. Partial sub-index coverage and readings
+  older than 90 minutes are announced in the UI (`dataStatus` telemetry).
+- **Distributed rate limiting + session revocation.** Auth brute-force
+  budgets enforced through a shared Turso fixed-window tier (atomic
+  `INSERT … ON CONFLICT … RETURNING`) across every serverless instance;
+  session tokens carry `sessionVersion`, so a password change instantly
+  invalidates every issued token. Password changing is a first-class endpoint.
+- **Thundering-herd fix.** Cold-cache fetches are single-flight — 25
+  simultaneous first-visits produce exactly ONE upstream fetch (load smoke
+  went from 13 random 5xx to **zero**, with p99 3.6 s → 0.97 s).
+- **Cold-serverless SLM guard.** If the model can't load within 4.5 s, the
+  deterministic grounded answer ships immediately while the load continues in
+  the background. Containers bake the weights in (`Dockerfile` pre-fetch +
+  `TRANSFORMERS_OFFLINE=1`) for a true zero-cold-start tier.
+- **CI proves the real AI path.** A REAL on-device SLM inference runs as a
+  blocking job, plus the agent-loop harness, a 25-user zero-5xx load smoke,
+  axe-core WCAG audits (light/dark × mobile/desktop — zero critical/serious),
+  a c8 coverage floor, and gitleaks secret scanning over the whole history.
+- **Keyboard + typography a11y.** Skip-link/first-tab-stop, dialog focus +
+  Escape restore asserted; chart cells and icon-only buttons got real
+  accessible names; every chart has a screen-reader data table; Devanagari
+  text renders with matra-safe line height.
+
+## [4.5.2] — 2026-11-29
+
+- **Production performance, measured and published.** 30 real end-to-end
+  requests per endpoint against the live deployment — cold/warm p50/p95 for
+  `/health` and `/api/chat`, reproducible with `scripts/bench-prod.mjs`.
+- **Deployment trade-offs documented** — Vercel serverless vs the shipped
+  Render/Docker persistent-container targets (`Dockerfile`, `render.yaml`):
+  zero cold-start SLM vs scale-to-zero, and when to choose each.
+- **One version, one source.** `/health` and the API index read the app
+  version from `package.json` (`src/lib/app-version.ts`); the hardcoded
+  copies had drifted (4.5.0 / 3.4.0).
+
+## [4.5.1] — 2026-11-29
+
+- **WCAG AA everywhere** — a unit test converts the theme tokens through the
+  CSS Color 4 pipeline and asserts ≥ 4.5:1 for every rendered text pair in
+  light and dark themes.
+- **Single ground-truth source** — the optional WAQI fallback feed was
+  removed entirely; the headline AQI comes from the official data.gov.in CPCB
+  publication or the clearly-labelled CPCB-indexed CAMS model estimate.
+- Process documentation (`PROCESS.md`) shipped as the operating manual.
+
+## [4.5.0] — 2026-11-29
+
+- **The quality system.** Strict lint as a hard gate (zero `any`, zero
+  non-null assertions in `src/`, hook-correctness errors, `--max-warnings 0`);
+  `ignoreBuildErrors` removed and `tsc --noEmit` added to CI; 42 unused
+  dependencies and 32 unused UI components deleted; modularity contract in
+  [`CONTRIBUTING.md`](CONTRIBUTING.md); dependencies current with 0 npm audit
+  vulnerabilities.
+- **SLM bundle fix for Vercel lambdas.** The standalone/Vercel bundle could
+  silently lose the SLM tier (Turbopack deleted staged externals; output
+  tracing dropped `onnxruntime-common`'s CJS half and napi-v6 natives). The
+  build materialises everything it needs — proven by booting the standalone
+  server with real `engine: local-slm` replies.
+- **Security headers** on every route (clickjacking, sniffing, referrer,
+  permissions policy — voice/geo stay `(self)`).
+- **UI & accessibility polish** — adaptive prompt chips, skip-to-content
+  link, live-region chat log, global `:focus-visible` indicator,
+  `prefers-reduced-motion` honoured in CSS and framer-motion.
+
+## [4.4.0] — 2026-11-28 (patched through 4.4.4)
+
+- **The on-device SLM is THE answering brain** — every conversational reply
+  on web chat and Telegram is composed by the ≤150 MB on-device tier; no
+  remote AI on any user-facing path. SLM-first routing with a verified
+  skeleton, grounding gate with advice-direction consistency, measured
+  few-shot prompting for a 135M model, honest degradation reasons, Vercel
+  bundle tracing fixes, and a two-shot rewrite demo with template-faithful
+  gate (3/4 verified SLM compositions).
+
+## [4.3.0] — 2026-11-28
+
+- **AERO Local: a ≤150 MB on-device brain (SLM + RAG, zero quota).**
+  SmolLM2-135M-Instruct (int8 ONNX) + BGE-small embedder downloaded at
+  runtime from the HF CDN (never committed, never bundled). RAG over the
+  app's own database with body-hash dedupe and off-hot-path draining;
+  verification before release — the tier cannot hallucinate past the
+  grounding gate.
+
+## [4.2.0] — 2026-11-28
+
+- **AERO agent control plane** — tool-using loop shared by web chat and
+  Telegram: live snapshots for any Indian place, `compare_places`, family
+  profiles, guarded settings writes, brain modes (auto/nlp), tools switch,
+  persistent per-chat memory, agentic NLP v2.
+
+## [4.1.0] — 2026-11-28
+
+- **AERO Agent** — the tool-using loop replacing the single pre-baked data
+  block, with bounded hops and clamped arguments.
+
+## [4.0.0] — 2026-11-27
+
+- **CPCB averaging windows on the model path** (24 h for PM2.5/PM10/NO₂/SO₂/
+  NH₃, 8 h for CO/O₃ with official minimum-data rules), locality-level
+  geocoding fix, AI origin guard, docs suite, MIT license, IEEE-style project
+  report.
+
+## Earlier (3.x, 2026-11-26 → 2026-11-27)
+
+- Persistent-by-proof storage (per-deployment Turso branch defeat), locked
+  Telegram webhook, honest NLP degradation, live-read retry, private
+  accounts with encrypted family data, per-member locations, hyperlocal AQI,
+  streaming chat, cached insights, rate limits, serverless-aware resilience.
+
+[4.7.0]: https://github.com/K-dubey09/aero/compare/v4.6.0...main
+[4.6.0]: https://github.com/K-dubey09/aero/compare/v4.5.2...v4.6.0
+[4.5.2]: https://github.com/K-dubey09/aero/compare/v4.5.1...v4.5.2
+[4.5.1]: https://github.com/K-dubey09/aero/compare/v4.5.0...v4.5.1
+[4.5.0]: https://github.com/K-dubey09/aero/compare/v4.4.4...v4.5.0
+[4.4.0]: https://github.com/K-dubey09/aero/compare/v4.3.0...v4.4.4
+[4.3.0]: https://github.com/K-dubey09/aero/compare/v4.2.0...v4.3.0
+[4.2.0]: https://github.com/K-dubey09/aero/compare/v4.1.0...v4.2.0
+[4.1.0]: https://github.com/K-dubey09/aero/compare/v4.0.0...v4.1.0
+[4.0.0]: https://github.com/K-dubey09/aero/releases/tag/v4.0.0

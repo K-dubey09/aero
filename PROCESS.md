@@ -44,7 +44,10 @@ for pushes until it is green.
              (never start from a stale tree — git status must be clean)
 2. WORK      small single-purpose modules; pure logic in src/lib, UI in
              src/components, routes in src/app/api; every new pure helper
-             gets a unit test in the same change
+             gets a unit test in the same change; any UI claim that puts
+             two numbers next to each other must trace to ONE snapshot
+             (see README "Data integrity & consistency" — ranks by value
+             via rankFor, never by id-matching a list position)
 3. GATES     run every gate in §3 locally — all green before pushing
 4. PUSH      git push origin main — CI re-runs every gate on GitHub
 5. VERIFY    watch the CI run; then hit GET /health on the live deployment
@@ -59,7 +62,7 @@ for pushes until it is green.
 | 1 | Lint | `npm run lint -- --max-warnings 0` | 0 errors, 0 warnings |
 | 2 | Typecheck | `npx tsc --noEmit` | 0 errors |
 | 3 | Audit | `npm audit --omit=dev --audit-level=high` | 0 high/critical |
-| 4 | Unit tests | `npm test` (or `npm run coverage` for the c8 floor) | all pass (325 as of v4.6.0) |
+| 4 | Unit tests | `npm test` (or `npm run coverage` for the c8 floor) | all pass (336 as of v4.7.0) |
 | 5 | Build | `npm run build` | standalone build + postbuild materialisation logs present |
 | 6 | E2E integrity | `node scripts/e2e-ai-check.mjs` | 46/46 checks |
 | 7 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS |
@@ -86,8 +89,9 @@ for pushes until it is green.
 
 - `package.json` version follows semver: breaking API/behaviour → major,
   features → minor, fixes → patch.
-- Each shipped milestone gets a git tag (`v4.5.0`, …) and the README's
-  "What's new" section records what changed and why.
+- Each shipped milestone gets a git tag (`v4.5.0`, …) and
+  [`CHANGELOG.md`](CHANGELOG.md) records what changed and why — the README
+  keeps only the data-integrity contract and feature documentation.
 - Release assets (demo video, project report) are attached to GitHub
   releases — never committed to the branch (keeps the repo small).
 

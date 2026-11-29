@@ -85,6 +85,26 @@ export function timeAgo(iso: string, now: Date): string {
   return h === 1 ? '1 h ago' : `${h} h ago`
 }
 
+/**
+ * "HH:MM" IST for an observation timestamp — handles BOTH timestamp shapes
+ * the backend emits:
+ *  - ISO instants ("2026-11-29T10:30:00Z", official CPCB feed) → converted
+ *    to IST with the Asia/Kolkata timezone (a blind slice would show UTC).
+ *  - local wall-clock hours ("2026-11-29T16:00", Open-Meteo timezone:auto
+ *    model data — already IST) → sliced directly.
+ * Returns null for null/invalid input so callers can fall back to their own
+ * "updated N min ago" wording instead of printing "NaN:NaN".
+ */
+export function istClock(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  if (iso.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(iso)) {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return null
+    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' })
+  }
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(iso) ? iso.slice(11, 16) : null
+}
+
 export function fmtWind(deg: number | null): string {
   if (deg == null) return '–'
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']

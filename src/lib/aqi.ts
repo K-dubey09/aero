@@ -201,6 +201,26 @@ export function categoryForNullable(aqi: number | null): AqiCategory {
   return aqi == null ? NO_DATA_CATEGORY : categoryFor(aqi)
 }
 
+/**
+ * Competition rank of a reading inside a snapshot: 1 + number of rows with a
+ * strictly higher AQI (ties share the better rank — same convention as CPCB
+ * bulletin tables).
+ *
+ * THE one ranking rule for "your location vs network": server snapshot and
+ * client fallback both call this, and rows without a valid AQI never outrank
+ * a real value. A null reading itself has no rank. Ranking by VALUE — never by
+ * matching an id inside the list — is what makes "#30 of 67 at AQI 314 while
+ * #1 reads 288" impossible.
+ */
+export function rankFor(aqi: number | null | undefined, rows: Array<{ aqi: number | null | undefined }>): number | null {
+  if (aqi == null || !Number.isFinite(aqi)) return null
+  let rank = 1
+  for (const r of rows) {
+    if (r.aqi != null && Number.isFinite(r.aqi) && (r.aqi as number) > (aqi as number)) rank += 1
+  }
+  return rank
+}
+
 /** WCAG-safe TEXT color on a category-hex background: black on light colors
  *  (lime/yellow/orange tints), white on dark ones. Pure + tested. */
 export function textOnCategory(hex: string): string {

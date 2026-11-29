@@ -1,0 +1,98 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { rankFor } from '../../src/lib/aqi'
+import { istClock } from '../../src/lib/airq-client'
+
+// ------------------------------------------------------------------ helpers
+
+const ROOT = join(import.meta.dirname, '..', '..')
+
+// The exact production snapshot reported by a user on 2026-11-29 ~17:00 IST:
+// a pinpoint at Crossings Republik (Ghaziabad) read AQI 314 on the dashboard
+// while the compare page showed "#30 of 67 — 314" with Mumbai #1 at 288 — an
+// impossible combination. Root cause: the UI derived the rank by finding the
+// nearest city's id inside the list (Ghaziabad sat at position 30), then
+// printed the user's fresh pinpoint value next to it.
+const REPORTED_SNAPSHOT = [
+  { name: 'Mumbai', aqi: 288 },
+  { name: 'Agra', aqi: 253 },
+  { name: 'Kanpur', aqi: 253 },
+  { name: 'Lucknow', aqi: 251 },
+  { name: 'Bhiwadi', aqi: 219 },
+  { name: 'Ghaziabad', aqi: 163 },
+  { name: 'Hapur', aqi: 163 },
+  { name: 'Meerut', aqi: 163 },
+  { name: 'Guwahati', aqi: 79 },
+]
+
+// ------------------------------------------------------------------ rankFor
+
+test('rankFor: a reading above every city in the snapshot ranks #1 (the reported regression)', () => {
+  assert.equal(rankFor(314, REPORTED_SNAPSHOT), 1)
+})
+
+test('rankFor: ties share the better rank (competition ranking, CPCB-table style)', () => {
+  assert.equal(rankFor(288, REPORTED_SNAPSHOT), 1) // equal to the dirtiest → both #1
+  assert.equal(rankFor(253, REPORTED_SNAPSHOT), 2) // Agra + Kanpur share #2
+  assert.equal(rankFor(251, REPORTED_SNAPSHOT), 4) // Lucknow follows the two tied cities
+  assert.equal(rankFor(163, REPORTED_SNAPSHOT), 6) // Ghaziabad + Hapur + Meerut share #6
+})
+
+test('rankFor: a reading between rows slots purely by value', () => {
+  assert.equal(rankFor(260, REPORTED_SNAPSHOT), 2) // dirtier than Agra/Kanpur, cleaner than Mumbai
+  assert.equal(rankFor(200, REPORTED_SNAPSHOT), 6) // five rows above: 288, 253, 253, 251, 219
+  assert.equal(rankFor(120, REPORTED_SNAPSHOT), 9) // eight rows above (all but Guwahati)
+})
+
+test('rankFor: null/undefined rows never outrank a value; a null reading has no rank', () => {
+  const withGaps = [{ aqi: null }, { aqi: 120 }, { aqi: undefined }, { aqi: 90 }]
+  assert.equal(rankFor(50, withGaps), 3) // 120 and 90 outrank 50; nulls/undefined skipped
+  assert.equal(rankFor(120, withGaps), 1) // nothing strictly above 120
+  assert.equal(rankFor(90, withGaps), 2) // only 120 above
+  assert.equal(rankFor(null, withGaps), null)
+  assert.equal(rankFor(undefined, REPORTED_SNAPSHOT), null)
+})
+
+test('rankFor: an empty snapshot puts any real reading at #1', () => {
+  assert.equal(rankFor(150, []), 1)
+})
+
+test('rankFor: NaN is treated like a missing reading', () => {
+  assert.equal(rankFor(Number.NaN, REPORTED_SNAPSHOT), null)
+  assert.equal(rankFor(314, [{ aqi: Number.NaN }, { aqi: 100 }]), 1)
+})
+
+// -------------------------------------------------- source-level guards
+
+test('compare view must rank by VALUE (rankFor), never by id-matching the list', () => {
+  const src = readFileSync(join(ROOT, 'src', 'components', 'airq', 'compare-view.tsx'), 'utf8')
+  assert.ok(src.includes('rankFor('), 'compare-view must use the shared rankFor() rule')
+  assert.ok(!src.includes('findIndex'), 'compare-view must not derive rank via findIndex on the list')
+  assert.ok(!src.includes('live CPCB AQI'), 'compare-view must not imply every row is a live monitor')
+})
+
+test('compare route computes the rank server-side from the dashboard read path', () => {
+  const src = readFileSync(join(ROOT, 'src', 'app', 'api', 'compare', 'route.ts'), 'utf8')
+  assert.ok(src.includes('rankFor('), '/api/compare must compute the rank with rankFor()')
+  assert.ok(src.includes('getAirQuality'), '/api/compare must read the user AQI through the dashboard cache path')
+  assert.ok(src.includes('satisfies CompareSnapshot'), '/api/compare must return the atomic snapshot shape')
+})
+
+// ------------------------------------------------------------------ istClock
+
+test('istClock converts UTC feed instants to IST (not a blind UTC slice)', () => {
+  // 10:30 UTC = 16:00 IST — a naive slice would have printed "10:30"
+  assert.equal(istClock('2026-11-29T10:30:00Z'), '16:00')
+})
+
+test('istClock passes local wall-clock model hours through unchanged', () => {
+  assert.equal(istClock('2026-11-29T16:00'), '16:00')
+})
+
+test('istClock: null and garbage inputs yield null (callers keep their fallback)', () => {
+  assert.equal(istClock(null), null)
+  assert.equal(istClock(undefined), null)
+  assert.equal(istClock('garbage'), null)
+})

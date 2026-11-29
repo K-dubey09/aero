@@ -1,16 +1,76 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
-import { getCompare } from '@/lib/data-store'
+import { getCompare, getAirQuality } from '@/lib/data-store'
+import { rankFor, nearestCity } from '@/lib/aqi'
+import type { AirQualityData, CompareSnapshot, CompareYou } from '@/lib/airq-types'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
+/**
+ * City-comparison snapshot — ONE atomic response.
+ *
+ * Data-integrity contract (v4.7):
+ *  1. The city list comes from the shared backend sweep cache (official CPCB
+ *     ground values where available, CAMS model estimates otherwise).
+ *  2. The user's reading comes through the SAME read path and cache as the
+ *     dashboard gauge (station-first), so `you.aqi` always equals the number
+ *     on the dashboard.
+ *  3. The rank is computed SERVER-SIDE by VALUE with the shared rankFor()
+ *     rule — never by matching the user's id inside the list — so "#30 of 67
+ *     at 314 while #1 reads 288" is impossible by construction.
+ *  4. Every part of the response carries its observation instant, and the UI
+ *     labels the data source (ground monitor vs model estimate) instead of
+ *     implying everything is a live CPCB monitor.
+ */
 export async function GET(req: NextRequest) {
-  const ids = req.nextUrl.searchParams.get('ids')
+  const sp = req.nextUrl.searchParams
+  const ids = sp.get('ids')
+
+  // the user's exact point — the same cell the dashboard reads for this place
+  let user: { lat: number; lon: number } | null = null
+  const lat = Number(sp.get('userLat'))
+  const lon = Number(sp.get('userLon'))
+  if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+    user = { lat, lon }
+  }
+
   try {
-    // backend cache first — Open-Meteo is only awaited on a cold grid
+    // backend cache first — upstream is only awaited on a cold grid
     const { value: cities } = await getCompare(ids, (fn) => after(fn))
-    return NextResponse.json({ cities }, { status: 200 })
+    const updatedAt = new Date().toISOString()
+
+    if (!user) {
+      const observedAt = cities.find((c) => c.observedAt)?.observedAt ?? null
+      return NextResponse.json(
+        { cities, you: null, observedAt, updatedAt } satisfies CompareSnapshot,
+        { status: 200 },
+      )
+    }
+
+    // the user's own reading: ONE dashboard read path (same cache, same
+    // station-first merge, same source transparency as the gauge card).
+    // Narrow shape: only the fields the rank block needs (the full dashboard
+    // payload is analytics-enriched one layer up, at /api/air-quality).
+    const params = new URLSearchParams({ lat: String(user.lat), lon: String(user.lon) })
+    const { value: mineRaw } = await getAirQuality(params, (fn) => after(fn))
+    const mine = mineRaw as Pick<AirQualityData, 'aqi' | 'localTime' | 'dataStatus' | 'source'>
+
+    const you: CompareYou = {
+      aqi: mine.aqi,
+      rank: rankFor(mine.aqi, cities),
+      total: cities.length,
+      cityId: nearestCity(user.lat, user.lon).city.id,
+      source: mine.source?.kind === 'station' ? 'cpcb-ground' : 'model',
+      observedAt: mine.source?.observedAt ?? mine.localTime ?? null,
+      dataStatus: mine.dataStatus ?? 'ok',
+    }
+    const observedAt = you.observedAt ?? cities.find((c) => c.observedAt)?.observedAt ?? null
+
+    return NextResponse.json(
+      { cities, you, observedAt, updatedAt } satisfies CompareSnapshot,
+      { status: 200 },
+    )
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Failed to compare cities' },

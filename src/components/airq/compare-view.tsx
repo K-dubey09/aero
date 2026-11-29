@@ -5,13 +5,14 @@ import { motion } from 'framer-motion'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { CITIES } from '@/lib/aqi'
-import type { AirQualityData, CompareRow } from '@/lib/airq-types'
+import { CITIES, rankFor, categoryForNullable } from '@/lib/aqi'
+import { istClock } from '@/lib/airq-client'
+import type { AirQualityData, CompareSnapshot } from '@/lib/airq-types'
 import AiInsightCard from './ai-insight-card'
 import { AlertTriangle, ArrowDown, ArrowUp, Crown, RefreshCw, Swords, Trophy } from 'lucide-react'
 
 export default function CompareView({ data }: { data: AirQualityData }) {
-  const [rows, setRows] = useState<CompareRow[] | null>(null)
+  const [snap, setSnap] = useState<CompareSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
@@ -20,10 +21,13 @@ export default function CompareView({ data }: { data: AirQualityData }) {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/compare')
+      // the user's exact point travels with the request so the server can
+      // rank it against the SAME snapshot the list comes from
+      const qs = new URLSearchParams({ userLat: String(data.city.lat), userLon: String(data.city.lon) })
+      const res = await fetch(`/api/compare?${qs.toString()}`)
       const json = await res.json()
       if (!res.ok || json.error) throw new Error(json.error ?? 'Failed to load comparison')
-      setRows(json.cities as CompareRow[])
+      setSnap(json as CompareSnapshot)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load comparison')
     } finally {
@@ -35,7 +39,10 @@ export default function CompareView({ data }: { data: AirQualityData }) {
     load()
     const t = setInterval(load, 10 * 60 * 1000)
     return () => clearInterval(t)
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.city.lat, data.city.lon])
+
+  const rows = snap?.cities ?? null
 
   const sorted = useMemo(() => {
     // cities with NO valid readings sort last (never mistaken for the cleanest)
@@ -45,30 +52,41 @@ export default function CompareView({ data }: { data: AirQualityData }) {
       : list
   }, [rows, filter])
 
-  const myRow = rows?.find((r) => r.id === data.city.id && !data.city.isCustom)
-  const myAqi = data.aqi
-  const maxAqi = Math.max(1, ...(rows ?? []).map((r) => r.aqi ?? 0))
-  const cleanest = sorted.length ? sorted[sorted.length - 1] : null
-  const dirtiest = sorted.length ? sorted[0] : null
-  const myRank = rows ? [...rows].sort((a, b) => (b.aqi ?? -1) - (a.aqi ?? -1)).findIndex((r) => r.id === data.city.id) + 1 : 0
+  // ranked cities (valid readings only) — the basis for superlatives and bars
+  const ranked = useMemo(() => sorted.filter((r) => r.aqi != null), [sorted])
+
+  const myRow = rows?.find((r) => r.id === data.city.id && !data.city.isCustom) ?? null
+  const myCityRow = rows?.find((r) => r.id === (snap?.you?.cityId ?? data.city.id)) ?? null
+  // ONE value for "your AQI": the server's snapshot reading — the very same
+  // cached payload the dashboard gauge shows — with the dashboard value as a
+  // graceful fallback while the snapshot loads or if it fails
+  const myAqi = snap?.you ? snap.you.aqi : data.aqi
+  const myRank = snap?.you ? snap.you.rank : rankFor(myAqi, rows ?? [])
+  const maxAqi = Math.max(1, ...ranked.map((r) => r.aqi ?? 0))
+  const cleanest = ranked.length ? ranked[ranked.length - 1] : null
+  const dirtiest = ranked.length ? ranked[0] : null
+  const snapshotClock = istClock(snap?.observedAt)
+  const snapshotSub =
+    'Official CPCB ground monitors where available · CAMS model estimates elsewhere' +
+    (snapshotClock ? ` · snapshot ${snapshotClock} IST` : '')
 
   // AI compare insight — re-memoised only when the ranking meaningfully changes
   const compareBody = useMemo(() => {
     if (!rows || !rows.length) return null
     return {
       location: `${data.city.name}${data.city.region ? `, ${data.city.region}` : ''}`,
-      aqi: data.aqi,
+      aqi: myAqi,
       category: data.category.label,
-      trend: `${data.trend.direction} (${data.trend.deltaPct}% vs past 6h)`,
+      trend: `${data.trend.direction} (${data.trend.deltaPct}% vs past 6h)${snapshotClock ? ` · snapshot ${snapshotClock} IST` : ''}`,
       compare: {
-        rank: myRank || undefined,
+        rank: myRank ?? undefined,
         total: rows.length,
-        myAqi: data.aqi,
-        dirtiest: dirtiest && dirtiest.id !== data.city.id ? { name: dirtiest.name, aqi: dirtiest.aqi } : undefined,
-        cleanest: cleanest ? { name: cleanest.name, aqi: cleanest.aqi } : undefined,
+        myAqi: myAqi ?? undefined,
+        dirtiest: dirtiest && dirtiest.id !== data.city.id ? { name: dirtiest.name, aqi: dirtiest.aqi as number } : undefined,
+        cleanest: cleanest ? { name: cleanest.name, aqi: cleanest.aqi as number } : undefined,
       },
     }
-  }, [rows, data.city.id, data.city.name, data.city.region, data.aqi, data.category.label, data.trend, myRank, dirtiest, cleanest])
+  }, [rows, data.city.id, data.city.name, data.city.region, data.category.label, data.trend, myRank, myAqi, dirtiest, cleanest, snapshotClock])
 
   return (
     <motion.div
@@ -100,11 +118,20 @@ export default function CompareView({ data }: { data: AirQualityData }) {
         <div className="glass rounded-2xl p-4 min-w-0">
           <p className="text-xs text-muted-foreground flex items-center gap-1.5"><Swords className="h-3.5 w-3.5 text-primary" aria-hidden /> Your location vs network</p>
           <p className="mt-1.5 text-base sm:text-lg font-semibold truncate">
-            {myRank ? `#${myRank} of ${rows?.length}` : 'Pinpoint reading'} <span className="mono" style={{ color: data.category.hex }}>{myAqi}</span>
+            {myRank ? `#${myRank} of ${rows?.length}` : myAqi == null ? 'No reading' : 'Pinpoint reading'}{' '}
+            <span className="mono" style={{ color: categoryForNullable(myAqi).hex }}>{myAqi ?? '–'}</span>
           </p>
-          {myRow && (
+          {myAqi != null && snapshotClock && (
+            <p className="text-[11px] text-muted-foreground mt-0.5">Your reading: {snapshotClock} IST · {snap?.you?.source === 'cpcb-ground' ? 'CPCB monitor' : 'model estimate'}</p>
+          )}
+          {myCityRow && myCityRow.id !== data.city.id && myCityRow.aqi != null && myAqi != null && myCityRow.aqi !== myAqi && (
             <p className="text-[11px] text-muted-foreground mt-0.5">
-              {myRow.aqi === myAqi ? 'Matches the city network reading' : `City network reads ${myRow.aqi} — yours is a hyperlocal grid estimate`}
+              City network ({myCityRow.name}) reads {myCityRow.aqi} from {myCityRow.aqiSource === 'cpcb-ground' ? 'official monitors' : 'model estimates'} — yours is {snap?.you?.source === 'cpcb-ground' ? 'a nearby monitor' : 'a hyperlocal grid estimate'}
+            </p>
+          )}
+          {myRow && myRow.aqi != null && myAqi != null && (
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              {myRow.aqi === myAqi ? 'Matches the city network reading' : `City network reads ${myRow.aqi} — yours is a hyperlocal reading`}
             </p>
           )}
         </div>
@@ -123,8 +150,8 @@ export default function CompareView({ data }: { data: AirQualityData }) {
       <div className="glass rounded-2xl p-4 sm:p-5 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div className="min-w-0">
-            <p className="text-sm font-semibold">City ranking — live CPCB AQI across {CITIES.length} cities</p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">One upstream sweep, refreshed every 10 minutes</p>
+            <p className="text-sm font-semibold">City ranking — CPCB National AQI across {CITIES.length} cities</p>
+            <p className="text-[11px] text-muted-foreground mt-0.5">{snapshotSub}</p>
           </div>
           <div className="flex items-center gap-2">
             <Input
@@ -157,6 +184,11 @@ export default function CompareView({ data }: { data: AirQualityData }) {
               {sorted.map((r, idx) => {
                 const isMine = !data.city.isCustom && r.id === data.city.id
                 const delta = isMine || r.aqi == null || myAqi == null ? null : r.aqi - myAqi
+                const sourceTitle = r.aqiSource === 'cpcb-ground'
+                  ? 'Official CPCB ground monitor value'
+                  : r.aqiSource === 'model'
+                    ? 'CAMS model estimate for this city (no official monitor value available right now)'
+                    : undefined
                 return (
                   <div
                     key={r.id}
@@ -174,16 +206,19 @@ export default function CompareView({ data }: { data: AirQualityData }) {
                     <div className="hidden sm:block sm:flex-1 h-2 rounded-full bg-muted overflow-hidden" aria-hidden>
                       <div
                         className="h-full rounded-full transition-all duration-700"
-                        style={{ width: `${Math.max(3, ((r.aqi ?? 0) / maxAqi) * 100)}%`, background: r.category.hex }}
+                        style={{ width: r.aqi != null ? `${Math.max(3, (r.aqi / maxAqi) * 100)}%` : '0%', background: r.category.hex }}
                       />
                     </div>
                     <div className="h-2 w-12 rounded-full bg-muted overflow-hidden sm:hidden" aria-hidden>
                       <div
                         className="h-full rounded-full"
-                        style={{ width: `${Math.max(10, ((r.aqi ?? 0) / maxAqi) * 100)}%`, background: r.category.hex }}
+                        style={{ width: r.aqi != null ? `${Math.max(10, (r.aqi / maxAqi) * 100)}%` : '0%', background: r.category.hex }}
                       />
                     </div>
-                    <span className="w-9 shrink-0 text-right text-sm font-semibold mono" style={{ color: r.category.hex }}>{r.aqi ?? '–'}</span>
+                    <span className="w-9 shrink-0 text-right text-sm font-semibold mono" style={{ color: r.category.hex }} title={sourceTitle}>
+                      {r.aqi ?? '–'}
+                      {r.aqiSource === 'model' && r.aqi != null && <span className="text-[9px] align-super">≈</span>}
+                    </span>
                     <Badge variant="outline" className="hidden sm:inline-flex w-[92px] justify-center text-[10px] border-0 text-white shrink-0" style={{ background: r.category.hex }}>
                       {r.category.label}
                     </Badge>
@@ -201,7 +236,7 @@ export default function CompareView({ data }: { data: AirQualityData }) {
           </div>
         )}
         <p className="mt-3 text-[11px] text-muted-foreground leading-snug">
-          Δ column compares each city with your current location&apos;s AQI ({myAqi}). Higher = dirtier air than yours.
+          Δ column compares each city with your current reading ({myAqi ?? 'no data'}) from the same snapshot. Higher = dirtier air than yours. <span className="align-super">≈</span> marks model estimates; all other values are official CPCB ground monitors.
         </p>
       </div>
     </motion.div>

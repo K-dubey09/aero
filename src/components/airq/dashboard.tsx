@@ -13,7 +13,7 @@ import AqiGauge from './aqi-gauge'
 import BriefCard, { type BriefingInput } from './brief-card'
 import { indoorEstimate, ACTIVITY_META, type ActivityKey } from '@/lib/analytics'
 import { categoryFor, categoryForNullable, textOnCategory } from '@/lib/aqi'
-import { fmtWind, timeAgo, useNow } from '@/lib/airq-client'
+import { fmtWind, istClock, timeAgo, useNow } from '@/lib/airq-client'
 import type { AirQualityData, MemberProfile } from '@/lib/airq-types'
 import { assessFamily } from '@/lib/health'
 import {
@@ -129,7 +129,7 @@ function Hero({ data, now }: { data: AirQualityData; now: Date }) {
           </p>
         )}
         <p className="mt-2 text-[11px] text-muted-foreground">
-          {data.city.name}{data.city.region ? ` · ${data.city.region}` : ''} · updated {timeAgo(data.updatedAt, now)}
+          {data.city.name}{data.city.region ? ` · ${data.city.region}` : ''} · {istClock(data.source?.observedAt) ? `reading ${istClock(data.source?.observedAt)} IST` : `reading ${data.localTime.slice(11, 16)} IST`} · fetched {timeAgo(data.updatedAt, now)}
         </p>
       </div>
 

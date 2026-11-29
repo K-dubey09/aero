@@ -12,7 +12,7 @@ AI briefings & insights · family health shield · predictive Telegram alerts ·
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-315%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-336%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -50,7 +50,7 @@ worse?*
   erroring, predicts crossings ~2 hours ahead on Telegram, and installs as a
   PWA that fits any phone screen.
 - **Clean and maintainable code.** Zero-warning lint with `any`/dead code
-  banned, typecheck and dependency audit as blocking gates, 315 unit tests +
+  banned, typecheck and dependency audit as blocking gates, 336 unit tests +
   a 46-check E2E harness, documented modularity contract
   ([`CONTRIBUTING.md`](CONTRIBUTING.md)) and the full process in
   [`PROCESS.md`](PROCESS.md).
@@ -62,182 +62,49 @@ worse?*
 | **Code Quality** — structure, readability, maintainability | One job per module (`src/lib` engines, `src/components/airq` UI, `src/app/api` routes); the 700-line health view is split into focused child components; zero-warning ESLint bans `any`, non-null assertions and unused code; `tsc --noEmit` is a gate; architecture documented in the README + [`docs/agent.md`](docs/agent.md) + [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | **Security** — safe and responsible implementation | AES-256-GCM field encryption, scrypt passwords, signed sessions; same-origin + rate limits on AI endpoints; secret-token-validated Telegram webhook; `Bearer`-gated cron; security headers everywhere; no secrets or weights in the repo — see [`SECURITY.md`](SECURITY.md) |
 | **Efficiency** — optimal use of resources | In-process 135M SLM (no second server); event-triggered RAG embeddings with body-hash dedupe; DB-mediated serving so users never wait on upstreams; single-flight caches; bounded tool hops and wall-clock budgets; repo < 10 MB with runtime-downloaded weights |
-| **Testing** — validation of functionality | 315 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core, scheduler, quota, crypto, WCAG contrast) + 46-check E2E harness + CI matrix on Node 22 and 24 |
+| **Testing** — validation of functionality | 336 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core, scheduler, quota, crypto, WCAG contrast) + 46-check E2E harness + CI matrix on Node 22 and 24 |
 | **Accessibility** — inclusive and usable design | Skip-to-content link, `role="log" aria-live` chat transcript, labelled dialogs, `aria-pressed` toggles, global `:focus-visible` indicator, `prefers-reduced-motion` honoured in CSS **and** framer-motion, English/Hindi/Hinglish input as first-class — and a unit test that converts the theme tokens through the CSS Color 4 pipeline and asserts **WCAG AA (≥ 4.5:1) for every rendered text pair** in both light and dark themes |
 | **Problem Statement Alignment** — relevance to the stated problem | Built around the urban-air persona end to end: station-first CPCB accuracy, family health shield, personal alert thresholds, predictive Telegram warnings, activity guidance, multilingual chat — every feature above traces to an air-quality need, not to generic AI demo |
 
-## What's new in v4.6 — security fail-closed, honest data, verified everywhere
+## Data integrity & consistency
 
-This release closes every P0/P1 finding from three independent audits — with no
-compromises on our own gates:
+Every number the app prints next to another number must belong to the same
+story. That contract is enforced in code and locked in by tests:
 
-- **Authentication fails closed.** Production refuses to authenticate while
-  `AUTH_SECRET` is unset (a well-known fallback could otherwise forge sessions
-  and decrypt fields). The Telegram webhook answers **503** when its expected
-  secret cannot be resolved — a database outage can never switch authentication
-  off. Cron endpoints close without `CRON_SECRET` in production and accept the
-  secret only through the `Authorization` header (the `?key=` escape is
-  dev/test-only; secrets in URLs leak into logs).
-- **Zero-downtime encryption-key rotation.** Ciphertext stays `v1`-versioned;
-  `ENCRYPTION_KEY_CURRENT` + `ENCRYPTION_KEY_PREVIOUS` decrypt across a
-  rotation while login lookups keep deriving from the master secret, so no
-  account ever loses access. An idempotent, verified, backed-up migration
-  (`scripts/encrypt-legacy-fields.mjs`) encrypts legacy plaintext rows.
-- **Missing data can never look like clean air.** `computeAqi({})` now returns
-  **null** — an empty/partial/stale reading set renders an explicit grey
-  "No Data" state (gauge, compare grid, daily rows), never AQI 0/"Good", and
-  alerts/forecasts/briefings skip it. Partial sub-index coverage and readings
-  older than 90 minutes are announced in the UI (`dataStatus` telemetry).
-- **Distributed rate limiting + session revocation.** Auth brute-force budgets
-  are enforced through a shared Turso fixed-window tier (atomic
-  `INSERT … ON CONFLICT … RETURNING`) shared across every serverless instance;
-  session tokens carry `sessionVersion`, so a password change instantly
-  invalidates every issued token. Password changing is now a first-class
-  endpoint.
-- **Thundering-herd fix.** Cold-cache fetches are single-flight — 25
-  simultaneous first-visits produce exactly ONE upstream fetch (the load smoke
-  went from 13 random 5xx to **zero**, with p99 3.6 s → 0.97 s).
-- **Cold-serverless SLM guard.** If the model can't load within 4.5 s, the
-  deterministic grounded answer ships immediately while the load continues in
-  the background. Containers bake the weights in (`Dockerfile` pre-fetch +
-  `TRANSFORMERS_OFFLINE=1`) for a true zero-cold-start tier.
-- **CI proves the real AI path.** A REAL on-device SLM inference runs as a
-  blocking job (the audits' biggest gap), plus the agent-loop harness, a
-  25-user zero-5xx load smoke, axe-core WCAG audits (light/dark ×
-  mobile/desktop — zero critical/serious), a c8 coverage floor, and gitleaks
-  secret scanning over the whole history.
-- **Keyboard + typography a11y.** Skip-link/first-tab-stop, dialog focus +
-  Escape restore are asserted; chart cells and icon-only buttons got real
-  accessible names; every chart has a screen-reader data table; Devanagari
-  text renders with matra-safe line height.
+1. **One ranking rule, by value.** "Your location vs network" is computed
+   server-side with a single shared function (`rankFor` in `src/lib/aqi.ts`):
+   competition ranking over the exact rows on screen — 1 + cities with a
+   strictly higher AQI, ties sharing the better rank, no-data rows never
+   outranking a value, a no-data reading having no rank at all. Deriving a
+   rank by id-matching a list position is impossible now and guarded by a
+   source-level CI test.
+2. **One snapshot, one read path.** `/api/compare` returns an atomic
+   `CompareSnapshot`: the city list from the shared backend sweep cache and
+   the user's reading through the SAME cache the dashboard gauge uses
+   (station-first), so the rank, the user's AQI and the list always agree —
+   a reading above every city shows as #1, not as a stale list position.
+3. **Timestamps you can trust.** Each compare row carries its observation
+   instant (official CPCB feed time or model hour); the UI shows
+   "snapshot HH:MM IST" and the dashboard shows "reading HH:MM IST · fetched
+   N min ago". UTC feed instants are converted with the Asia/Kolkata
+   timezone (`istClock`, unit-tested) instead of a blind slice.
+4. **Honest labels.** The ranking header states "official CPCB ground
+   monitors where available · CAMS model estimates elsewhere"; model-only
+   rows carry a `≈` marker with an explanatory tooltip, and the AERO
+   verdict on your rank uses the same vocabulary.
 
-## What's new in v4.5.2 — measured production evidence + single-source version
+The v4.7.0 release fixed a real user-reported inconsistency (a pinpoint
+reading displayed against a stale list position — "#30 of 67 — 314" while
+#1 read 288) and documented the post-mortem in
+[`CHANGELOG.md`](CHANGELOG.md).
 
-- **Production performance, measured and published.** 30 real end-to-end
-  requests per endpoint against the live deployment — cold/warm p50/p95 for
-  `/health` and `/api/chat` now live in the README (see
-  [Production performance](#production-performance--measured-on-the-live-deployment)),
-  reproducible with the new `scripts/bench-prod.mjs`. All 30 chat answers came
-  from the on-device SLM, zero failures.
-- **Deployment trade-offs documented where reviewers look.** A new
-  [Deployment](#deployment--two-shipped-targets-one-artifact) section lays out
-  Vercel serverless vs the shipped Render/Docker persistent-container targets
-  (`Dockerfile`, `render.yaml`) — zero cold-start SLM vs scale-to-zero — and
-  when to choose each; `render.yaml`'s SQLite path was corrected to resolve
-  inside the repo.
-- **One version, one source.** `/health` and the API index now read the app
-  version from `package.json` (`src/lib/app-version.ts`); the hardcoded
-  copies had drifted (4.5.0 / 3.4.0). This class of duplication cannot
-  happen again.
+## Release notes
 
-## What's new in v4.5 — the quality system (strict gates, modular code, verified SLM delivery)
+The full version history — the v4.6 audit hardening, the v4.5 quality
+system, the v4.4 SLM-first brain and the v4.3 on-device SLM + RAG releases —
+lives in [`CHANGELOG.md`](CHANGELOG.md).
 
-A full quality overhaul with **zero compromise**, verified end to end:
-
-- **Strict lint is now a hard gate.** The config had every meaningful rule off;
-  it now enforces zero `any`, zero non-null assertions in `src/`, zero unused
-  vars, hook-correctness as errors — and CI runs it with `--max-warnings 0`.
-  Result: **0 errors, 0 warnings** across the codebase.
-- **Typecheck is a gate, not a hope.** `ignoreBuildErrors` removed; `tsc --noEmit`
-  added to CI. Fixing it surfaced and repaired a real v4.4 bug (the `local-slm`
-  engine chip could never render — the SSE mapping dropped the value).
-- **Dead code removed at scale:** 42 unused dependencies and 32 unused UI
-  components deleted (`sidebar` 726 lines, `calendar`, `carousel`, `form`, …);
-  `src/components/ui/` now contains only what the app truly renders.
-- **Modularity:** the 707-line health view is split into
-  `health-view.tsx` + `health-member-dialog.tsx`; hierarchy documented in
-  [`CONTRIBUTING.md`](CONTRIBUTING.md) — the contract every change must clear.
-- **Dependencies current:** lucide-react 1.x, framer-motion 14, recharts 3,
-  transformers.js 4 (smoke-verified), Prisma pinned to the vulnerability-free
-  6.12 line, `prisma` CLI moved to devDependencies — **0 npm audit
-  vulnerabilities** (prod and full).
-- **CI hardened:** three blocking jobs (lint 0/0 + typecheck + audit; unit
-  tests on Node 22 AND 24; production build + both E2E harnesses). The old
-  `continue-on-error` lint step is gone.
-- **The SLM verified INSIDE the server.** The standalone/Vercel bundle could
-  silently lose the SLM tier (Turbopack deletes its staged external packages;
-  output tracing dropped `onnxruntime-common`'s CJS half and the napi-v6
-  native libs). The build now materialises everything it needs — proven by
-  booting the standalone server: `slmLoaded: true`, real `engine: local-slm`
-  replies, deterministic fallback intact. Single server, no side services.
-- **Security headers** on every route (clickjacking, sniffing, referrer,
-  permissions policy — voice/geo stay `(self)`).
-- **UI & accessibility polish:** smart prompt chips that adapt to your live
-  location, current AQI band and real family-member names; skip-to-content
-  link; live-region chat log; a global high-contrast `:focus-visible`
-  indicator; `prefers-reduced-motion` honoured in CSS **and** through
-  framer-motion (`MotionConfig reducedMotion="user"`); the theme re-tuned so
-  **every rendered text pair clears WCAG AA (≥ 4.5:1)** in light and dark
-  modes — locked in by a unit test that computes the real contrast ratios.
-- **Testing:** 315 unit tests (was 299) + both E2E harnesses green — including
-  the agent-loop harness, now zombie-server-proof with port pre-flight and
-  abort-signal timeouts.
-- **One ground-truth source.** The optional WAQI (aqicn.org) fallback feed
-  was removed entirely; the headline AQI comes from the official data.gov.in
-  CPCB publication or — clearly labelled — the CPCB-indexed CAMS model
-  estimate. Fewer moving parts, no third-party aggregator in the loop.
-
-## What's new in v4.4 — the on-device SLM is THE answering brain (Gemini retired from the reply path)
-
-Every conversational reply on **web chat and Telegram** is now composed by the
-≤150 MB on-device SLM tier — no remote AI is called on any user-facing path:
-
-- **SLM-first routing.** `auto` (the default and only recommended mode) answers
-  like this: the deterministic harness builds the verified text (tool writes,
-  30+ data/knowledge intents from the live AQI database), and the on-device
-  SLM composes the final reply from it — open-ended questions go straight to
-  the tier's RAG knowledge path. Every SLM output is released ONLY after the
-  grounding gate passes; anything unverifiable ships the deterministic text
-  instead, so the reply is always ours and always grounded. The legacy
-  Gemini agent is no longer reachable from any brain mode; stored `gemini`
-  settings migrate to `auto`, and the remote chain only serves an operator
-  who explicitly sets `AERO_LOCAL_SLM=off`.
-- **Measured few-shot prompting.** A 135M model copies patterns, it does not
-  follow instructions — so the prompt is two demonstrated DRAFT→REWRITE turn
-  pairs (a data-rich and an advice-only shape) over the verified skeleton plus
-  an explicit MUST INCLUDE slot list (AQI · category · window): slot-filling is
-  what a 135M model can do reliably, free paraphrase is not. Greedy decoding,
-  NO repetition penalty (it penalised prompt tokens and derailed the pattern).
-  Prompt debris and hint echoes are stripped before verification.
-  Warm TTFT ≈ 0.5-0.8 s, ~6-11 tok/s on one vCPU.
-- **A new safety clause — advice consistency.** The grounding gate gained
-  `adviceConsistent`: a rewrite may only ship when the advice DIRECTION of the
-  skeleton survives (a "Very Poor" draft can never become "outdoor plans look
-  fine", and vice versa). Numbers, category and advice are all verified before
-  release; anything unverifiable falls to the deterministic composer.
-- **Diagnostics.** `/health` and `/api/ai-status` now expose the local tier
-  state (model id, loaded, queue depth) so the on-device brain is observable
-  in production.
-
-## What's new in v4.3 — AERO Local: a ≤150 MB on-device brain (SLM + RAG, zero quota)
-
-Two ONNX models are downloaded at runtime from the HF CDN (never committed,
-never bundled — the repo stays small) and give AERO a fully offline generative
-tier on both web chat and Telegram:
-
-- **The SLM** — SmolLM2-135M-Instruct, int8 ONNX (~135 MB), CPU inference.
-  It composes the final reply for open-ended questions: the deterministic
-  engine answers instantly when an intent matches, and the SLM rewrites the
-  verified skeleton into natural language otherwise. Warm
-  time-to-first-visible-answer ≈ 0.5-0.8 s, ~6-11 tok/s.
-- **RAG over our own database** — a retrieval-tuned BGE-small embedder
-  (~33 MB) indexes past AI answers, fresh AQI summaries and 8 seeded CPCB/WHO
-  knowledge chunks. Embeddings run ONLY when data changes (new answers,
-  moved AQI numbers — a body-hash dedupe keeps unchanged data at zero cost),
-  drained off the hot path by the scheduler tick.
-- **Verification before release** — a 135M model cannot be trusted raw, so
-  every generated answer must survive a grounding gate (no invented numbers,
-  ≥30% wording overlap with our own data, AQI + category echoed when the
-  facts carry them, advice direction preserved) and is released only after
-  verification. When the gate fails, a deterministic skeleton built from the
-  same facts answers instead — the tier cannot hallucinate its way past the
-  checks, and it never answers worse than the NLP engine.
-- **Still agentic** — the tier reuses the SAME harness: a named place pulls a
-  live snapshot through the agent's own `get_air_snapshot` executor, and
-  settings writes stay on the deterministic tool bridge.
-
-`AERO_LOCAL_SLM=auto|on|off` and `AERO_RAG=on|off` (plus tuning knobs) are in
-[`.env.example`](.env.example); the full design is in [`docs/agent.md`](docs/agent.md).
+## One brain, your choice — on-device by default
 
 ### Choose your brain (web chat settings row ⇄ `/mode` on Telegram)
 
@@ -486,7 +353,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 315 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core, WCAG contrast…) |
+| `npm test` | 336 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core, WCAG contrast…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint (warnings are errors) |
@@ -593,6 +460,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 | Document | Contents |
 |---|---|
+| [`CHANGELOG.md`](CHANGELOG.md) | The full version history: what every release changed and why |
 | [`PROCESS.md`](PROCESS.md) | The operating manual: branch protection, the working cycle, every gate, versioning, deployment, submission checklist |
 | [`SECURITY.md`](SECURITY.md) | Security policy and the implemented protections, layer by layer |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | The code contract: repository rules, quality gates, standards, module hierarchy |

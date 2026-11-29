@@ -114,6 +114,8 @@ export interface CompareRow {
   aqiSource?: 'cpcb-ground' | 'model'
   /** the CAMS model-grid value alone (shown for transparency) */
   modelAqi?: number | null
+  /** when this row's values were observed (official feed instant or model hour) */
+  observedAt?: string | null
 }
 
 export interface GeoResult {
@@ -654,6 +656,10 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
     const aqi = official ? official.aqi : modelAqi
     const cat = categoryForNullable(aqi)
     const byPollutant = new Map(official?.pollutants.map((p) => [p.key, p.avg]) ?? [])
+    // observation instant: the official feed's timestamp when a monitor value
+    // exists, otherwise the model hour — the UI shows it instead of implying
+    // everything is "live right now"
+    const modelTime = list[i]?.current?.time
     return {
       id: city.id,
       name: city.name,
@@ -667,6 +673,7 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
       pm10: byPollutant.get('pm10') ?? (readings.pm10 ?? null),
       aqiSource: official ? 'cpcb-ground' : 'model',
       modelAqi,
+      observedAt: official?.updatedAt ?? (typeof modelTime === 'string' ? modelTime : null),
     }
   })
 

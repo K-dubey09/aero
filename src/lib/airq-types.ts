@@ -84,6 +84,40 @@ export interface CompareRow {
   aqiSource?: 'cpcb-ground' | 'model'
   /** the CAMS model-grid value alone (shown for transparency) */
   modelAqi?: number | null
+  /** when this row's values were observed (official feed instant or model hour) */
+  observedAt?: string | null
+}
+
+/** The user's own location, evaluated against the SAME snapshot the city list
+ *  shows — rank is computed by VALUE server-side (never by id matching), so
+ *  the rank, the user's AQI and the list can never disagree. */
+export interface CompareYou {
+  /** the user's AQI — identical to the dashboard's headline reading (same cached payload) */
+  aqi: number | null
+  /** competition rank from rankFor(): 1 = dirtiest of the snapshot */
+  rank: number | null
+  /** cities in the snapshot */
+  total: number
+  /** nearest monitored city (id only — used for the source-comparison note) */
+  cityId: string
+  /** 'cpcb-ground' when a station covers the user's point, 'model' otherwise */
+  source: 'cpcb-ground' | 'model'
+  /** observation instant of the user's reading (station feed or model hour) */
+  observedAt?: string | null
+  /** reading completeness of the user's snapshot (ok | partial | stale | no-data) */
+  dataStatus?: 'ok' | 'partial' | 'stale' | 'no-data'
+}
+
+/** One atomic /api/compare response: the list, the user's rank and the user's
+ *  reading all derive from the same cached snapshots, so every number on the
+ *  compare page belongs to the same story. */
+export interface CompareSnapshot {
+  cities: CompareRow[]
+  you: CompareYou | null
+  /** best-known observation instant for the snapshot (user reading preferred) */
+  observedAt?: string | null
+  /** server time the snapshot was assembled */
+  updatedAt: string
 }
 
 export type LocationSel =
