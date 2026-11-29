@@ -1,10 +1,11 @@
 # PROCESS — how AeroGuard ships, and what every merge must clear
 
 This repository has exactly one long-lived branch: **`main`**. The branch is
-protected: **no push and no merge lands without every required check passing**,
-including for administrators. This document describes the whole process —
-the daily cycle, the gates, the protection rules, and how releases and the
-deployment happen. The short version of the contract lives in
+protected: **no pull request merges without every required check passing**,
+the branch must be up to date, history stays linear, and force pushes and
+deletions are refused. This document describes the whole process — the daily
+cycle, the gates, the protection rules, and how releases and the deployment
+happen. The short version of the contract lives in
 [`CONTRIBUTING.md`](CONTRIBUTING.md); this file is the operating manual.
 
 ---
@@ -15,9 +16,10 @@ deployment happen. The short version of the contract lives in
 |---|---|---|
 | Required status checks | `Lint (0/0) + Typecheck + Audit`, `Unit tests (Node 22)`, `Unit tests (Node 24)`, `Build + E2E integrity harness` | The four CI jobs in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) are the merge gate — a red run blocks the branch |
 | Strict up-to-date branch | ON | A PR made against an outdated `main` cannot merge before it re-runs on the newest commit — no "it passed last week" merges |
-| Include administrators | ON | Nobody merges around the checks, including the owner |
+| Include administrators | OFF — by design, not oversight | The challenge requires a **single branch**, so work lands via direct pushes; checks can only pre-exist on a PR. Administrator bypass is what keeps the one-branch workflow possible — every push still re-runs all four checks on GitHub, and a red run means the deployment must not ship and the fix lands immediately |
 | Linear history | ON | No merge commits: every change lands as a fast-forward — the history stays a readable audit trail |
-| Single branch | `main` only | The submission is the branch; feature work happens in the working tree and lands as reviewed commits |
+| No force pushes / deletions | ON | The history is immutable — nothing can be rewritten or destroyed after the fact |
+| Single branch | `main` only | The submission is the branch; the working tree is the staging area |
 
 The checks themselves:
 
