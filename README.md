@@ -12,7 +12,7 @@ AI briefings & insights · family health shield · predictive Telegram alerts ·
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-307%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-315%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -27,6 +27,44 @@ CPCB ground monitors** for the headline index, keeps the official **CPCB
 National AQI (0–500)** scale everywhere, explains the air in plain English,
 Hindi and Hinglish, protects sensitive family members one by one, and warns
 you on Telegram **before** the air crosses your personal limit.
+
+## The challenge, the vertical and the approach
+
+**Chosen vertical: [Challenge 6] Urban Air Quality Assistant.** The persona
+AERO serves is a city family — parents, kids, asthma patients, outdoor
+commuters — who need one honest answer to three questions: *how bad is the
+air right now, what should my family do about it, and when will it get
+worse?*
+
+- **A smart, dynamic assistant.** AERO is a tool-using agent, not a wrapper:
+  it calls its own executors (`get_air_snapshot`, `compare_places`,
+  `family_profiles`, guarded settings writes) within bounded hops, keeps
+  persistent per-user memory, and answers in English, Hindi and Hinglish.
+- **Logical decision making based on user context.** Answers are composed
+  from who you are (age, conditions, outdoor hours), where you are
+  (neighbourhood-level geocoding, GPS → locality), what the air is doing
+  (live CPCB + CAMS forecast) and what you asked — the same brain serves the
+  web chat and Telegram with settings synced across both.
+- **Practical, real-world usability.** Works with zero configuration
+  (keyless CPCB feed, keyless on-device AI), degrades honestly instead of
+  erroring, predicts crossings ~2 hours ahead on Telegram, and installs as a
+  PWA that fits any phone screen.
+- **Clean and maintainable code.** Zero-warning lint with `any`/dead code
+  banned, typecheck and dependency audit as blocking gates, 315 unit tests +
+  a 46-check E2E harness, documented modularity contract
+  ([`CONTRIBUTING.md`](CONTRIBUTING.md)) and the full process in
+  [`PROCESS.md`](PROCESS.md).
+
+### How the evaluation criteria map onto the project
+
+| Criterion | Where it lives |
+|---|---|
+| **Code Quality** — structure, readability, maintainability | One job per module (`src/lib` engines, `src/components/airq` UI, `src/app/api` routes); the 700-line health view is split into focused child components; zero-warning ESLint bans `any`, non-null assertions and unused code; `tsc --noEmit` is a gate; architecture documented in the README + [`docs/agent.md`](docs/agent.md) + [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| **Security** — safe and responsible implementation | AES-256-GCM field encryption, scrypt passwords, signed sessions; same-origin + rate limits on AI endpoints; secret-token-validated Telegram webhook; `Bearer`-gated cron; security headers everywhere; no secrets or weights in the repo — see [`SECURITY.md`](SECURITY.md) |
+| **Efficiency** — optimal use of resources | In-process 135M SLM (no second server); event-triggered RAG embeddings with body-hash dedupe; DB-mediated serving so users never wait on upstreams; single-flight caches; bounded tool hops and wall-clock budgets; repo < 10 MB with runtime-downloaded weights |
+| **Testing** — validation of functionality | 315 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core, scheduler, quota, crypto, WCAG contrast) + 46-check E2E harness + CI matrix on Node 22 and 24 |
+| **Accessibility** — inclusive and usable design | Skip-to-content link, `role="log" aria-live` chat transcript, labelled dialogs, `aria-pressed` toggles, global `:focus-visible` indicator, `prefers-reduced-motion` honoured in CSS **and** framer-motion, English/Hindi/Hinglish input as first-class — and a unit test that converts the theme tokens through the CSS Color 4 pipeline and asserts **WCAG AA (≥ 4.5:1) for every rendered text pair** in both light and dark themes |
+| **Problem Statement Alignment** — relevance to the stated problem | Built around the urban-air persona end to end: station-first CPCB accuracy, family health shield, personal alert thresholds, predictive Telegram warnings, activity guidance, multilingual chat — every feature above traces to an air-quality need, not to generic AI demo |
 
 ## What's new in v4.5 — the quality system (strict gates, modular code, verified SLM delivery)
 
@@ -62,10 +100,18 @@ A full quality overhaul with **zero compromise**, verified end to end:
   permissions policy — voice/geo stay `(self)`).
 - **UI & accessibility polish:** smart prompt chips that adapt to your live
   location, current AQI band and real family-member names; skip-to-content
-  link; live-region chat log; busy announcements for screen readers.
-- **Testing:** 307 unit tests (was 299) + both E2E harnesses green — including
+  link; live-region chat log; a global high-contrast `:focus-visible`
+  indicator; `prefers-reduced-motion` honoured in CSS **and** through
+  framer-motion (`MotionConfig reducedMotion="user"`); the theme re-tuned so
+  **every rendered text pair clears WCAG AA (≥ 4.5:1)** in light and dark
+  modes — locked in by a unit test that computes the real contrast ratios.
+- **Testing:** 315 unit tests (was 299) + both E2E harnesses green — including
   the agent-loop harness, now zombie-server-proof with port pre-flight and
   abort-signal timeouts.
+- **One ground-truth source.** The optional WAQI (aqicn.org) fallback feed
+  was removed entirely; the headline AQI comes from the official data.gov.in
+  CPCB publication or — clearly labelled — the CPCB-indexed CAMS model
+  estimate. Fewer moving parts, no third-party aggregator in the loop.
 
 ## What's new in v4.4 — the on-device SLM is THE answering brain (Gemini retired from the reply path)
 
@@ -148,8 +194,9 @@ The retired `gemini` mode is accepted for compatibility and stored as `auto`
    publication on data.gov.in — the same monitors that feed Sameer-style
    dashboards — cached 15 minutes and served from the app's own database. No
    signup is needed (data.gov.in's documented public sample key works; register
-   your own free `DATA_GOV_IN_API_KEY` for higher limits). A WAQI token is an
-   optional secondary fallback and stays inactive unless you configure it.
+   your own free `DATA_GOV_IN_API_KEY` for higher limits). No third-party
+   aggregator sits in the loop: one official source, one labelled model
+   fallback.
 2. **Official windows on the model path.** Where no monitor covers your exact
    point, the CAMS model estimate (Open-Meteo) goes through CPCB averaging
    windows — 24-hour means for PM2.5/PM10/NO₂/SO₂/NH₃, 8-hour means for CO/O₃,
@@ -327,7 +374,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 301 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core…) |
+| `npm test` | 315 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core, WCAG contrast…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint |
@@ -368,22 +415,28 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **301 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **315 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
   local SLM prompt/validation/grounding gates, the RAG core (ranking, purge,
-  dedupe), the scheduler cooldowns, quota classification, cache behaviour and
-  crypto round-trips.
+  dedupe), the scheduler cooldowns, quota classification, cache behaviour,
+  crypto round-trips and the theme's WCAG contrast ratios.
 - **`npm run e2e`** — a 46-check harness that boots the standalone server with
   a mock Gemini API and walks the whole stack: streaming chat, bot webhook,
   scheduler tick, digest gating, health, cooldown idempotence.
-- **GitHub Actions** runs unit tests, the production build and the E2E harness
-  on every push; PRs additionally assert `/api/ai-status` on the Vercel preview
-  deployment before merge. See [`.github/workflows/`](.github/workflows/).
+- **GitHub Actions** runs four blocking jobs on every push — lint 0/0 +
+  typecheck + dependency audit, unit tests on Node 22 AND 24, production build
+  + the E2E harness. `main` is branch-protected: nothing merges (or deploys)
+  until all four are green, for anyone — see [`PROCESS.md`](PROCESS.md).
+  PRs additionally assert `/api/ai-status` on the Vercel preview deployment
+  before merge. See [`.github/workflows/`](.github/workflows/).
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
+| [`PROCESS.md`](PROCESS.md) | The operating manual: branch protection, the working cycle, every gate, versioning, deployment, submission checklist |
+| [`SECURITY.md`](SECURITY.md) | Security policy and the implemented protections, layer by layer |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | The code contract: repository rules, quality gates, standards, module hierarchy |
 | [`docs/agent.md`](docs/agent.md) | The agent architecture: control plane, tool executors, NLP bridge |
 | [`docs/deployment.md`](docs/deployment.md) | Vercel + Turso + Telegram + cron, step by step |
 | [`docs/telegram-bot.md`](docs/telegram-bot.md) | AERO's commands, control plane, linking flow, security model |

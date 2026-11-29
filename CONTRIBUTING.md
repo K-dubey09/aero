@@ -39,7 +39,7 @@ Run from the repo root after `npm ci`:
 | 1 | Lint | `npm run lint -- --max-warnings 0` | **0 errors AND 0 warnings** — the config has no warning-level rules; if you need an exception, write a justification comment next to the disabled rule |
 | 2 | Typecheck | `npx tsc --noEmit` | 0 errors (the build also type-checks: `ignoreBuildErrors` is deliberately OFF) |
 | 3 | Dependency audit | `npm audit --omit=dev --audit-level=high` | 0 high/critical vulnerabilities in production deps |
-| 4 | Unit tests | `npm test` | all pass (307 as of v4.5) — add tests for every new pure helper |
+| 4 | Unit tests | `npm test` | all pass (315 as of v4.5.1) — add tests for every new pure helper |
 | 5 | Production build | `npm run build` | succeeds; the postbuild copies the AI runtime deps into the standalone bundle (watch for the `[postbuild] copied onnxruntime-node native libs` line — a missing line means the SLM tier would break on the server) |
 | 6 | E2E integrity | `node scripts/e2e-ai-check.mjs` | 46/46 checks green |
 | 7 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS (boots the standalone server + mock Gemini; needs ports 3111/4545 free) |

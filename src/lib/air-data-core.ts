@@ -349,8 +349,9 @@ export async function buildAirQuality(params: URLSearchParams) {
   // -------- station-first AQI: real CPCB monitor overrides the model grid
   // (CAMS under-estimates NCR winter smog — e.g. 2026-11-27 09:30 IST it read
   // PM2.5 184 µg/m³ at Crossing Republik while the monitor measured ~3x that.
-  // The WAQI feed serves the actual CPCB/SPCB stations; raw µg/m³ go through
-  // OUR CPCB engine — scale stays official, only the source improves.)
+  // The official data.gov.in CPCB feed serves the actual CPCB/SPCB stations;
+  // raw µg/m³ go through OUR CPCB engine — scale stays official, only the
+  // source improves.)
   const station = await fetchNearestStation(lat, lon)
 
   // -------- CPCB averaging windows on the model path: when no monitor covers

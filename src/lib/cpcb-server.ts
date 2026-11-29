@@ -2,12 +2,12 @@
  * Server-side CPCB CAAQMS integration — feed transport, caching, monitor
  * geocoding (data.gov.in official feed, keyless by default).
  *
- * This is the PRIMARY ground-truth source for station-first AQI: it works
+ * This is the SINGLE ground-truth source for station-first AQI: it works
  * with no configuration at all (data.gov.in's documented public sample key,
  * rate-limited but fine because the whole feed is cached 15 minutes across
- * the deployment), so real monitor values appear out of the box. When a
- * WAQI token happens to be configured, air-station.ts uses it as a fallback
- * for points the data.gov.in feed does not cover.
+ * the deployment), so real monitor values appear out of the box. Where the
+ * feed does not cover a point, air-station.ts returns null and the callers
+ * fall back to the CPCB-indexed CAMS model estimate.
  *
  * Persistence rides the backend DataCache table (L2, shared across serverless
  * instances) via simple {v, at} envelopes; L1 is process memory.
@@ -375,7 +375,7 @@ async function stationCoords(station: string, city: string): Promise<{ lat: numb
  * Official CPCB value for a coordinate:
  *  1. monitor nearest to the coords within 25 km (precision pin), or
  *  2. official city average across every monitor of the feed city, or
- *  3. null → caller keeps the model estimate / tries WAQI.
+ *  3. null → caller keeps the CPCB-indexed model estimate.
  */
 export async function officialForCoords(lat: number, lon: number): Promise<OfficialAqi | null> {
   const near = nearestCity(lat, lon)

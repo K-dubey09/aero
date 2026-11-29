@@ -2,7 +2,6 @@ import { NextResponse, after } from 'next/server'
 import { db, ensureSchema, dbTargetInfo } from '@/lib/db'
 import { aiProviderInfo } from '@/lib/ai-provider'
 import { localAiStatus } from '@/lib/local-ai'
-import { stationEnabled } from '@/lib/air-station'
 import { probeCpcbFeed, getCpcbFeed } from '@/lib/cpcb-server'
 import { istLabel, maybeTick, schedulerSnapshot, TICK_MIN_GAP_MS } from '@/lib/scheduler'
 import { telegramStatus, ensureTelegramWebhook } from '@/lib/telegram-bot'
@@ -133,7 +132,6 @@ export async function GET() {
       feed: cpcbProbe.ok ? 'ok' : 'unreachable',
       latencyMs: cpcbProbe.latencyMs,
       lastFeedAgeMin: feedAgeMin,
-      waqiFallback: stationEnabled(),
     },
     channels: {
       telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),

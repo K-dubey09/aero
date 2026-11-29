@@ -9,8 +9,7 @@ with no mimicry of any commercial dashboard and no invented corrections.
 | Priority | Source | Role |
 |---|---|---|
 | 1 | **CPCB CAAQMS real-time feed via data.gov.in** | Ground monitors for the headline AQI. The feed CPCB itself maintains — the same numbers Sameer-style dashboards re-read. Keyless (public sample key), cached 15 minutes, served from the app's own Turso-backed store. |
-| 2 | **WAQI token feed** (optional) | Station fallback for points data.gov.in does not cover. **Inactive unless `WAQI_API_KEY` is configured.** |
-| 3 | **Open-Meteo CAMS global** (Open-Meteo) | Hourly composition for every point (12-day window) + weather + the forecast series. |
+| 2 | **Open-Meteo CAMS global** (Open-Meteo) | Hourly composition for every point (12-day window) + weather + the forecast series. |
 
 The response always states which source produced the headline (`source.kind:
 "cpcb-ground"` / `"model"`) and carries a plain-language cross-check explaining

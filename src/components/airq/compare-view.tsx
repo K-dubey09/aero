@@ -160,13 +160,13 @@ export default function CompareView({ data }: { data: AirQualityData }) {
                   <div
                     key={r.id}
                     role="listitem"
-                    className={`flex items-center gap-2 sm:gap-3 rounded-lg px-2 sm:px-3 py-2 transition-colors min-w-0 ${isMine ? 'bg-primary/10 border border-primary/30' : 'hover:bg-accent/50 border border-transparent'}`}
+                    className={`flex items-center gap-2 sm:gap-3 rounded-lg px-2 sm:px-3 py-2 transition-colors min-w-0 ${isMine ? 'bg-secondary border border-primary/30' : 'hover:bg-accent/50 border border-transparent'}`}
                   >
                     <span className="w-6 shrink-0 text-right text-xs text-muted-foreground mono">{idx + 1}</span>
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium truncate leading-tight">
                         {r.name}
-                        {isMine && <span className="ml-1.5 text-[10px] text-primary font-semibold">YOU</span>}
+                        {isMine && <span className="ml-1.5 rounded bg-primary px-1 text-[10px] font-semibold text-primary-foreground">YOU</span>}
                       </p>
                       <p className="text-[10px] text-muted-foreground truncate leading-tight">{r.region}</p>
                     </div>

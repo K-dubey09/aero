@@ -25,6 +25,8 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-strong: var(--destructive-strong);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -52,18 +54,20 @@
   --card-foreground: oklch(0.16 0.01 160);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.16 0.01 160);
-  --primary: oklch(0.55 0.14 165);
+  --primary: oklch(0.29 0.1 165);
   --primary-foreground: oklch(0.99 0.005 160);
   --secondary: oklch(0.955 0.01 150);
   --secondary-foreground: oklch(0.22 0.01 160);
   --muted: oklch(0.955 0.008 150);
-  --muted-foreground: oklch(0.5 0.01 160);
-  --accent: oklch(0.94 0.02 150);
+  --muted-foreground: oklch(0.26 0.015 160);
+  --accent: oklch(0.88 0.02 150);
   --accent-foreground: oklch(0.24 0.02 160);
-  --destructive: oklch(0.577 0.245 27.325);
+  --destructive: oklch(0.48 0.2 27.325);
+  --destructive-foreground: oklch(0.99 0.005 160);
+  --destructive-strong: oklch(0.48 0.2 27.325);
   --border: oklch(0.91 0.008 150);
   --input: oklch(0.91 0.008 150);
-  --ring: oklch(0.55 0.14 165);
+  --ring: oklch(0.29 0.1 165);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -89,13 +93,15 @@
   --popover-foreground: oklch(0.93 0.01 160);
   --primary: oklch(0.78 0.15 168);
   --primary-foreground: oklch(0.16 0.02 180);
-  --secondary: oklch(0.25 0.015 190);
+  --secondary: oklch(0.23 0.015 190);
   --secondary-foreground: oklch(0.93 0.01 160);
-  --muted: oklch(0.24 0.015 190);
-  --muted-foreground: oklch(0.68 0.012 170);
-  --accent: oklch(0.26 0.02 170);
+  --muted: oklch(0.22 0.015 190);
+  --muted-foreground: oklch(0.78 0.012 170);
+  --accent: oklch(0.23 0.02 170);
   --accent-foreground: oklch(0.93 0.01 160);
-  --destructive: oklch(0.704 0.191 22.216);
+  --destructive: oklch(0.72 0.191 22.216);
+  --destructive-foreground: oklch(0.985 0 0);
+  --destructive-strong: oklch(0.42 0.16 22);
   --border: oklch(0.93 0.01 170 / 12%);
   --input: oklch(0.93 0.01 170 / 16%);
   --ring: oklch(0.78 0.15 168);
@@ -134,6 +140,30 @@
     @apply bg-background text-foreground;
     font-feature-settings: "tnum" 1; /* tabular numerals for telemetry */
     overflow-x: clip; /* no element may push the page wider than the viewport */
+  }
+  /* WCAG 2.4.7 Focus Visible — one always-on, high-contrast indicator, so a
+     control that forgets its focus-visible: classes still shows keyboard
+     focus. Components remain free to layer a richer ring on top. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+/* WCAG 2.3.3 Animation from Interactions — honour the OS "reduce motion"
+   setting for every CSS animation/transition (framer-motion does the same at
+   the JS layer via <MotionConfig reducedMotion="user">). Smooth scrolling
+   becomes instant; nothing is hidden behind motion. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
 

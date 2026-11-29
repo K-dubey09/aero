@@ -30,7 +30,7 @@ export default function UserMenu({ user, onOpenSignIn, onSignOut }: Props) {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
-          className="flex h-8 w-8 items-center justify-center rounded-full border border-primary/40 bg-primary/10 text-sm font-bold text-primary transition-colors hover:bg-primary/20"
+          className="flex h-8 w-8 items-center justify-center rounded-full border border-primary/40 bg-primary text-sm font-bold text-primary-foreground transition-colors hover:bg-primary/90"
           aria-label={`Account: ${user.email}`}
         >
           {initial}

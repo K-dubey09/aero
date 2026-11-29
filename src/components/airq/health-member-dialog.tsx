@@ -215,7 +215,7 @@ export function MemberDialog({
                   key={g}
                   type="button"
                   onClick={() => setLocal((d) => ({ ...d, ageGroup: g }))}
-                  className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-[11px] transition-colors ${local.ageGroup === g ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-accent'}`}
+                  className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-[11px] transition-colors ${local.ageGroup === g ? 'border-primary bg-primary/10 font-medium text-foreground' : 'hover:bg-accent'}`}
                   aria-pressed={local.ageGroup === g}
                 >
                   {AGE_ICON[g]}
@@ -240,7 +240,7 @@ export function MemberDialog({
                         conditions: on ? d.conditions.filter((x) => x !== c) : [...d.conditions, c],
                       }))
                     }
-                    className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${on ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-accent'}`}
+                    className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${on ? 'border-primary bg-primary/10 font-medium text-foreground' : 'hover:bg-accent'}`}
                     aria-pressed={on}
                   >
                     {CONDITION_META[c].label}

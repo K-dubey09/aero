@@ -303,7 +303,7 @@ function ReportCards({ data, members, user, onOpenSignIn }: { data: AirQualityDa
                 <p className="text-xs font-semibold" style={{ color: indoor.category.hex }}>{indoor.category.label}</p>
                 <p className="text-[11px] text-muted-foreground">est. indoor PM2.5 {indoor.pm25} µg/m³</p>
               </div>
-              <span className="ml-auto rounded-md bg-primary/10 px-2 py-1 text-xs font-semibold text-primary mono">
+              <span className="ml-auto rounded-md bg-primary px-2 py-1 text-xs font-semibold text-primary-foreground mono">
                 −{indoor.reductionPct}%
               </span>
             </div>

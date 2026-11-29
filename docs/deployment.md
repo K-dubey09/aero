@@ -52,7 +52,6 @@ milliseconds, and the AI provider is reachable from India.
 | `TELEGRAM_BOT_TOKEN` | for the bot | From @BotFather → /newbot |
 | `TELEGRAM_WEBHOOK_SECRET` | recommended | Telegram signs every webhook call with it |
 | `DATA_GOV_IN_API_KEY` | optional | Higher data.gov.in limits (the public sample key works without it) |
-| `WAQI_API_KEY` | optional | Secondary station fallback; inactive unless set |
 | `TELEGRAM_CHAT_ID` | optional | Deployment-wide default alert chat |
 
 Nothing else is required — air data needs no key at all.

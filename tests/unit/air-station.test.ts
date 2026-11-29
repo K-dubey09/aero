@@ -1,29 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  beyondCpcbIndex, normalizeCo, parseWaqi, stationEnabled,
+  beyondCpcbIndex, officialToReading, fetchNearestStation, type StationReading,
 } from '../../src/lib/air-station'
-import { subIndex } from '../../src/lib/aqi'
-
-// ---------------------------------------------------------------- CO units
-
-test('normalizeCo treats sub-60 values as mg/m³ (CPCB unit) and passes them through', () => {
-  assert.equal(normalizeCo(2.58), 2.58)
-  assert.equal(normalizeCo(0.4), 0.4)
-  assert.equal(normalizeCo(60), 60)
-})
-
-test('normalizeCo converts µg/m³-scale values to mg/m³', () => {
-  assert.equal(normalizeCo(2579), 2.579)
-  assert.equal(normalizeCo(1200), 1.2)
-})
-
-test('normalizeCo rejects junk', () => {
-  assert.equal(normalizeCo(null), null)
-  assert.equal(normalizeCo(undefined), null)
-  assert.equal(normalizeCo(-3), null)
-  assert.equal(normalizeCo(Number.NaN), null)
-})
+import type { OfficialAqi, OfficialPollutant } from '../../src/lib/cpcb'
 
 // ---------------------------------------------------------------- beyond index
 
@@ -35,65 +15,90 @@ test('beyondCpcbIndex fires only past the official CPCB top breakpoints', () => 
   assert.equal(beyondCpcbIndex({}), false)
 })
 
-// ---------------------------------------------------------------- WAQI parsing
+// ------------------------------------------------------- official snapshot → reading
 
-const WAQI_FIXTURE = {
-  status: 'ok' as const,
-  data: {
-    aqi: 412, // US-EPA based — must be ignored (we recompute with CPCB)
-    time: { iso: '2026-11-27T04:30:00+05:30', v: 1795734600 },
-    station: { name: 'Crossing Republik, Ghaziabad - UPPCB' },
-    attributions: [{ name: 'Uttar Pradesh Pollution Control Board' }, { name: 'aqicn.org' }],
-    iaqi: { pm25: { v: 305 }, pm10: { v: 412 }, no2: { v: 44 }, so2: { v: 18 }, o3: { v: 32 }, co: { v: 1.8 } },
-  },
+function officialFixture(overrides: Partial<OfficialAqi> = {}): OfficialAqi {
+  const pollutants: OfficialPollutant[] = [
+    { key: 'pm25', avg: 305, subIndex: 422, name: 'PM2.5' },
+    { key: 'pm10', avg: 412, subIndex: 366, name: 'PM10' },
+    { key: 'no2', avg: 44, subIndex: 57, name: 'NO2' },
+  ]
+  return {
+    aqi: 422,
+    category: { label: 'Severe', hex: '#7d2182' },
+    dominantKey: 'pm25',
+    dominant: 'PM2.5',
+    station: 'Crossing Republik, Ghaziabad',
+    stationKm: 2.1,
+    city: 'Ghaziabad',
+    state: 'Uttar Pradesh',
+    stationCount: 1,
+    updatedAt: '2026-11-27T04:30:00.000Z',
+    fetchedAt: '2026-11-27T04:31:00.000Z',
+    scale: 'CPCB NAQI (India) — capped at 500',
+    pollutants,
+    ...overrides,
+  }
 }
 
-test('WAQI parse recomputes CPCB AQI from raw concentrations (US-EPA aqi ignored)', () => {
-  const r = parseWaqi(WAQI_FIXTURE, 28.6667, 77.4467)
-  assert.ok(r, 'fixture should parse')
-  // CPCB PM2.5 305 µg/m³ sits in the 250-500 band → 400 + 100*(305-250)/250 = 422
-  assert.equal(subIndex('pm25', 305), 422)
-  assert.equal(r!.aqi, 422)
-  assert.equal(r!.dominant?.key, 'pm25')
-  assert.equal(r!.category.label, 'Severe')
-  assert.equal(r!.stationName, 'Crossing Republik, Ghaziabad - UPPCB')
-  assert.ok(r!.attribution.includes('Uttar Pradesh Pollution Control Board'))
-  assert.equal(r!.beyondIndex, false) // 305 < 500 cap
+test('officialToReading maps an official snapshot onto the dashboard contract', () => {
+  const r: StationReading = officialToReading(officialFixture())
+  assert.equal(r.aqi, 422)
+  assert.equal(r.category.label, 'Severe')
+  assert.equal(r.dominant?.key, 'pm25')
+  assert.equal(r.dominant?.name, 'PM2.5')
+  assert.equal(r.pollutants.pm25, 305)
+  assert.equal(r.pollutants.pm10, 412)
+  assert.equal(r.pollutants.no2, 44)
+  assert.equal(r.subIndices.pm25, 422)
+  assert.equal(r.subIndices.no2, 57)
+  assert.equal(r.stationName, 'Crossing Republik, Ghaziabad')
+  assert.match(r.attribution, /CPCB CAAQMS/)
+  assert.match(r.attribution, /2\.1 km/)
+  assert.equal(r.observedAt, '2026-11-27T04:30:00.000Z')
+  assert.equal(r.beyondIndex, false) // 305 µg/m³ sits inside the PM2.5 scale
 })
 
-test('WAQI parse flags beyond-index readings and caps the index at 500', () => {
-  const extreme = {
-    ...WAQI_FIXTURE,
-    data: { ...WAQI_FIXTURE.data, iaqi: { ...WAQI_FIXTURE.data.iaqi, pm25: { v: 560 } } },
+test('officialToReading falls back to the uppercase pollutant key when no pretty name exists', () => {
+  const r = officialToReading(officialFixture({ dominant: null }))
+  assert.equal(r.dominant?.name, 'PM25')
+})
+
+test('officialToReading attribution drops the distance suffix for city averages', () => {
+  const r = officialToReading(officialFixture({ stationKm: null, station: 'Ghaziabad — city average of 6 monitors' }))
+  assert.equal(r.stationName, 'Ghaziabad — city average of 6 monitors')
+  assert.ok(!r.attribution.includes('km'))
+})
+
+test('officialToReading flags beyond-index readings instead of extrapolating', () => {
+  const r = officialToReading(officialFixture({
+    aqi: 500,
+    pollutants: [{ key: 'pm25', avg: 560, subIndex: 500, name: 'PM2.5' }],
+  }))
+  assert.equal(r.aqi, 500) // CPCB engine caps at 500
+  assert.equal(r.beyondIndex, true) // raw PM2.5 560 µg/m³ is past the last breakpoint
+  assert.equal(r.category.label, 'Severe')
+})
+
+test('officialToReading omits sub-indices the feed did not publish', () => {
+  const r = officialToReading(officialFixture({
+    pollutants: [{ key: 'pm25', avg: 178, subIndex: 345, name: 'PM2.5' }, { key: 'co', avg: 1.8, subIndex: null, name: 'CO' }],
+  }))
+  assert.equal(r.subIndices.pm25, 345)
+  assert.ok(!('co' in r.subIndices))
+  assert.equal(r.pollutants.co, 1.8)
+})
+
+// ------------------------------------------------------------------ fail-soft
+
+test('fetchNearestStation fails soft — an unreachable feed yields null, never a throw', async () => {
+  const prev = process.env.CPCB_FEED_BASE
+  process.env.CPCB_FEED_BASE = 'http://127.0.0.1:1' // nothing listens here
+  try {
+    const r = await fetchNearestStation(28.6667, 77.4467)
+    assert.equal(r, null)
+  } finally {
+    if (prev != null) process.env.CPCB_FEED_BASE = prev
+    else delete process.env.CPCB_FEED_BASE
   }
-  const r = parseWaqi(extreme, 28.6667, 77.4467)
-  assert.ok(r)
-  assert.equal(r!.aqi, 500) // CPCB engine caps at 500
-  assert.equal(r!.beyondIndex, true) // raw PM2.5 560 > 500 cap
-  assert.equal(r!.category.label, 'Severe')
-})
-
-test('WAQI parse rejects feeds without particulate readings', () => {
-  const empty = {
-    status: 'ok' as const,
-    data: { aqi: 50, iaqi: { o3: { v: 40 } } },
-  }
-  assert.equal(parseWaqi(empty, 28.6, 77.2), null)
-})
-
-test('WAQI parse rejects stations impossibly far from the requested point', () => {
-  const r = parseWaqi(
-    { ...WAQI_FIXTURE, data: { ...WAQI_FIXTURE.data, city: { name: 'Somewhere else', geo: [19.07, 72.87] } } },
-    28.6667, 77.4467,
-  )
-  assert.equal(r, null) // Mumbai coords vs Ghaziabad request → reject
-})
-
-test('stationEnabled mirrors the configured token env', () => {
-  const prev = process.env.WAQI_API_KEY
-  process.env.WAQI_API_KEY = 'token-1'
-  assert.equal(stationEnabled(), true)
-  delete process.env.WAQI_API_KEY
-  assert.equal(stationEnabled(), false)
-  if (prev != null) process.env.WAQI_API_KEY = prev
 })

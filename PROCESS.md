@@ -1,0 +1,118 @@
+# PROCESS — how AeroGuard ships, and what every merge must clear
+
+This repository has exactly one long-lived branch: **`main`**. The branch is
+protected: **no push and no merge lands without every required check passing**,
+including for administrators. This document describes the whole process —
+the daily cycle, the gates, the protection rules, and how releases and the
+deployment happen. The short version of the contract lives in
+[`CONTRIBUTING.md`](CONTRIBUTING.md); this file is the operating manual.
+
+---
+
+## 1. Branch protection (what GitHub enforces on `main`)
+
+| Rule | Setting | Why |
+|---|---|---|
+| Required status checks | `Lint (0/0) + Typecheck + Audit`, `Unit tests (Node 22)`, `Unit tests (Node 24)`, `Build + E2E integrity harness` | The four CI jobs in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) are the merge gate — a red run blocks the branch |
+| Strict up-to-date branch | ON | A PR made against an outdated `main` cannot merge before it re-runs on the newest commit — no "it passed last week" merges |
+| Include administrators | ON | Nobody merges around the checks, including the owner |
+| Linear history | ON | No merge commits: every change lands as a fast-forward — the history stays a readable audit trail |
+| Single branch | `main` only | The submission is the branch; feature work happens in the working tree and lands as reviewed commits |
+
+The checks themselves:
+
+| Check | What it proves |
+|---|---|
+| **Lint (0/0) + Typecheck + Audit** | `eslint . --max-warnings 0` (zero errors **and** zero warnings), `tsc --noEmit` (zero type errors), `npm audit --omit=dev --audit-level=high` (zero high/critical vulnerabilities in production dependencies) |
+| **Unit tests (Node 22)** | the full unit suite passes on Node 22 |
+| **Unit tests (Node 24)** | the same suite passes on Node 24 — no version-specific behaviour slips in |
+| **Build + E2E integrity harness** | the production (standalone) build compiles **and** the 46-check end-to-end harness boots that exact build and walks the whole stack: streaming chat, grounding gates, Telegram webhook, scheduler tick, digest gating, health |
+
+There is **no `continue-on-error`** anywhere in CI, no workflow is
+skippable, and warnings are errors. If a check is red, the branch is closed
+for pushes until it is green.
+
+## 2. The working cycle (every change, in order)
+
+```
+1. SYNC      git fetch origin main && git reset --hard origin/main
+             (never start from a stale tree — git status must be clean)
+2. WORK      small single-purpose modules; pure logic in src/lib, UI in
+             src/components, routes in src/app/api; every new pure helper
+             gets a unit test in the same change
+3. GATES     run every gate in §3 locally — all green before pushing
+4. PUSH      git push origin main — CI re-runs every gate on GitHub
+5. VERIFY    watch the CI run; then hit GET /health on the live deployment
+             ("db":"ok", local SLM tier loaded) and exercise the changed
+             surface on the deployed app
+```
+
+## 3. Local gates (identical to CI — run them before pushing)
+
+| # | Gate | Command | Pass condition |
+|---|---|---|---|
+| 1 | Lint | `npm run lint -- --max-warnings 0` | 0 errors, 0 warnings |
+| 2 | Typecheck | `npx tsc --noEmit` | 0 errors |
+| 3 | Audit | `npm audit --omit=dev --audit-level=high` | 0 high/critical |
+| 4 | Unit tests | `npm test` | all pass (315 as of v4.5.1) |
+| 5 | Build | `npm run build` | standalone build + postbuild materialisation logs present |
+| 6 | E2E integrity | `node scripts/e2e-ai-check.mjs` | 46/46 checks |
+| 7 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS |
+| 8 | SLM smoke (network) | `npm run smoke:slm` | embedder + SLM load; grounded answer ships |
+| 9 | Hygiene | `git count-objects -vH` | pack < 10 MB, clean tree, no stray files |
+
+## 4. Commit discipline
+
+- **One logical change per commit**, message names the behaviour, not the
+  file list (e.g. `v4.5.0 — quality system: strict gates, modular code,
+  verified in-server SLM`).
+- **Never commit secrets.** Real env names only:
+  `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` (no `DATABASE_*` aliases for the
+  hosted database). Secrets live in platform env vars; `.env.local` is
+  git-ignored and `.env.example` documents every variable.
+- **Never commit model weights.** The SLM and embedder download at runtime
+  from the HF CDN; the repo stays under 10 MB.
+- Commits are pushed to `main` only after the local gates are green, and CI
+  re-verifies everything on GitHub.
+
+## 5. Versioning and releases
+
+- `package.json` version follows semver: breaking API/behaviour → major,
+  features → minor, fixes → patch.
+- Each shipped milestone gets a git tag (`v4.5.0`, …) and the README's
+  "What's new" section records what changed and why.
+- Release assets (demo video, project report) are attached to GitHub
+  releases — never committed to the branch (keeps the repo small).
+
+## 6. Deployment (Vercel, single server)
+
+- `main` is what Vercel deploys — the branch protection is therefore also the
+  deployment gate: production runs exactly what CI verified.
+- One Next.js server serves the dashboard, every API route, the Telegram bot
+  and the on-device SLM tier. There are no side services.
+- After every deploy: `GET /health` must report `"db":"ok"` and the local AI
+  tier loaded; the Telegram webhook self-registers on first contact.
+- The scheduler (cron routes) is secret-gated (`CRON_SECRET`); the Telegram
+  webhook validates Telegram's signing secret.
+
+## 7. Dependency and security process
+
+- Dependencies stay **current majors**, pinned exactly for the Prisma trio
+  (`prisma`, `@prisma/client`, `@prisma/adapter-libsql` — the vulnerability-
+  free 6.12 line); the CLI lives in devDependencies.
+- `npm audit --omit=dev --audit-level=high` is a blocking check in CI.
+- Security policy and the implemented protections: [`SECURITY.md`](SECURITY.md).
+- Reported vulnerabilities: open a GitHub issue or email the owner; the fix
+  follows this same gate process (no exception merges).
+
+## 8. Evaluation submission checklist
+
+Before (re)submitting the repository link, confirm all of the following:
+
+1. `main` is green on every required check (branch protection proves it).
+2. The repo is **public**, **single-branch**, **< 10 MB** —
+   `git count-objects -vH` and the GitHub size indicator.
+3. No secrets, no model weights, no `.env.local` in history.
+4. README states the vertical, the approach and logic, how the solution
+   works, and the assumptions.
+5. The deployed link is live and `/health` is healthy.

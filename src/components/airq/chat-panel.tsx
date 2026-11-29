@@ -481,7 +481,7 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
                         active ? 'border-primary bg-primary/10' : 'hover:bg-accent'
                       } ${savingSettings ? 'opacity-60' : ''}`}
                     >
-                      <span className={`block text-xs font-medium ${active ? 'text-primary' : ''}`}>{o.label}</span>
+                      <span className={`block text-xs font-medium ${active ? 'font-semibold text-foreground' : ''}`}>{o.label}</span>
                       <span className="mt-0.5 block text-[9px] leading-tight text-muted-foreground">{o.hint}</span>
                     </button>
                   )
