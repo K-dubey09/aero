@@ -30,7 +30,7 @@ function subjectFor(req: NextRequest, sessionUid?: string | null): AgentSubject 
 export async function GET(req: NextRequest) {
   const blocked = sameOriginGuard(req)
   if (blocked) return blocked
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   const settings = await loadAgentSettings(subjectFor(req, session?.uid))
   return Response.json({
     ...settings,
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'Nothing to change — send brainMode (auto|gemini|nlp) and/or toolsEnabled (boolean)' }, { status: 400 })
   }
 
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   const settings = await saveAgentSettings(subjectFor(req, session?.uid), patch)
   return Response.json({
     ok: true,

@@ -13,7 +13,8 @@ import { cached, subtleTtlMs, aiTimeBucket } from './ai-cache'
 
 export interface BriefingInput {
   location: string
-  aqi: number
+  /** null = no readings — the briefing says so instead of implying clean air */
+  aqi: number | null
   category: string
   dominant: string
   readings: string
@@ -41,9 +42,10 @@ const STALE_MS = 48 * 60 * 60 * 1000 // failure safety net: yesterday's answer
 
 /** Deterministic mission-control template — the floor that never breaks. */
 export function template(input: BriefingInput): string {
-  const p1 = `SITUATION — ${input.location} is at AQI ${input.aqi} (${input.category}); the dominant pollutant is ${input.dominant}. ${input.weather}. ${input.dispersion}.`
+  const aqiText = input.aqi != null ? `AQI ${input.aqi} (${input.category})` : `NO DATA (${input.category})`
+  const p1 = `SITUATION — ${input.location} is at ${aqiText}; the dominant pollutant is ${input.dominant}. ${input.weather}. ${input.dispersion}.`
   const p2 = `OUTLOOK — ${input.trend}. ${input.bestWindow ? `The cleanest 3-hour window ahead is ${input.bestWindow}. ` : ''}${input.weekly}`
-  const p3 = `ORDERS — ${input.aqi >= 201 ? 'Keep outdoor trips short and masked (N95/FFP2).' : input.aqi >= 101 ? 'Sensitive members should trim outdoor exertion today.' : 'No special precautions needed today.'} ${input.bestWindow ? `Plan outdoor chores around ${input.bestWindow}.` : 'Re-check the dashboard before evening plans.'} Run a HEPA purifier if anyone at home has asthma or a lung condition.`
+  const p3 = `ORDERS — ${input.aqi == null ? 'No readings right now: keep usual precautions and re-check the dashboard before going out.' : input.aqi >= 201 ? 'Keep outdoor trips short and masked (N95/FFP2).' : input.aqi >= 101 ? 'Sensitive members should trim outdoor exertion today.' : 'No special precautions needed today.'} ${input.bestWindow ? `Plan outdoor chores around ${input.bestWindow}.` : 'Re-check the dashboard before evening plans.'} Run a HEPA purifier if anyone at home has asthma or a lung condition.`
   return `${p1}\n\n${p2}\n\n${p3}`
 }
 
@@ -54,14 +56,17 @@ export function template(input: BriefingInput): string {
 function nlpBriefing(input: BriefingInput): string {
   const aqi = input.aqi
   const worsens = /worsen/i.test(input.trend)
-  const p1 = `SITUATION — ${input.location} is at AQI ${aqi} (${input.category}); the dominant pollutant is ${input.dominant}. ${input.weather}. ${input.dispersion}.`
+  const aqiText = aqi != null ? `AQI ${aqi} (${input.category})` : `NO DATA (${input.category})`
+  const p1 = `SITUATION — ${input.location} is at ${aqiText}; the dominant pollutant is ${input.dominant}. ${input.weather}. ${input.dispersion}.`
   const p2 = `OUTLOOK — ${input.trend}.${input.bestWindow ? ` Cleanest window ahead: ${input.bestWindow}.` : ''}${worsens ? ' Conditions are expected to worsen — plan around the cleanest hours.' : ''}`
   const p3 =
-    aqi >= 201
-      ? `ORDERS — Keep outdoor trips short and masked (N95/FFP2). Run HEPA purifiers and keep windows closed until the next clean window.`
-      : aqi >= 101
-        ? `ORDERS — Sensitive members (children, seniors, asthma) should trim outdoor exertion. Use the cleanest window for any outdoor work.`
-        : `ORDERS — No special precautions needed. Good time for outdoor plans before conditions change.`
+    aqi == null
+      ? `ORDERS — No live readings right now: keep usual precautions and re-check the dashboard before heading out.`
+      : aqi >= 201
+        ? `ORDERS — Keep outdoor trips short and masked (N95/FFP2). Run HEPA purifiers and keep windows closed until the next clean window.`
+        : aqi >= 101
+          ? `ORDERS — Sensitive members (children, seniors, asthma) should trim outdoor exertion. Use the cleanest window for any outdoor work.`
+          : `ORDERS — No special precautions needed. Good time for outdoor plans before conditions change.`
   return `${p1}\n\n${p2}\n\n${p3}`
 }
 
@@ -73,7 +78,7 @@ export function briefingCacheKey(input: Pick<BriefingInput, 'location' | 'aqi' |
   return [
     'brief',
     input.location,
-    Math.round(input.aqi / 25),
+    input.aqi != null ? Math.round(input.aqi / 25) : 'nodata',
     input.trend,
     aiTimeBucket(), // 3-hour AI refresh period
   ].join(':')

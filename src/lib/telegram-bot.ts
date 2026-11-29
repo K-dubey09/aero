@@ -42,6 +42,8 @@ import {
   routeTelegram,
   runAgentTurn,
   executeToolCall,
+  hourlyFallbackNow,
+  shiftLocalHour,
   loadAgentMemory,
   saveAgentMemory,
   type AgentSubject,
@@ -132,9 +134,14 @@ export async function webhookSecretValue(): Promise<string | null> {
   }
 }
 
-/** Timing-safe comparison for the incoming header vs the expected secret. */
+/**
+ * Timing-safe comparison for the incoming header vs the expected secret.
+ * FAIL-CLOSED: a missing expected secret (DB outage, no env override) can
+ * never authenticate a caller — the route answers 503 and Telegram retries
+ * once the secret is resolvable. Authentication never "degrades to allow".
+ */
 export function webhookSecretMatches(expected: string | null, received: string | null): boolean {
-  if (!expected) return true // no secret configured — header validation disabled
+  if (!expected) return false // fail closed — never authenticate without verification material
   if (!received || received.length !== expected.length) return false
   let diff = 0
   for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ received.charCodeAt(i)
@@ -566,6 +573,9 @@ async function placeFor(chat: ChatRow, argText: string | null): Promise<Resolved
 export interface AirSnapshot {
   label: string
   aqi: number
+  /** the location's LOCAL wall-clock "now" ("YYYY-MM-DDTHH") from the payload —
+   *  forecast windows are computed in THIS clock, never UTC (v4.6 audit fix) */
+  localTime?: string
   category: string
   dominant: string | null
   pollutants: string
@@ -574,8 +584,8 @@ export interface AirSnapshot {
   bestWindow: string | null
   dispersion: string
   sourceLabel: string
-  hourly: Array<{ time: string; aqi: number }>
-  daily: Array<{ date: string; label: string; aqi: number; max: number; isPast: boolean }>
+  hourly: Array<{ time: string; aqi: number | null }>
+  daily: Array<{ date: string; label: string; aqi: number | null; max: number | null; isPast: boolean }>
   /** true when served from the backend cache after the live read failed — grounded, but labeled */
   stale?: boolean
   /** minutes since the cached snapshot was written (stale answers only) */
@@ -601,8 +611,9 @@ async function snapshotFor(place: ResolvedPlace): Promise<AirSnapshot | null> {
     bestWindow?: { pretty: string } | null
     analysis?: { dispersion?: { note?: string } }
     source?: { label?: string }
-    hourly: Array<{ time: string; aqi: number }>
-    daily: Array<{ date: string; label: string; aqi: number; max: number; isPast: boolean }>
+    localTime?: string
+    hourly: Array<{ time: string; aqi: number | null }>
+    daily: Array<{ date: string; label: string; aqi: number | null; max: number | null; isPast: boolean }>
     city?: { name?: string }
   }
   if (!p || !Number.isFinite(p.aqi)) return null
@@ -627,6 +638,7 @@ async function snapshotFor(place: ResolvedPlace): Promise<AirSnapshot | null> {
     bestWindow: p.bestWindow?.pretty ?? null,
     dispersion: p.analysis?.dispersion?.note ?? '',
     sourceLabel: p.source?.label ?? 'CPCB NAQI (0-500)',
+    localTime: typeof p.localTime === 'string' ? p.localTime : undefined,
     hourly: (p.hourly ?? []).map((h) => ({ time: h.time, aqi: h.aqi })),
     daily: (p.daily ?? []).map((d) => ({ date: d.date, label: d.label, aqi: d.aqi, max: d.max, isPast: d.isPast })),
   }
@@ -829,27 +841,32 @@ function snapSummary(s: AirSnapshot): string {
 }
 
 function forecastSummary(s: AirSnapshot): string {
-  const nowIdx = Math.max(0, s.hourly.findIndex((h) => h.time >= new Date().toISOString().slice(0, 13)))
-  const next6 = s.hourly.slice(nowIdx + 1, nowIdx + 7)
-  const next24 = s.hourly.slice(nowIdx + 1, nowIdx + 25)
+  // local wall-clock now — comparing local stamps against UTC shifted every
+  // Indian forecast window by 5.5 hours (v4.6 timezone-correctness fix)
+  const localNow = s.localTime?.slice(0, 13) ?? hourlyFallbackNow(s.hourly)
+  const nowIdx = Math.max(0, s.hourly.findIndex((h) => h.time.slice(0, 13) >= localNow))
+  const next6 = s.hourly.slice(nowIdx + 1, nowIdx + 7).filter((h) => h.aqi != null)
+  const next24 = s.hourly.slice(nowIdx + 1, nowIdx + 25).filter((h) => h.aqi != null)
   const lines = [snapSummary(s)]
   if (next6.length) {
-    const peak = next6.reduce((a, b) => (b.aqi > a.aqi ? b : a))
-    lines.push(`Next 6h: mean ~${Math.round(next6.reduce((t, h) => t + h.aqi, 0) / next6.length)}, peak AQI ${peak.aqi} around ${peak.time.slice(11, 16)} IST`)
+    const peak = next6.reduce((a, b) => ((b.aqi as number) > (a.aqi as number) ? b : a))
+    lines.push(`Next 6h: mean ~${Math.round(next6.reduce((t, h) => t + (h.aqi as number), 0) / next6.length)}, peak AQI ${peak.aqi} around ${peak.time.slice(11, 16)} IST`)
   }
   if (next24.length) {
-    const mean = Math.round(next24.reduce((t, h) => t + h.aqi, 0) / next24.length)
-    lines.push(`Next 24h: mean ~${mean}`)
+    const peak24 = next24.reduce((a, b) => ((b.aqi as number) > (a.aqi as number) ? b : a))
+    lines.push(`Next 24h: peak AQI ${peak24.aqi} around ${peak24.time.slice(11, 16)} IST`)
   }
-  return lines.join('\n')
+  lines.push('Hourly forecast: CAMS model (Open-Meteo), CPCB 0-500 scale.')
+  return lines.join('\n').slice(0, 3800)
 }
 
+
 function digestSummary(s: AirSnapshot): string {
-  const past = s.daily.filter((d) => d.isPast)
+  const past = s.daily.filter((d) => d.isPast && d.aqi != null)
   if (!past.length) return snapSummary(s)
-  const mean = Math.round(past.reduce((t, d) => t + d.aqi, 0) / past.length)
-  const worst = past.reduce((a, b) => (b.max > a.max ? b : a))
-  const best = past.reduce((a, b) => (b.aqi < a.aqi ? b : a))
+  const mean = Math.round(past.reduce((t, d) => t + (d.aqi as number), 0) / past.length)
+  const worst = past.reduce((a, b) => ((b.max as number) > (a.max as number) ? b : a))
+  const best = past.reduce((a, b) => ((b.aqi as number) < (a.aqi as number) ? b : a))
   return [
     `Weekly air report — ${s.label}`,
     `7-day mean AQI ${mean} · peak ${worst.max} (${worst.label}) · cleanest day ${best.label} (mean ${best.aqi})`,
@@ -1220,14 +1237,18 @@ function istNow(): { weekday: number; minuteOfDay: number } {
 
 /** Pure + exported for tests: does the next ~3 h forecast cross the chat's limit? */
 export function forecastCrossing(snap: AirSnapshot, threshold: number): { hours: number; mean: number } | null {
-  const nowMs = Date.now()
-  const next3h = snap.hourly
-    .map((h) => ({ ...h, ts: Date.parse(`${h.time}:00`) }))
-    .filter((h) => Number.isFinite(h.ts) && h.ts > nowMs && h.ts - nowMs <= 3 * 60 * 60_000)
+  // the 3-hour window is sliced in the SNAPSHOT's local wall clock (hourly
+  // stamps are local strings; comparing them against UTC epochs shifted the
+  // window by 5.5 hours in India)
+  const localNow = snap.localTime?.slice(0, 13) ?? hourlyFallbackNow(snap.hourly)
+  const horizon = shiftLocalHour(localNow, 3)
+  const next3h = snap.hourly.filter(
+    (h) => h.aqi != null && h.time.slice(0, 13) > localNow && h.time.slice(0, 13) <= horizon,
+  )
   if (next3h.length < 2) return null
-  const mean = next3h.reduce((t, h) => t + h.aqi, 0) / next3h.length
+  const mean = next3h.reduce((t, h) => t + (h.aqi as number), 0) / next3h.length
   if (mean > threshold && snap.aqi < threshold) {
-    return { hours: Math.max(1, Math.round((next3h[0].ts - nowMs) / 60_000 / 60)), mean: Math.round(mean) }
+    return { hours: Math.max(1, next3h.length), mean: Math.round(mean) }
   }
   return null
 }

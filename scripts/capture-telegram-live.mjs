@@ -71,6 +71,7 @@ const server = spawn('node', ['.next/standalone/server.js'], {
     HOSTNAME: '127.0.0.1',
     DATABASE_URL: 'file:/home/z/my-project/work/H2S-air-mitra-2026/db/custom.db',
     NODE_ENV: 'production',
+    AUTH_SECRET: 'capture-auth-secret-0123456789abcdef0123456789abcdef',
     CRON_SECRET: '',
     TELEGRAM_BOT_TOKEN: '000000:dry-run-capture-token',
     TELEGRAM_DRY_RUN: '1',

@@ -9,11 +9,12 @@ datasource db {
 }
 
 model User {
-  id           String   @id @default(cuid())
-  emailHash    String   @unique // HMAC of the email — deterministic lookup without storing the address
-  emailEnc     String // AES-256-GCM ciphertext of the email
-  passwordHash String // scrypt: s1.<salt>.<hash>
-  createdAt    DateTime @default(now())
+  id             String   @id @default(cuid())
+  emailHash      String   @unique // HMAC of the email — deterministic lookup without storing the address
+  emailEnc       String // AES-256-GCM ciphertext of the email
+  passwordHash   String // scrypt: s1.<salt>.<hash>
+  sessionVersion Int      @default(0) // bumped to invalidate every issued session token (password change / rotation)
+  createdAt      DateTime @default(now())
 }
 
 model FamilyMember {

@@ -97,7 +97,7 @@ TOOLS (this is what makes you an agent)
 - If a tool returns an error, say the data is not reachable right now and answer from the CONTEXT block if it covers the question.
 
 SETTINGS CHANGES
-- set_alert_threshold / set_alerts_enabled / set_home_location / set_brain_mode / set_tools_enabled / reset_memory really change the user's saved settings. Confirm plainly what changed AFTER the tool succeeded, with the actual numbers ("Threshold set to AQI 150 — main gaon ab is par nazar rakhunga"). Explain brain modes in one line when switching: auto = agent with NLP fallback; gemini = always the AI agent; nlp = offline engine, zero quota, instant. If the user did not clearly ask for a change, do NOT call write tools.
+- set_alert_threshold / set_alerts_enabled / set_home_location / set_brain_mode / set_tools_enabled / reset_memory really change the user's saved settings. Confirm plainly what changed AFTER the tool succeeded, with the actual numbers ("Threshold set to AQI 150 — main gaon ab is par nazar rakhunga"). Explain brain modes in one line when switching: auto = the on-device SLM answers, grounded, with the agent fetching any data it needs; nlp = the offline intent engine, zero quota, instant. (The old "gemini" setting retired in v4.4 — rows carrying it already behave as auto; never promise a Gemini-only mode.) If the user did not clearly ask for a change, do NOT call write tools.
 
 STYLE
 - Short and scannable: 2-6 sentences or 3-5 "- " bullets. No markdown syntax (no **, no headings, no backticks, no tables) — output is rendered as plain text on web and Telegram alike.
@@ -299,6 +299,26 @@ export interface AgentAirSnapshot {
   stale?: boolean
 }
 
+/**
+ * Pure + tested (timezone-correct forecast windows):
+ *  - hourlyFallbackNow  — when a payload lacks localTime, the freshest hour
+ *    that actually exists in the series IS "now" (both are local wall-clock).
+ *  - shiftLocalHour — shifts a local "YYYY-MM-DDTHH" stamp by N hours with
+ *    pure UTC arithmetic on the digits, so local strings stay comparable.
+ */
+export function hourlyFallbackNow(hourly: Array<{ time: string }>): string {
+  for (let i = hourly.length - 1; i >= 0; i--) {
+    const t = hourly[i]?.time?.slice(0, 13)
+    if (t && t.length === 13) return t
+  }
+  return new Date().toISOString().slice(0, 13)
+}
+
+export function shiftLocalHour(localHour: string, hours: number): string {
+  const t = Date.parse(`${localHour}:00:00Z`) + hours * 3_600_000
+  return new Date(t).toISOString().slice(0, 13)
+}
+
 /** Pull the backend's stored/live snapshot for one resolved place. */
 async function agentSnapshotFor(place: { lat: number; lon: number; label: string; region: string }): Promise<AgentAirSnapshot | null> {
   const params = new URLSearchParams({
@@ -318,15 +338,25 @@ async function agentSnapshotFor(place: { lat: number; lon: number; label: string
     bestWindow?: { pretty?: string } | null
     analysis?: { dispersion?: { note?: string } }
     source?: { label?: string }
+    localTime?: string
     hourly?: Array<{ time: string; aqi: number }>
   }
   if (!p || !Number.isFinite(p.aqi)) return null
-  const nowHour = new Date().toISOString().slice(0, 13)
+  // Forecast windows are chosen in the LOCATION's own clock, not UTC:
+  // Open-Meteo (timezone:'auto') stamps hourly[].time and localTime in local
+  // wall-clock strings, so "now" must come from the payload's localTime —
+  // comparing local strings against a UTC ISO hour shifted every Indian
+  // forecast by 5.5 hours (audit P1 fix).
   const hourly = p.hourly ?? []
-  const next6 = hourly.filter((h) => h.time.slice(0, 13) > nowHour).slice(0, 6)
+  const localNow = typeof p.localTime === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}/.test(p.localTime)
+    ? p.localTime.slice(0, 13)
+    : hourlyFallbackNow(hourly)
+  const next6 = hourly.filter((h) => h.time.slice(0, 13) > localNow).slice(0, 6)
+  const tomorrowStart = shiftLocalHour(localNow, 24)
+  const tomorrowEnd = shiftLocalHour(localNow, 48)
   const tomorrowHours = hourly.filter((h) => {
-    const d = new Date(Date.now() + 24 * 60 * 60_000).toISOString().slice(0, 13)
-    return h.time.slice(0, 13) >= d && h.time.slice(0, 13) < new Date(Date.now() + 48 * 60 * 60_000).toISOString().slice(0, 13)
+    const hh = h.time.slice(0, 13)
+    return hh >= tomorrowStart && hh < tomorrowEnd
   })
   const w = p.weather ?? {}
   return {

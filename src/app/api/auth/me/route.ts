@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic'
 
 /** GET /api/auth/me — the current session user (or null). 200 in both cases. */
 export async function GET(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return NextResponse.json({ user: null })
   try {
     await ensureSchema()

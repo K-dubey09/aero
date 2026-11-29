@@ -42,8 +42,11 @@ Run from the repo root after `npm ci`:
 | 4 | Unit tests | `npm test` | all pass (315 as of v4.5.1) — add tests for every new pure helper |
 | 5 | Production build | `npm run build` | succeeds; the postbuild copies the AI runtime deps into the standalone bundle (watch for the `[postbuild] copied onnxruntime-node native libs` line — a missing line means the SLM tier would break on the server) |
 | 6 | E2E integrity | `node scripts/e2e-ai-check.mjs` | 46/46 checks green |
-| 7 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS (boots the standalone server + mock Gemini; needs ports 3111/4545 free) |
-| 8 | SLM smoke | `npm run smoke:slm` | embedder + SLM load, retrieval probe wins, grounded answer ships |
+| 7 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS (boots the standalone server + mock Gemini; needs ports 3111/4545 free) — **now also a blocking CI job** |
+| 8 | SLM smoke | `npm run smoke:slm` | embedder + SLM load, retrieval probe wins, grounded answer ships — **now also a blocking CI job (real inference, not mocked)** |
+| 9 | Coverage floor | `npm run coverage` | c8: 65% lines / 70% branches / 70% functions (enforced in CI) |
+| 10 | Load smoke | `node scripts/load-test.mjs` | zero 5xx at 25 concurrent users + RSS inside the container budget (enforced in CI) |
+| 11 | Accessibility | `node scripts/a11y-check.mjs` | zero critical/serious axe violations, keyboard checks (enforced in CI; `npx playwright install chromium` first) |
 | 9 | Repo hygiene | `git count-objects -vH` + `git status` | pack < 10 MB, tree clean, nothing untracked left behind |
 
 ## 4. Code standards (enforced by the strict ESLint config)

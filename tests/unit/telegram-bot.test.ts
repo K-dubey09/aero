@@ -41,9 +41,11 @@ test('forecastCrossing fires only when the forecast crosses the limit', () => {
   const base = { label: 'Test', category: 'Poor', dominant: null, pollutants: '', weather: '', trend: '', bestWindow: null, dispersion: '', sourceLabel: '', daily: [] }
 
   // rising: now 180, next hours 230/250/240 — crosses a 200 limit
+  // localTime = the fixture's hour 0 so the 3h window slices on the LOCAL clock
   const rising: AirSnapshot = {
     ...base,
     aqi: 180,
+    localTime: hour(0, 180).time,
     hourly: [hour(0, 180), hour(1, 230), hour(2, 250), hour(3, 240)],
   }
   const hit = forecastCrossing(rising, 200)
@@ -52,11 +54,11 @@ test('forecastCrossing fires only when the forecast crosses the limit', () => {
   assert.ok(hit.hours >= 1)
 
   // already above the limit — no predictive alert (the threshold alert covers it)
-  const already: AirSnapshot = { ...base, aqi: 310, hourly: [hour(0, 310), hour(1, 330), hour(2, 320), hour(3, 310)] }
+  const already: AirSnapshot = { ...base, aqi: 310, localTime: hour(0, 310).time, hourly: [hour(0, 310), hour(1, 330), hour(2, 320), hour(3, 310)] }
   assert.equal(forecastCrossing(already, 200), null)
 
   // staying below — no alert
-  const calm: AirSnapshot = { ...base, aqi: 120, hourly: [hour(0, 120), hour(1, 130), hour(2, 125), hour(3, 118)] }
+  const calm: AirSnapshot = { ...base, aqi: 120, localTime: hour(0, 120).time, hourly: [hour(0, 120), hour(1, 130), hour(2, 125), hour(3, 118)] }
   assert.equal(forecastCrossing(calm, 200), null)
 })
 
@@ -70,15 +72,16 @@ test('extractPlaceQuery: home references never geocode as places', () => {
   assert.equal(extractPlaceQuery('how is the air quality in Noida today'), 'Noida')
 })
 
-test('webhook secret: timing-safe match, length guard, disabled-when-absent', async () => {
+test('webhook secret: timing-safe match, length guard, FAIL-CLOSED when absent', async () => {
   const { webhookSecretMatches } = await import('../../src/lib/telegram-bot')
   assert.equal(webhookSecretMatches('secret123', 'secret123'), true)
   assert.equal(webhookSecretMatches('secret123', 'secret124'), false)
   assert.equal(webhookSecretMatches('secret123', ''), false)
   assert.equal(webhookSecretMatches('secret123', null), false)
-  // no secret configured → header validation disabled (degraded DB case)
-  assert.equal(webhookSecretMatches(null, null), true)
-  assert.equal(webhookSecretMatches(null, 'anything'), true)
+  // no secret configured (DB outage + no env override) → authentication is
+  // IMPOSSIBLE, never implicit — the route answers 503 and Telegram retries
+  assert.equal(webhookSecretMatches(null, null), false)
+  assert.equal(webhookSecretMatches(null, 'anything'), false)
 })
 
 test('databaseUrlCandidates: hosted URLs list before any file: URL', async () => {

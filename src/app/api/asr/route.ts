@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Recording too long — keep it under ~20 seconds' }, { status: 413 })
   }
 
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   const gate = await rateLimitGlobal(subjectKey(req, session?.uid, 'asr'), AI_LIMITS.asr)
   if (!gate.ok) {
     return NextResponse.json(

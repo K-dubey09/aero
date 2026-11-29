@@ -10,7 +10,7 @@
  * geocoding.
  */
 import {
-  CITIES, findCity, computeAqi, categoryFor, nearestCity, POLLUTANT_META,
+  CITIES, findCity, computeAqi, categoryForNullable, nearestCity, POLLUTANT_META,
   cpcbWindowed, CPCB_MIN_24H, CPCB_MIN_8H,
   type PollutantKey, type CityDef, type SeriesPoint,
 } from './aqi'
@@ -80,6 +80,8 @@ async function fetchJsonWithRetry<T>(url: string, timeoutMs: number, errorLabel:
 interface OpenMeteoAirResponse {
   current?: Record<string, number | string | null>
   hourly?: { time: string[] } & Record<string, (number | null)[] | undefined>
+  /** seconds the location's local time is ahead of UTC (timezone: 'auto') — used to age readings correctly */
+  utc_offset_seconds?: number
   error?: boolean
   reason?: string
 }
@@ -91,19 +93,27 @@ interface OpenMeteoWeatherResponse {
   reason?: string
 }
 
+// ------------------------------------------------------------------ constants
+
+/** A reading older than this is labelled stale in the UI and AERO's answers
+ *  (audit requirement: staleness must be visible, never silent). */
+export const STALE_DATA_MINUTES = 90
+
 export interface HourlyRow {
-  time: string; aqi: number; pm25: number | null; pm10: number | null
+  /** null = that hour had no valid readings — a gap in the chart, never zero */
+  time: string; aqi: number | null; pm25: number | null; pm10: number | null
   no2: number | null; o3: number | null; so2: number | null; co: number | null; nh3: number | null
 }
 
 export interface CompareRow {
   id: string; name: string; region: string; lat: number; lon: number
-  aqi: number; category: { label: string; hex: string }
+  /** null = no valid readings for this city right now (rendered as No Data, sorted last) */
+  aqi: number | null; category: { label: string; hex: string }
   dominant: string | null; pm25: number | null; pm10: number | null
   /** 'cpcb-ground' when an official monitor value exists for this city */
   aqiSource?: 'cpcb-ground' | 'model'
   /** the CAMS model-grid value alone (shown for transparency) */
-  modelAqi?: number
+  modelAqi?: number | null
 }
 
 export interface GeoResult {
@@ -234,14 +244,14 @@ function hhmm(isoLocal: string): string {
   return isoLocal.slice(11, 16)
 }
 
-function trendOf(hourly: Array<{ time: string; aqi: number }>, nowIso: string) {
-  const pastSlice = hourly.filter((h) => h.time <= nowIso).slice(-6)
-  const futSlice = hourly.filter((h) => h.time > nowIso).slice(0, 6)
+function trendOf(hourly: Array<{ time: string; aqi: number | null }>, nowIso: string) {
+  const pastSlice = hourly.filter((h) => h.time <= nowIso && h.aqi != null).slice(-6)
+  const futSlice = hourly.filter((h) => h.time > nowIso && h.aqi != null).slice(0, 6)
   if (!pastSlice.length || !futSlice.length) {
     return { direction: 'stable' as const, deltaPct: 0, pastMean: null, nextMean: null }
   }
-  const p = pastSlice.reduce((s, h) => s + h.aqi, 0) / pastSlice.length
-  const f = futSlice.reduce((s, h) => s + h.aqi, 0) / futSlice.length
+  const p = pastSlice.reduce((s, h) => s + (h.aqi as number), 0) / pastSlice.length
+  const f = futSlice.reduce((s, h) => s + (h.aqi as number), 0) / futSlice.length
   const deltaPct = p > 0 ? Math.round(((f - p) / p) * 100) : 0
   const direction = f < p * 0.9 ? 'improving' as const : f > p * 1.1 ? 'worsening' as const : 'stable' as const
   return {
@@ -378,8 +388,9 @@ export async function buildAirQuality(params: URLSearchParams) {
     }
   }
   const merged: Partial<Record<PollutantKey, number>> = { ...curReadings, ...(station?.pollutants ?? modelBasis) }
-  const { aqi, dominant, subIndices } = computeAqi(merged)
-  const category = categoryFor(aqi)
+  const { aqi: headlineAqi, dominant, subIndices } = computeAqi(merged)
+  const aqi = headlineAqi
+  const category = categoryForNullable(aqi)
   const beyondIndex = beyondCpcbIndex(merged)
 
   const pollutantKeys: PollutantKey[] = ['pm25', 'pm10', 'no2', 'so2', 'co', 'o3', 'nh3']
@@ -392,6 +403,29 @@ export async function buildAirQuality(params: URLSearchParams) {
     subIndex: subIndices[key] ?? null,
     who: POLLUTANT_META[key].who > 0 ? POLLUTANT_META[key].who : null,
   }))
+
+  // data-completeness telemetry — a partial sub-index set or an old reading
+  // must never pass for full-spectrum safety (CPCB stations drop sensors)
+  const availablePollutants = pollutantKeys.filter((k) => merged[k] != null)
+  const missingPollutants = pollutantKeys.filter((k) => merged[k] == null)
+  // reading age: the monitor's own observation when a station is in range,
+  // otherwise the model hour — converted to UTC with the location's offset
+  // (Open-Meteo stamps `current.time` in the location's LOCAL wall clock)
+  const offsetSec = typeof om.utc_offset_seconds === 'number' ? om.utc_offset_seconds : 19800 // IST fallback
+  const observedAtMs = station?.observedAt
+    ? Date.parse(station.observedAt)
+    : typeof cur.time === 'string'
+      ? Date.parse(`${cur.time.slice(0, 16)}Z`) - offsetSec * 1000
+      : NaN
+  const dataAgeMinutes = Number.isFinite(observedAtMs) ? Math.max(0, Math.round((Date.now() - observedAtMs) / 60_000)) : null
+  const dataStatus: 'ok' | 'partial' | 'stale' | 'no-data' =
+    aqi == null
+      ? 'no-data'
+      : (availablePollutants.length < pollutantKeys.length
+          ? 'partial'
+          : dataAgeMinutes != null && dataAgeMinutes > STALE_DATA_MINUTES
+            ? 'stale'
+            : 'ok')
 
   // hourly series: past 7 days + next 5 days
   const nowIso = typeof cur.time === 'string' ? cur.time : times[times.length - 1]
@@ -418,7 +452,8 @@ export async function buildAirQuality(params: URLSearchParams) {
     })
   }
 
-  // best 3-hour outdoor window in the next 36 hours
+  // best 3-hour outdoor window in the next 36 hours — hours with NO valid
+  // readings (null AQI) are skipped entirely, never counted as clean air
   let bestWindow: { start: string; end: string; aqi: number } | null = null
   {
     const horizonEnd = Math.min(times.length - 4, nowIdx + 36)
@@ -426,12 +461,15 @@ export async function buildAirQuality(params: URLSearchParams) {
     let bestStart = -1
     for (let i = nowIdx + 1; i <= horizonEnd; i++) {
       let sum = 0
+      let valid = 0
       for (let k = 0; k < 3; k++) {
         const row: Record<string, number | null> = {}
         for (const field of Object.keys(FIELD_MAP)) row[field] = (hr[field]?.[i + k] ?? null) as number | null
-        sum += computeAqi(readHour(row)).aqi
+        const v = computeAqi(readHour(row)).aqi
+        if (v != null) { sum += v; valid++ }
       }
-      const mean = sum / 3
+      if (valid === 0) continue // all three hours missing → not a candidate
+      const mean = sum / valid
       if (mean < bestMean) { bestMean = mean; bestStart = i }
     }
     if (bestStart >= 0 && Number.isFinite(bestMean)) {
@@ -444,27 +482,31 @@ export async function buildAirQuality(params: URLSearchParams) {
   }
 
   // daily aggregates: past days fully covered by series + future forecast days
+  // (hours without readings are excluded from the mean, not counted as 0)
   const dailyMap = new Map<string, { sum: number; n: number; max: number }>()
   for (let i = 0; i < times.length; i++) {
     const d = times[i].slice(0, 10)
     const row: Record<string, number | null> = {}
     for (const field of Object.keys(FIELD_MAP)) row[field] = (hr[field]?.[i] ?? null) as number | null
     const v = computeAqi(readHour(row)).aqi
+    if (v == null) continue
     const acc = dailyMap.get(d) ?? { sum: 0, n: 0, max: 0 }
     acc.sum += v; acc.n += 1
     if (v > acc.max) acc.max = v
     dailyMap.set(d, acc)
   }
-  const daily = Array.from(dailyMap.entries())
-    .map(([d, acc]) => {
-      const mean = Math.round(acc.sum / acc.n)
+  const daily = Array.from(new Set(times.map((t) => t.slice(0, 10))))
+    .map((d) => {
+      const acc = dailyMap.get(d)
+      const mean = acc && acc.n ? Math.round(acc.sum / acc.n) : null
+      const cat = categoryForNullable(mean)
       return {
         date: d,
         label: d === times[nowIdx].slice(0, 10) ? 'Today' : dayLabel(d + 'T00:00'),
         aqi: mean,
-        max: acc.max,
-        category: categoryFor(mean).label,
-        hex: categoryFor(mean).hex,
+        max: acc?.max ?? null,
+        category: cat.label,
+        hex: cat.hex,
         isPast: d < times[nowIdx].slice(0, 10),
       }
     })
@@ -527,6 +569,10 @@ export async function buildAirQuality(params: URLSearchParams) {
     updatedAt: new Date().toISOString(),
     localTime: nowIso,
     aqi,
+    dataStatus,
+    availablePollutants,
+    missingPollutants,
+    dataAgeMinutes,
     category: { label: category.label, hex: category.hex, glow: category.glow, summary: category.summary },
     dominant: dominant ? { key: dominant, name: POLLUTANT_META[dominant].name, full: POLLUTANT_META[dominant].full } : null,
     pollutants,
@@ -606,7 +652,7 @@ export async function buildCompare(idsParam: string | null): Promise<CompareRow[
     }
 
     const aqi = official ? official.aqi : modelAqi
-    const cat = categoryFor(aqi)
+    const cat = categoryForNullable(aqi)
     const byPollutant = new Map(official?.pollutants.map((p) => [p.key, p.avg]) ?? [])
     return {
       id: city.id,

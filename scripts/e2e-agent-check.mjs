@@ -68,6 +68,7 @@ async function main() {
       ...process.env,
       PORT: String(APP_PORT),
       HOSTNAME: '127.0.0.1',
+      AUTH_SECRET: 'e2e-auth-secret-0123456789abcdef0123456789abcdef',
       GEMINI_API_KEY: 'mock-key-for-e2e',
       GEMINI_BASE_URL: `http://127.0.0.1:${MOCK_PORT}/v1beta`,
       AI_PROVIDER: 'gemini',

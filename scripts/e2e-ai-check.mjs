@@ -81,6 +81,8 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+const CRON_SECRET = 'e2e-cron-secret' // provisioned like an operator would (production fails closed without it)
+
 async function appServer(extraEnv) {
   await stopAll()
   startProc('mock', ['node', 'scripts/mock-gemini-server.mjs', String(MOCK_PORT)])
@@ -94,6 +96,10 @@ async function appServer(extraEnv) {
     PORT: String(APP_PORT),
     HOSTNAME: '127.0.0.1',
     DATABASE_URL: `file:${join(dbDir, 'e2e.db')}`,
+    // production boots FAIL CLOSED without a secret (v4.6 P0 fix) — the
+    // harness provisions a real one like an operator would
+    AUTH_SECRET: 'e2e-auth-secret-0123456789abcdef0123456789abcdef',
+    CRON_SECRET,
     GEMINI_API_KEY: 'mock-key',
     GEMINI_BASE_URL: BASE_URL,
     // the local SLM/RAG tier downloads ~160 MB on first use — it must NEVER
@@ -293,7 +299,6 @@ async function phase4() {
 
 /* ---------------- phase 5: ops plane ---------------- */
 
-const CRON_SECRET = 'e2e-cron-secret'
 const JOB_IDS = ['aqi-refresh', 'ai-briefings', 'ai-verdicts', 'weekly-digest']
 
 async function phase5() {
@@ -348,9 +353,10 @@ async function phase5() {
     notRerun && (aqiSkipped ? /cooldown|already|deadline/.test(aqiSkipped.reason) : r2.skipped.some((s) => s.id === '*')),
     aqiSkipped?.reason ?? r2.skipped.find((s) => s.id === '*')?.reason)
 
-  // ---- headerless pinger variant ---------------------------------------
+  // ---- headerless pinger variant — FAIL-CLOSED in production --------------
+  // (secrets in URLs leak into logs; ?key= is dev/test-only since v4.6)
   const viaQuery = await fetch(`${APP}/api/cron/tick?key=${CRON_SECRET}`)
-  ok('tick accepts ?key= for headerless pingers', viaQuery.status === 200, `HTTP ${viaQuery.status}`)
+  ok('tick REJECTS ?key= in production (header-only secrets)', viaQuery.status === 401, `HTTP ${viaQuery.status}`)
 
   // ---- /health (public) — safe to call last ------------------------------
   const hRes = await fetch(`${APP}/health`, { signal: AbortSignal.timeout(30_000) })

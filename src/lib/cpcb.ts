@@ -25,7 +25,7 @@
  * ./cpcb-server.ts.
  */
 
-import { computeAqi, categoryFor, type PollutantKey } from './aqi'
+import { computeAqi, categoryForNullable, type PollutantKey } from './aqi'
 
 // ------------------------------------------------------------------ feed identity
 
@@ -125,7 +125,62 @@ export function accumulatePageRecords(pages: CpcbRecord[][], total: number | nul
 }
 
 /** Tolerant parser — the feed occasionally ships empty strings / "NA". */
+/** Structured schema-drift report for one feed payload — surfaced in logs
+ *  (never a crash): an upstream field rename or shape change must be VISIBLE
+ *  at the ingestion boundary instead of silently yielding zero records. */
+export interface FeedDriftReport {
+  /** field-level problems: [field, recordIndex or -1, detail] */
+  issues: Array<{ field: string; record: number; detail: string }>
+  /** true when the payload shape changed so much that NOTHING parsed */
+  shapeChanged: boolean
+}
+
+export function validateFeedShape(json: unknown): FeedDriftReport {
+  const issues: FeedDriftReport['issues'] = []
+  const obj = (json ?? {}) as Record<string, unknown>
+  if (!obj || typeof obj !== 'object' || Array.isArray(json)) {
+    return { issues: [{ field: '$', record: -1, detail: 'payload is not an object — gateway error body or changed schema' }], shapeChanged: true }
+  }
+  if (!('records' in obj)) {
+    return { issues: [{ field: 'records', record: -1, detail: 'records field missing entirely — upstream schema likely renamed' }], shapeChanged: true }
+  }
+  if (!Array.isArray(obj.records)) {
+    return { issues: [{ field: 'records', record: -1, detail: `records is ${typeof obj.records}, expected array` }], shapeChanged: true }
+  }
+  const raw = obj.records as Array<Record<string, unknown>>
+  raw.forEach((r, i) => {
+    if (!r || typeof r !== 'object') {
+      issues.push({ field: 'records[i]', record: i, detail: 'record is not an object' })
+      return
+    }
+    if (r.pollutant_id == null || String(r.pollutant_id).trim() === '') {
+      issues.push({ field: 'pollutant_id', record: i, detail: 'missing/empty' })
+    }
+    if (r.pollutant_avg == null || !Number.isFinite(Number(r.pollutant_avg))) {
+      issues.push({ field: 'pollutant_avg', record: i, detail: `missing/non-numeric (${String(r.pollutant_avg)})` })
+    }
+    if (r.city == null || String(r.city).trim() === '') {
+      issues.push({ field: 'city', record: i, detail: 'missing/empty' })
+    }
+  })
+  const shapeChanged = raw.length > 0 && issues.length >= raw.length * 2 // every field of every record broken
+  return { issues, shapeChanged }
+}
+
+/** WARN (once per parse) when the feed drifts — ingestion continues with the
+ *  records that DID parse; drift must never become a silent zero-data day. */
+export function reportFeedDrift(report: FeedDriftReport, context: string): void {
+  if (!report.issues.length) return
+  const sample = report.issues.slice(0, 4).map((x) => `${x.field}[${x.record}]: ${x.detail}`).join('; ')
+  console.warn(
+    `[cpcb] schema drift (${context}): ${report.issues.length} field issue(s), shapeChanged=${report.shapeChanged}. ` +
+    `Sample — ${sample}. Ingestion continues with the records that parsed; investigate if this persists.`,
+  )
+}
+
 export function parseCpcbFeed(json: unknown): CpcbFeed {
+  const drift = validateFeedShape(json)
+  reportFeedDrift(drift, 'parseCpcbFeed')
   const obj = (json ?? {}) as { records?: RawFeedRecord[]; total?: string | number }
   const raw = Array.isArray(obj.records) ? obj.records : []
   const records: CpcbRecord[] = []
@@ -170,13 +225,35 @@ export function pollutantKeyFromId(id: string): PollutantKey | null {
 }
 
 /**
- * The feed reports CO in µg/m³ on some states and mg/m³ on others (its
- * pollutant_unit is usually "NA"). CPCB NAQI breakpoints for CO are in
- * mg/m³, and real-world CAAQMS CO never exceeds ~40 mg/m³ — so anything
- * above 60 is unambiguously µg/m³ and gets converted.
+ * Unit normalization at the ingestion boundary — EXPLICIT where the feed
+ * declares a unit, documented heuristic where it does not.
+ *
+ * The data.gov.in CPCB feed reports CO in µg/m³ on some states and mg/m³ on
+ * others, and its pollutant_unit field is usually "NA" (absent). CPCB NAQI
+ * breakpoints for CO are in mg/m³, and real-world CAAQMS CO never exceeds
+ * ~40 mg/m³ — so when no unit metadata exists, a value above 60 is
+ * unambiguously µg/m³ and gets converted. That heuristic fires LOUDLY (a
+ * schema/unit drift warning) so an upstream unit change is visible instead
+ * of silently distorting the index.
  */
-export function normalizeConcentration(key: PollutantKey, value: number): number {
-  if (key === 'co' && value > 60) return value / 1000
+let coUnitHeuristicWarned = false
+export function normalizeConcentration(key: PollutantKey, value: number, sourceUnit?: string | null): number {
+  if (key === 'co') {
+    const unit = (sourceUnit ?? '').trim().toLowerCase()
+    if (unit === 'mg/m3' || unit === 'mg/m³') return value // explicitly mg — use as-is
+    if (unit === 'ug/m3' || unit === 'µg/m3' || unit === 'μg/m3' || unit === 'µg/m³') return value / 1000
+    // no unit metadata — magnitude heuristic (documented fallback)
+    if (value > 60) {
+      if (!coUnitHeuristicWarned) {
+        coUnitHeuristicWarned = true
+        console.warn(
+          `[cpcb] unit drift guard: CO value ${value} exceeds the mg/m³ breakpoint range with no ` +
+          'declared pollutant_unit — assumed µg/m³ and converted. If the feed changes units, update this boundary.',
+        )
+      }
+      return value / 1000
+    }
+  }
   return value
 }
 
@@ -248,11 +325,12 @@ export function officialAqiFromRecords(
   for (const [key, acc] of perPollutant) readings[key] = acc.avg / acc.n
 
   const { aqi, dominant, subIndices } = computeAqi(readings)
-  if (aqi <= 0 && dominant == null) {
-    // nothing usable (all pollutant_avg were 0/absent) — don't fake a value
-    if (!Object.keys(subIndices).length) return null
+  if (aqi == null) {
+    // NO DATA: every pollutant_avg was 0/absent — never fake a value (missing
+    // data must not become AQI 0 / "Good")
+    return null
   }
-  const cat = categoryFor(aqi)
+  const cat = categoryForNullable(aqi)
   const updatedAt = records
     .map((r) => parseLastUpdateIst(r.lastUpdateRaw))
     .filter((s): s is string => s != null)
@@ -297,7 +375,7 @@ export function cityAverageAqi(records: CpcbRecord[], city: string, state: strin
   if (!perStation.length) return null
 
   const mean = Math.round(perStation.reduce((s, x) => s + x.aqi, 0) / perStation.length)
-  const cat = categoryFor(mean)
+  const cat = categoryForNullable(mean)
   const dominantTally = new Map<string, number>()
   for (const x of perStation) if (x.dominant) dominantTally.set(x.dominant, (dominantTally.get(x.dominant) ?? 0) + 1)
   const dominant = [...dominantTally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null

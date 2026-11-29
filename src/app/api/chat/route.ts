@@ -27,6 +27,7 @@ import {
   type AgentTurn,
 } from '@/lib/agent'
 import { loadAgentSettings, type LoadedSettings } from '@/lib/user-settings'
+import { requestId as reqId, logEvent } from '@/lib/obs'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -199,9 +200,14 @@ function hashString(s: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  const rid = reqId(req)
+  const t0 = Date.now()
   // only the AeroGuard app may spend AI quota here (blocks third-party sites)
   const blocked = sameOriginGuard(req)
-  if (blocked) return blocked
+  if (blocked) {
+    logEvent('warn', rid, { route: '/api/chat', status: blocked.status, blocked: true })
+    return blocked
+  }
 
   let body: { messages?: ChatMessage[]; context?: ChatContext }
   try {
@@ -218,7 +224,7 @@ export async function POST(req: NextRequest) {
   }
 
   // ---- rate limit: per account, or per IP for guests ----
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   const gate = await rateLimitGlobal(subjectKey(req, session?.uid, 'chat'), AI_LIMITS.chat)
   if (!gate.ok) {
     return Response.json(
@@ -342,6 +348,14 @@ export async function POST(req: NextRequest) {
           streamed += clean.length
           send({ type: 'delta', text: clean })
         }
+        logEvent('request', rid, {
+          route: '/api/chat',
+          durationMs: Date.now() - t0,
+          engine,
+          toolUsed,
+          degraded: engine === 'local-slm' ? false : settings.brainMode !== 'nlp',
+          signedIn,
+        })
         send({
           type: 'done',
           degraded: engine === 'local-slm' ? false : settings.brainMode !== 'nlp',

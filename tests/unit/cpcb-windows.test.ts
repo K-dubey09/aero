@@ -36,6 +36,8 @@ test('spiky hour: windowed AQI dampens a single-hour surge (the accuracy fix)', 
   const win = cpcbWindowed(series, 23)
   const winAqi = computeAqi(win.readings).aqi
   const instantAqi = computeAqi(series[23].readings).aqi
+  assert.ok(winAqi != null, 'windowed readings produce an AQI')
+  assert.ok(instantAqi != null, 'instant readings produce an AQI')
   // instantaneous reacts violently to the spike; the CPCB 24-hour window does not
   assert.ok(instantAqi > 400, 'instantaneous sub-index follows the spike')
   assert.ok(winAqi < instantAqi, `windowed (${winAqi}) must dampen the spike vs instantaneous (${instantAqi})`)

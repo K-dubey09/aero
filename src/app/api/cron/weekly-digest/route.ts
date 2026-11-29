@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { cronAuthorized } from '@/lib/cron-auth'
 import { runWeeklyDigest } from '@/lib/weekly-digest'
 
 export const dynamic = 'force-dynamic'
@@ -18,16 +19,10 @@ export const maxDuration = 60
  * Security: `Authorization: Bearer $CRON_SECRET` — required when the env var
  * is set.
  */
-function authorized(req: NextRequest): boolean {
-  const secret = process.env.CRON_SECRET
-  if (!secret) return true
-  const header = req.headers.get('authorization') ?? ''
-  return header === `Bearer ${secret}`
-}
-
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const auth = cronAuthorized(req)
+  if (!auth.ok) {
+    return NextResponse.json({ error: 'Unauthorized', reason: auth.reason }, { status: auth.status })
   }
   const result = await runWeeklyDigest()
   return NextResponse.json({ ok: true, ...result }, { status: 200 })

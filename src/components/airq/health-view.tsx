@@ -26,7 +26,7 @@ interface Props {
   onDelete: (id: string) => Promise<void>
 }
 
-interface MemberAir { aqi: number; label: string; category: string }
+interface MemberAir { aqi: number | null; label: string; category: string }
 
 export default function HealthView({ data, members, user, onOpenSignIn, onAdd, onUpdate, onDelete }: Props) {
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -87,7 +87,7 @@ export default function HealthView({ data, members, user, onOpenSignIn, onAdd, o
           pm25: null,
         })
         const g = local.members[0]
-        if (g) map.set(g.memberId, { ...g, tips: [`Air at ${air.label}: AQI ${air.aqi} (${air.category}).`, ...g.tips].slice(0, 6) })
+        if (g) map.set(g.memberId, { ...g, tips: [air.aqi != null ? `Air at ${air.label}: AQI ${air.aqi} (${air.category}).` : `Air at ${air.label}: no readings right now.`, ...g.tips].slice(0, 6) })
       }
     }
     return map

@@ -45,7 +45,15 @@ export interface AirQualityData {
   city: CityMeta
   updatedAt: string
   localTime: string
-  aqi: number
+  /** null = NO DATA (no valid readings) — the UI shows a grey No-Data state,
+   *  never "Good": missing data is not clean air (v4.6 audit fix) */
+  aqi: number | null
+  /** reading completeness: ok | partial (some sub-indices missing) | stale (>90 min old) | no-data */
+  dataStatus?: 'ok' | 'partial' | 'stale' | 'no-data'
+  availablePollutants?: PollutantKey[]
+  missingPollutants?: PollutantKey[]
+  /** minutes since the underlying reading (station observation or model hour) */
+  dataAgeMinutes?: number | null
   category: { label: string; hex: string; glow: string; summary: string }
   dominant: { key: PollutantKey; name: string; full: string } | null
   pollutants: PollutantReading[]
@@ -53,7 +61,7 @@ export interface AirQualityData {
   hourly: HourlyPoint[]
   nowIndex: number
   bestWindow: { start: string; end: string; aqi: number; pretty: string } | null
-  daily: Array<{ date: string; label: string; aqi: number; max: number; category: string; hex: string; isPast: boolean }>
+  daily: Array<{ date: string; label: string; aqi: number | null; max: number | null; category: string; hex: string; isPast: boolean }>
   trend: { direction: 'improving' | 'worsening' | 'stable'; deltaPct: number; pastMean: number | null; nextMean: number | null }
   source?: AirSourceInfo
   analysis: {
@@ -69,12 +77,13 @@ export interface AirQualityData {
 
 export interface CompareRow {
   id: string; name: string; region: string; lat: number; lon: number
-  aqi: number; category: { label: string; hex: string }
+  /** null = no valid readings for this city (rendered as No Data, sorted last) */
+  aqi: number | null; category: { label: string; hex: string }
   dominant: string | null; pm25: number | null; pm10: number | null
   /** 'cpcb-ground' when an official monitor value exists for this city */
   aqiSource?: 'cpcb-ground' | 'model'
   /** the CAMS model-grid value alone (shown for transparency) */
-  modelAqi?: number
+  modelAqi?: number | null
 }
 
 export type LocationSel =

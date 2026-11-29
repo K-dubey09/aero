@@ -200,14 +200,32 @@ export async function kvServe<T>(
     }
   }
 
-  // cold — the only path that awaits the upstream
-  const value = await opts.fetcher()
-  const at = Date.now()
-  const env = { v: value, at }
-  const raw = JSON.stringify(env)
-  await memory.put(key, raw)
-  void dbPut(key, raw)
-  return { value, meta: { state: 'compute', revalidating: false, updatedAt: at } }
+  // cold — the only path that awaits the upstream. SINGLE-FLIGHT: concurrent
+  // cold callers share ONE fetch through the same inflight map kvRefresh
+  // uses — 25 simultaneous first-visits must hammer the upstream exactly
+  // once, not 25 times (the audit's thundering-herd finding, fixed here).
+  const existing = inflight.get(key) as Promise<T> | undefined
+  if (existing) {
+    const value = await existing
+    const raw = await memory.get(key)
+    const env2 = raw ? safeParse(raw) : null
+    return { value, meta: { state: 'compute', revalidating: false, updatedAt: env2?.at ?? Date.now() } }
+  }
+
+  const job = (async () => {
+    const value = await opts.fetcher()
+    const raw = JSON.stringify({ v: value, at: Date.now() })
+    await memory.put(key, raw)
+    void dbPut(key, raw)
+    return value
+  })()
+  inflight.set(key, job as Promise<unknown>)
+  try {
+    const value = await job
+    return { value, meta: { state: 'compute', revalidating: false, updatedAt: Date.now() } }
+  } finally {
+    inflight.delete(key)
+  }
 }
 
 /**

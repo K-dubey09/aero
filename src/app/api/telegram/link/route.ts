@@ -57,7 +57,7 @@ function publicLinked(linked: LinkedChatInfo | null) {
 }
 
 export async function GET(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   const configured = telegramBotConfigured()
   const username = configured ? await telegramBotUsername() : null
   const webhook = configured ? await ensureTelegramWebhook(false, requestOrigin(req)) : null
@@ -80,7 +80,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) {
     return NextResponse.json({ error: 'Sign in to connect your Telegram account' }, { status: 401 })
   }
@@ -140,7 +140,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) {
     return NextResponse.json({ error: 'Sign in to manage your Telegram alerts' }, { status: 401 })
   }
@@ -182,7 +182,7 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) {
     return NextResponse.json({ error: 'Sign in to manage your Telegram alerts' }, { status: 401 })
   }

@@ -163,7 +163,7 @@ export default function ShareDialog({ open, onOpenChange, data }: Props) {
           </Button>
         </div>
         <p className="text-[11px] text-muted-foreground flex items-center gap-1.5">
-          <BrandMark size={14} /> Live data at share time · {data ? categoryFor(data.aqi).label : ''} conditions
+          <BrandMark size={14} /> Live data at share time · {data ? (data.aqi != null ? categoryFor(data.aqi).label : 'No data') : ''} conditions
         </p>
       </DialogContent>
     </Dialog>

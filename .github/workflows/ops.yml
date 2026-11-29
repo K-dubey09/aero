@@ -46,17 +46,24 @@ jobs:
     if: ${{ vars.APP_URL != '' }}
     steps:
       - name: Call the selected ops endpoint
+        # inputs NEVER touch shell source directly (injection hardening):
+        # the choice passes through an env var and is validated against an
+        # explicit allowlist before any command is built
+        env:
+          OPS_JOB: ${{ inputs.job || 'tick' }}
+          OPS_URL: ${{ vars.APP_URL }}
+          OPS_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
-          job="${{ inputs.job || 'tick' }}"
-          case "$job" in
+          case "$OPS_JOB" in
             refresh-aqi)   path="/api/cron/refresh-aqi" ;;
             prefetch)      path="/api/cron/prefetch" ;;
             weekly-digest) path="/api/cron/weekly-digest" ;;
-            *)             path="/api/cron/tick" ;;
+            tick)          path="/api/cron/tick" ;;
+            *) echo "refusing unknown job: $OPS_JOB" >&2; exit 1 ;;
           esac
           code=$(curl -sS -o /tmp/ops.json -w "%{http_code}" -m 90 \
-            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            "${{ vars.APP_URL }}${path}")
+            -H "Authorization: Bearer $OPS_SECRET" \
+            "$OPS_URL$path")
           echo "HTTP $code — $path"
           head -c 1200 /tmp/ops.json; echo
           if [ "$code" != "200" ]; then echo "::warning::endpoint returned $code"; fi

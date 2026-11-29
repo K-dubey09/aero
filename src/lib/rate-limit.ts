@@ -25,6 +25,15 @@ export const AI_LIMITS = {
   asr: { limit: 10, windowMs: 5 * 60_000 } as LimitConfig,      // voice notes are expensive
 } as const
 
+/** Authentication budgets — enforced through the SHARED tiers so a brute-force
+ *  burst cannot hop between serverless instances (each instance's private
+ *  memory Map no longer decides alone). */
+export const AUTH_LIMITS = {
+  login: { limit: 8, windowMs: 5 * 60_000 } as LimitConfig,     // matches the historical per-instance budget
+  register: { limit: 5, windowMs: 5 * 60_000 } as LimitConfig,  // account creation is even rarer
+  password: { limit: 6, windowMs: 5 * 60_000 } as LimitConfig,  // password change / re-auth path
+} as const
+
 export type AiLimitName = keyof typeof AI_LIMITS
 
 const buckets = new Map<string, number[]>()
@@ -100,6 +109,30 @@ export function rateLimitHeaders(r: RateLimitResult): Record<string, string> {
   }
 }
 
+/* ------------------------------------------------------- shared-store tier (Turso/libSQL) */
+
+/**
+ * A deployment-wide fixed-window store, injected by db.ts so THIS module
+ * stays dependency-free and unit-testable. `hit()` must be ATOMIC (one
+ * statement) and return the new count for that window, or null when the
+ * store is unavailable — a store outage must never turn the limiter into a
+ * hard outage; the per-instance tier still guards.
+ */
+export interface SharedWindowStore {
+  hit(key: string, windowMs: number): Promise<{ count: number } | null>
+}
+
+const g = globalThis as unknown as { aeroSharedWindowStore?: SharedWindowStore }
+
+/** Called once by db.ts (and by tests) to install the deployment-wide tier. */
+export function setSharedWindowStore(store: SharedWindowStore): void {
+  g.aeroSharedWindowStore = store
+}
+
+function sharedWindowStore(): SharedWindowStore | null {
+  return g.aeroSharedWindowStore ?? null
+}
+
 /* ------------------------------------------------------- global Redis tier */
 
 /** Upstash REST credentials — set both for a deployment-wide shared limit. */
@@ -127,22 +160,47 @@ async function upstashPipeline(commands: unknown[][]): Promise<Array<{ result?: 
 }
 
 /**
- * Full two-tier check: in-memory first (instant reject), then the global
- * Upstash window when configured. A Redis hiccup fails OPEN — protection
- * must never become an outage; the per-instance tier still guards.
+ * Full three-tier check: in-memory first (instant reject), then the
+ * deployment-wide Turso/libSQL fixed window (atomic INSERT … ON CONFLICT …
+ * RETURNING — counters are SHARED across every serverless instance), then
+ * the opt-in Upstash window when configured. A store hiccup fails OPEN —
+ * protection must never become an outage; the per-instance tier still guards.
  */
 export async function rateLimitGlobal(subject: string, config: LimitConfig): Promise<RateLimitResult> {
   // tier 1 — this instance's sliding window
   const local = rateLimit(subject, config)
   if (!local.ok) return local
 
-  // tier 2 — deployment-wide fixed window (opt-in via env)
+  const windowIndex = Math.floor(Date.now() / config.windowMs)
+  const windowEndMs = (windowIndex + 1) * config.windowMs
+
+  // tier 2 — shared database window (always on when the DB tier is installed)
+  const store = sharedWindowStore()
+  if (store) {
+    try {
+      const res = await store.hit(`aero:rl:${subject}:${windowIndex}`, config.windowMs)
+      if (res) {
+        const remaining = Math.max(0, config.limit - res.count)
+        if (res.count > config.limit) {
+          return {
+            ok: false,
+            limit: config.limit,
+            remaining: 0,
+            retryAfterSec: Math.max(1, Math.ceil((windowEndMs - Date.now()) / 1000)),
+          }
+        }
+        return { ok: true, limit: config.limit, remaining, retryAfterSec: 0 }
+      }
+    } catch {
+      /* DB tier unavailable — fall through to the next tier */
+    }
+  }
+
+  // tier 3 — opt-in Upstash global window
   const cfg = upstashConfig()
   if (!cfg) return local
 
-  const windowIndex = Math.floor(Date.now() / config.windowMs)
   const redisKey = `aero:rl:${subject}:${windowIndex}`
-  const windowEndMs = (windowIndex + 1) * config.windowMs
 
   const replies = await upstashPipeline([
     ['INCR', redisKey],

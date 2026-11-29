@@ -12,7 +12,8 @@ import { computeAqi, categoryFor, POLLUTANT_META, type PollutantKey } from './aq
 
 export interface HourlyPoint {
   time: string        // local ISO "YYYY-MM-DDTHH:mm"
-  aqi: number
+  /** null = that hour had no valid readings — a gap, never "Good" */
+  aqi: number | null
   pm25: number | null
   pm10: number | null
   no2: number | null
@@ -25,7 +26,8 @@ export interface HourlyPoint {
 export interface DailyPoint {
   date: string
   label: string
-  aqi: number
+  /** null = no valid readings that day — shown as No Data */
+  aqi: number | null
   category: string
   hex: string
 }
@@ -149,16 +151,17 @@ const DAYLIGHT_PENALTY = (hour: number) => (hour >= 6 && hour <= 20 ? 0 : 25)
 export function planActivities(hourly: HourlyPoint[], nowIdx: number): ActivityWindow[] {
   const keys = Object.keys(ACTIVITY_META) as ActivityKey[]
   const horizon = hourly.slice(nowIdx + 1, nowIdx + 37) // next 36 h
-  const currentAqi = hourly[nowIdx]?.aqi ?? 0
+  const currentAqi = hourly[nowIdx]?.aqi ?? null
 
   return keys.map((key) => {
     const { maxGood, maxOk } = ACTIVITY_META[key]
     const nowVerdict: ActivityWindow['verdict'] =
-      currentAqi <= maxGood ? 'good' : currentAqi <= maxOk ? 'ok' : 'avoid'
+      currentAqi == null ? 'avoid' : currentAqi <= maxGood ? 'good' : currentAqi <= maxOk ? 'ok' : 'avoid'
 
     let bestIdx = -1
     let bestScore = Infinity
     horizon.forEach((h, i) => {
+      if (h.aqi == null) return // no-reading hours are never "the best window"
       const hour = Number(h.time.slice(11, 13))
       const score = h.aqi + DAYLIGHT_PENALTY(hour)
       if (score < bestScore) { bestScore = score; bestIdx = i }
@@ -168,10 +171,10 @@ export function planActivities(hourly: HourlyPoint[], nowIdx: number): ActivityW
     let bestEnd: string | null = null
     let bestAqi: number | null = null
     let bestDay: string | null = null
-    if (bestIdx >= 0) {
+    if (bestIdx >= 0 && horizon[bestIdx].aqi != null) {
       bestStart = horizon[bestIdx].time.slice(11, 16)
       bestEnd = horizon[Math.min(bestIdx + 1, horizon.length - 1)].time.slice(11, 16)
-      bestAqi = Math.round(horizon[bestIdx].aqi)
+      bestAqi = Math.round(horizon[bestIdx].aqi as number)
       bestDay = new Date(horizon[bestIdx].time + ':00').toLocaleDateString('en-IN', { weekday: 'short' })
     }
 
@@ -210,13 +213,14 @@ function sliceAvg(list: number[]): number | null {
 export function weeklyPattern(hourly: HourlyPoint[], nowIdx: number): WeeklyPattern {
   const past = hourly.slice(Math.max(0, nowIdx - 168), nowIdx + 1) // up to 7 days back
 
-  const morningPeak = sliceAvg(past.filter((h) => { const x = Number(h.time.slice(11, 13)); return x >= 6 && x <= 10 }).map((h) => h.aqi))
-  const eveningPeak = sliceAvg(past.filter((h) => { const x = Number(h.time.slice(11, 13)); return x >= 18 && x <= 23 }).map((h) => h.aqi))
-  const nightAvg = sliceAvg(past.filter((h) => { const x = Number(h.time.slice(11, 13)); return x <= 5 }).map((h) => h.aqi))
-  const afternoonAvg = sliceAvg(past.filter((h) => { const x = Number(h.time.slice(11, 13)); return x >= 12 && x <= 16 }).map((h) => h.aqi))
+  const vals = (pred: (hour: number) => boolean) => past.filter((h) => h.aqi != null && pred(Number(h.time.slice(11, 13)))).map((h) => h.aqi as number)
+  const morningPeak = sliceAvg(vals((x) => x >= 6 && x <= 10))
+  const eveningPeak = sliceAvg(vals((x) => x >= 18 && x <= 23))
+  const nightAvg = sliceAvg(vals((x) => x <= 5))
+  const afternoonAvg = sliceAvg(vals((x) => x >= 12 && x <= 16))
 
   const byHour: number[][] = Array.from({ length: 24 }, () => [])
-  for (const h of past) byHour[Number(h.time.slice(11, 13))]?.push(h.aqi)
+  for (const h of past) if (h.aqi != null) byHour[Number(h.time.slice(11, 13))]?.push(h.aqi)
   const typicalDay = byHour.map((arr, hour) => ({ hour, aqi: arr.length ? Math.round(arr.reduce((s, v) => s + v, 0) / arr.length) : 0 }))
 
   const bestHour = [...typicalDay].sort((a, b) => a.aqi - b.aqi)[0] ?? null
@@ -224,6 +228,7 @@ export function weeklyPattern(hourly: HourlyPoint[], nowIdx: number): WeeklyPatt
 
   const byDay = new Map<string, number[]>()
   for (const h of past) {
+    if (h.aqi == null) continue
     const label = new Date(h.time + ':00').toLocaleDateString('en-IN', { weekday: 'short' })
     const arr = byDay.get(label) ?? []
     arr.push(h.aqi)
@@ -255,33 +260,34 @@ export interface Anomaly {
 }
 
 export function anomalies(hourly: HourlyPoint[], nowIdx: number): Anomaly[] {
-  const past = hourly.slice(Math.max(0, nowIdx - 72), nowIdx + 1)
+  const past = hourly.slice(Math.max(0, nowIdx - 72), nowIdx + 1).filter((h) => h.aqi != null)
   if (past.length < 12) return []
   const out: Anomaly[] = []
-  const mean = past.reduce((s, h) => s + h.aqi, 0) / past.length
+  const mean = past.reduce((s, h) => s + (h.aqi as number), 0) / past.length
 
-  const max = [...past].sort((a, b) => b.aqi - a.aqi)[0]
-  const min = [...past].sort((a, b) => a.aqi - b.aqi)[0]
+  const max = [...past].sort((a, b) => (b.aqi as number) - (a.aqi as number))[0]
+  const min = [...past].sort((a, b) => (a.aqi as number) - (b.aqi as number))[0]
   out.push({
     kind: 'max',
     label: `Worst hour in the last 3 days: ${new Date(max.time + ':00').toLocaleString('en-IN', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} at AQI ${max.aqi}`,
     time: max.time,
-    aqi: max.aqi,
+    aqi: max.aqi as number,
   })
   out.push({
     kind: 'min',
     label: `Cleanest hour in the last 3 days: ${new Date(min.time + ':00').toLocaleString('en-IN', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} at AQI ${min.aqi}`,
     time: min.time,
-    aqi: min.aqi,
+    aqi: min.aqi as number,
   })
-  const spikes = past.filter((h) => h.aqi > mean * 1.5 && h.aqi >= 150)
+  const spikes = past.filter((h) => (h.aqi as number) > mean * 1.5 && (h.aqi as number) >= 150)
   if (spikes.length) {
     const s = spikes[spikes.length - 1]
+    const spikeAqi = s.aqi as number
     out.push({
       kind: 'spike',
-      label: `Pollution spike detected — AQI jumped to ${s.aqi} around ${s.time.slice(11, 16)} (${Math.round((s.aqi / mean - 1) * 100)}% above the 3-day mean).`,
+      label: `Pollution spike detected — AQI jumped to ${spikeAqi} around ${s.time.slice(11, 16)} (${Math.round((spikeAqi / mean - 1) * 100)}% above the 3-day mean).`,
       time: s.time,
-      aqi: s.aqi,
+      aqi: spikeAqi,
     })
   }
   return out
@@ -307,14 +313,16 @@ export function indoorEstimate(outdoorPm25: number | null, s: IndoorSettings): I
   if (s.exhaust && !s.windowsClosed) factor = Math.min(1, factor + 0.08)
   const indoorPm25 = Math.max(2, Math.round(outdoorPm25 * factor))
   const { aqi } = computeAqi({ pm25: indoorPm25 })
-  const cat = categoryFor(aqi)
+  // a single-pollutant reading can never be "no data" (indoorPm25 >= 2) — keep the number contract
+  const aqiNum = aqi ?? 0
+  const cat = categoryFor(aqiNum)
   const reductionPct = Math.round((1 - indoorPm25 / Math.max(1, outdoorPm25)) * 100)
   const note = s.purifier && s.windowsClosed
     ? 'Sealed home + HEPA purifier gives the biggest drop.'
     : s.windowsClosed
       ? 'Windows shut — add a HEPA purifier for a much larger cut.'
       : 'Open windows let outdoor PM2.5 flow straight in — close them during peak smog hours.'
-  return { pm25: indoorPm25, aqi, category: { label: cat.label, hex: cat.hex }, reductionPct, note }
+  return { pm25: indoorPm25, aqi: aqiNum, category: { label: cat.label, hex: cat.hex }, reductionPct, note }
 }
 
 // ---------------------------------------------------------------- pollutant contribution

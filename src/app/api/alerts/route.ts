@@ -19,7 +19,7 @@ interface SubBody {
 }
 
 export async function GET(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   try {
     const { publicKey } = await getVapidKeys()
     let devices = 0
@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) {
     return NextResponse.json(
       { error: 'Sign in to receive family air alerts on this device.', code: 'auth_required' },
@@ -73,7 +73,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return NextResponse.json({ error: 'Sign in first' }, { status: 401 })
   const endpoint = req.nextUrl.searchParams.get('endpoint')
   if (!endpoint) return NextResponse.json({ error: 'endpoint is required' }, { status: 400 })

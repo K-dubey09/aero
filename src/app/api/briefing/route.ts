@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
 
   // rate limit per account (or IP for guests) — cached answers bypass this
   // because a hit never reaches the model layer
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   const gate = await rateLimitGlobal(subjectKey(req, session?.uid, 'briefing'), AI_LIMITS.briefing)
   if (!gate.ok) {
     return NextResponse.json(

@@ -8,7 +8,7 @@ import { stableKey, useAiContent, useInView } from '@/lib/ai-scheduler'
 
 interface BriefingInput {
   location: string
-  aqi: number
+  aqi: number | null
   category: string
   dominant: string
   readings: string

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  CATEGORIES, CITIES, categoryFor, computeAqi, distanceKm, findCity, nearestCity, subIndex,
+  CATEGORIES, CITIES, categoryFor, computeAqi, distanceKm, findCity, nearestCity, subIndex, textOnCategory,
 } from '../../src/lib/aqi'
 
 test('subIndex follows CPCB breakpoints (PM2.5 24h band 0-30 → 0-50)', () => {
@@ -30,10 +30,16 @@ test('computeAqi picks the max sub-index as dominant', () => {
   assert.ok((r.subIndices.no2 ?? 0) < r.aqi)
 })
 
-test('computeAqi with no data returns aqi 0 and no dominant', () => {
+test('computeAqi with no data returns NULL aqi (missing data is never "Good")', () => {
   const r = computeAqi({})
-  assert.equal(r.aqi, 0)
+  assert.equal(r.aqi, null, 'an empty reading set must be no-data, never AQI 0')
   assert.equal(r.dominant, null)
+  assert.deepEqual(r.subIndices, {})
+  // all-null readings behave identically
+  const allNull = computeAqi({ pm25: null, pm10: null, no2: null, so2: null, co: null, o3: null, nh3: null })
+  assert.equal(allNull.aqi, null)
+  // one valid pollutant is still a real reading
+  assert.equal(computeAqi({ pm25: 42 }).aqi, 70)
 })
 
 test('categoryFor covers the full CPCB scale', () => {
@@ -76,4 +82,16 @@ test('distanceKm is sane (Delhi↔Mumbai ≈ 1150-1450 km, symmetric, zero for s
   assert.ok(d > 1100 && d < 1450, `Delhi-Mumbai distance ${d} km`)
   assert.ok(Math.abs(d - distanceKm(19.076, 72.8777, 28.6139, 77.209)) < 0.001)
   assert.equal(distanceKm(10, 10, 10, 10), 0)
+})
+
+test('textOnCategory picks a WCAG-safe text color per category hex', () => {
+  // light colors get near-black text, dark colors get white
+  assert.equal(textOnCategory('#a3e635'), '#1c1917') // Satisfactory lime
+  assert.equal(textOnCategory('#facc15'), '#1c1917') // Moderate yellow
+  assert.equal(textOnCategory('#fb923c'), '#1c1917') // Poor orange
+  assert.equal(textOnCategory('#22c55e'), '#1c1917') // Good green
+  assert.equal(textOnCategory('#ef4444'), '#1c1917') // Very Poor red (luminance 0.41 → black wins)
+  assert.equal(textOnCategory('#b91c1c'), '#ffffff') // Severe dark red
+  assert.equal(textOnCategory('#9ca3af'), '#1c1917') // No-Data grey (luminance 0.64 → black)
+  assert.equal(textOnCategory('garbage'), '#ffffff') // safe fallback
 })

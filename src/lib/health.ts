@@ -79,7 +79,8 @@ export interface FamilyAssessment {
   maxRadar: number
 }
 
-function riskFrom(score: number, aqi: number): MemberGuidance['riskLevel'] {
+function riskFrom(score: number, aqi: number | null): MemberGuidance['riskLevel'] {
+  if (aqi == null) return 'moderate' // unknown air — never pretend it is low risk
   const total = score * aqi
   if (total >= 1600) return 'very_high'
   if (total >= 800) return 'high'
@@ -96,7 +97,8 @@ const RISK_LABEL: Record<MemberGuidance['riskLevel'], string> = {
 
 export function assessFamily(
   members: MemberProfile[],
-  aqi: number,
+  /** null = no readings — the family shield says so instead of implying clean air */
+  aqi: number | null,
   bestWindow?: string | null,
   opts?: { worsening?: boolean; pm25?: number | null },
 ): FamilyAssessment {
@@ -114,50 +116,52 @@ export function assessFamily(
 
     const tips: string[] = []
 
-    if (aqi > 100) tips.push('Keep windows closed during peak smog hours (early morning & late night).')
+    if (aqi == null) tips.push('No live readings for your area right now — guidance resumes when the data returns; keep usual precautions meanwhile.')
+
+    if (aqi != null && aqi > 100) tips.push('Keep windows closed during peak smog hours (early morning & late night).')
 
     if (conds.includes('asthma') || conds.includes('lung')) {
       tips.push('Keep the reliever inhaler accessible at all times.')
-      if (aqi >= 201) tips.push('Use preventer medication as prescribed; consult a doctor if symptoms flare.')
-      if (aqi >= 101 && worsening) tips.push('Air is getting worse in the next hours — swap outdoor plans for indoors.')
+      if (aqi != null && aqi >= 201) tips.push('Use preventer medication as prescribed; consult a doctor if symptoms flare.')
+      if (aqi != null && aqi >= 101 && worsening) tips.push('Air is getting worse in the next hours — swap outdoor plans for indoors.')
     }
     if (conds.includes('heart')) {
-      if (aqi >= 101) tips.push('Pollution strains the heart — avoid heavy exertion and watch for chest discomfort.')
+      if (aqi != null && aqi >= 101) tips.push('Pollution strains the heart — avoid heavy exertion and watch for chest discomfort.')
     }
     if (conds.includes('pregnancy')) {
-      if (aqi >= 101) tips.push('Limit outdoor exposure; pollutants cross the placenta at high doses.')
+      if (aqi != null && aqi >= 101) tips.push('Limit outdoor exposure; pollutants cross the placenta at high doses.')
     }
     if (conds.includes('allergy')) {
-      if (aqi >= 101) tips.push('Rinse nasal passages with saline after coming home.')
+      if (aqi != null && aqi >= 101) tips.push('Rinse nasal passages with saline after coming home.')
     }
 
-    if (outdoorHours >= 4 && aqi >= 101) {
+    if (outdoorHours >= 4 && aqi != null && aqi >= 101) {
       tips.push(`With ~${outdoorHours} h outdoors daily, shift routines toward the cleanest window (shown on the dashboard).`)
     }
 
-    if (aqi >= 101) {
+    if (aqi != null && aqi >= 101) {
       if (age === 'child') tips.push('Shorten outdoor play; prefer indoor games today.')
       if (age === 'senior') tips.push('Shift the morning walk to later in the day or indoors.')
       if (age === 'adult') tips.push('Fine for errands, but skip long outdoor workouts.')
     }
 
-    if (aqi >= 201) {
+    if (aqi != null && aqi >= 201) {
       tips.push('Wear a well-fitted N95/FFP2 mask outdoors.')
       if (age === 'child') tips.push('Watch for coughing or breathlessness after outdoor time.')
       if (age === 'senior') tips.push('Avoid rush-hour streets; exhaust and dust concentrate at kerbside.')
     }
 
-    if (aqi >= 301) {
+    if (aqi != null && aqi >= 301) {
       tips.push('Avoid outdoor exertion entirely — indoor light activity is safer.')
       tips.push('Run an air purifier (HEPA) in the bedroom and living room.')
     }
 
-    if (aqi >= 401) {
+    if (aqi != null && aqi >= 401) {
       tips.push('Keep activity minimal indoors too; consider a sealed “clean room”.')
     }
-    if (tips.length === 0) tips.push('No special precautions needed today — enjoy clean air!')
+    if (tips.length === 0 && aqi != null) tips.push('No special precautions needed today — enjoy clean air!')
 
-    const radar = Math.min(100, Math.round(((score * aqi) / 2200) * 100))
+    const radar = Math.min(100, Math.round(((score * (aqi ?? 0)) / 2200) * 100))
     const cigarettes = pm25 != null
       ? Math.round((pm25 / 22) * (outdoorHours / 4) * 10) / 10
       : null
@@ -180,31 +184,36 @@ export function assessFamily(
   const nameList = atRiskNames.length === 1
     ? atRiskNames[0]
     : `${atRiskNames.slice(0, -1).join(', ')} & ${atRiskNames[atRiskNames.length - 1]}`
-  if (aqi >= 401) banner = 'Severe air today — everyone should stay indoors with purified air.'
+  if (aqi == null) banner = 'No live readings right now — the family shield cannot assess risk until data returns.'
+  else if (aqi >= 401) banner = 'Severe air today — everyone should stay indoors with purified air.'
   else if (atRiskNames.length === 1) banner = `${nameList} needs extra protection today — air is unhealthy for them.`
   else if (atRiskNames.length > 1) banner = `${nameList} need extra protection today — air is unhealthy for them.`
   else if (aqi >= 201) banner = 'Unhealthy air for most people — keep outdoor time short and masked.'
   else if (aqi >= 101) banner = 'Sensitive members should take it easy outdoors today.'
   else banner = 'Air is acceptable today — safe for most family activities.'
-  if (worsening && aqi >= 101) banner += ' Trend is worsening — plan around the cleanest window.'
+  if (worsening && aqi != null && aqi >= 101) banner += ' Trend is worsening — plan around the cleanest window.'
 
   const maskAdvice =
-    aqi >= 301 ? 'N95 masks are mandatory outdoors for everyone.'
+    aqi == null ? 'Mask guidance is unavailable while there are no readings.'
+    : aqi >= 301 ? 'N95 masks are mandatory outdoors for everyone.'
     : aqi >= 201 ? 'N95/FFP2 masks outdoors, especially for children and seniors.'
     : aqi >= 101 ? 'A cloth or surgical mask helps near traffic; not strictly required.'
     : 'No mask needed today.'
 
   const ventilationAdvice =
-    bestWindow && aqi >= 101
-      ? `Air out the home between ${bestWindow} — that's today's cleanest window. Run purifiers the rest of the day.`
-      : aqi >= 101
-        ? 'Keep windows shut; rely on purifiers and exhaust fans when cooking.'
-        : bestWindow
-          ? `Great time to ventilate naturally: ${bestWindow}.`
-          : 'Air is clean — open windows freely.'
+    aqi == null
+      ? 'Ventilation guidance is unavailable while there are no readings — keep windows shut during visible smog.'
+      : bestWindow && aqi >= 101
+        ? `Air out the home between ${bestWindow} — that's today's cleanest window. Run purifiers the rest of the day.`
+        : aqi >= 101
+          ? 'Keep windows shut; rely on purifiers and exhaust fans when cooking.'
+          : bestWindow
+            ? `Great time to ventilate naturally: ${bestWindow}.`
+            : 'Air is clean — open windows freely.'
 
   const outdoorAdvice =
-    aqi >= 301 ? 'Cancel outdoor sports, walks and events.'
+    aqi == null ? 'Outdoor guidance is unavailable while there are no readings — take usual precautions.'
+    : aqi >= 301 ? 'Cancel outdoor sports, walks and events.'
     : aqi >= 201 ? 'Short, essential trips only; no outdoor exercise.'
     : aqi >= 101 ? 'Gentle outdoor activity is fine; skip intense workouts.'
     : 'All outdoor activities are fine.'

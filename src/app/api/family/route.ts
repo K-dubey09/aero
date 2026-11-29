@@ -67,7 +67,7 @@ function dbUnavailable(): NextResponse {
 }
 
 export async function GET(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return authRequired()
   try {
     await ensureSchema()
@@ -89,13 +89,15 @@ export async function GET(req: NextRequest) {
     }))
     return NextResponse.json({ members })
   } catch (e) {
+    // DB outage ≠ "no members": an empty success would silently wipe the
+    // family shield — answer 503 so the client can distinguish the states
     console.error('[family/GET]', e instanceof Error ? e.message : e)
-    return NextResponse.json({ members: [] })
+    return dbUnavailable()
   }
 }
 
 export async function POST(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return authRequired()
   const body = await req.json().catch(() => null)
   if (!body || typeof body.name !== 'string' || !body.name.trim()) {
@@ -147,7 +149,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return authRequired()
   const body = await req.json().catch(() => null)
   if (!body || typeof body.id !== 'string') {
@@ -184,7 +186,7 @@ export async function PUT(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return authRequired()
   const id = req.nextUrl.searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'id is required' }, { status: 400 })

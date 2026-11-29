@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { cronAuthorized } from '@/lib/cron-auth'
 import { istLabel, runDueJobs, schedulerSnapshot } from '@/lib/scheduler'
+import { requestId as reqId, logEvent } from '@/lib/obs'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -22,32 +24,28 @@ export const maxDuration = 60
  * claim-then-run state in the database, so parallel pings never double-run
  * anything) and answers with the full per-job report.
  *
- * Security: `Authorization: Bearer $CRON_SECRET`. Pingers that cannot send
- * headers may use `?key=$CRON_SECRET` instead. Without CRON_SECRET set the
- * endpoint is open (jobs are still individually gated — worst case a stranger
- * warms your cache).
+ * Security (fail-closed): `Authorization: Bearer $CRON_SECRET` — required in
+ * production (503 when unset, 401 when wrong). See src/lib/cron-auth.ts.
  */
-function authorized(req: NextRequest): boolean {
-  const secret = process.env.CRON_SECRET
-  if (!secret) return true // open mode — endpoint only runs due, DB-gated jobs
-  const header = req.headers.get('authorization') ?? ''
-  if (header === `Bearer ${secret}`) return true
-  // headerless pingers (UptimeRobot free, some monitoring services)
-  const url = new URL(req.url)
-  return url.searchParams.get('key') === secret
-}
-
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
+  const rid = reqId(req)
   const t0 = Date.now()
+  const auth = cronAuthorized(req)
+  if (!auth.ok) {
+    logEvent('warn', rid, { route: '/api/cron/tick', status: auth.status, reason: auth.reason })
+    return NextResponse.json({ error: 'Unauthorized', reason: auth.reason }, { status: auth.status })
+  }
   try {
     // Direct run — bypasses the /health tick gap on purpose: an explicit
     // authenticated ping is an explicit "run what's due now".
     const report = await runDueJobs()
     const snapshot = await schedulerSnapshot().catch(() => null)
+    logEvent('request', rid, {
+      route: '/api/cron/tick',
+      durationMs: Date.now() - t0,
+      ran: (report.ran ?? []).map((j: { id?: string }) => j?.id).join(','),
+      skipped: (report.skipped ?? []).length,
+    })
     return NextResponse.json(
       { ...report, snapshot, authorized: true, tookMs: Date.now() - t0 },
       { headers: { 'Cache-Control': 'no-store' } },

@@ -1,9 +1,9 @@
 {
   "name": "aeroguard-ai",
-  "version": "4.5.2",
+  "version": "4.6.0",
   "private": true,
   "engines": {
-    "node": ">=20.9.0"
+    "node": ">=22"
   },
   "scripts": {
     "dev": "next dev",
@@ -17,7 +17,13 @@
     "db:push": "prisma db push --accept-data-loss",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
-    "db:reset": "prisma migrate reset"
+    "db:reset": "prisma migrate reset",
+    "load:test": "node scripts/load-test.mjs",
+    "a11y": "node scripts/a11y-check.mjs",
+    "coverage": "c8 --reporter=text npm test",
+    "prefetch:models": "node scripts/prefetch-models.mjs",
+    "encrypt:legacy": "node scripts/encrypt-legacy-fields.mjs",
+    "sbom": "npx --yes @cyclonedx/cyclonedx-npm --output-file sbom.json"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
@@ -54,8 +60,12 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/web-push": "^3.6.4",
+    "autocannon": "^9.0.0",
+    "axe-core": "^4.14.1",
+    "c8": "^12.0.0",
     "eslint": "^9",
     "eslint-config-next": "^16.1.1",
+    "playwright": "^1.65.1",
     "prisma": "6.12.0",
     "tailwindcss": "^4",
     "tsx": "^4.19.2",

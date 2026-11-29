@@ -59,20 +59,23 @@ export function subIndex(key: PollutantKey, c: number | null | undefined): numbe
 }
 
 export interface AqiResult {
-  aqi: number
+  /** null = NO DATA: the reading set was empty/all-null. Missing data is NOT
+   *  clean air and must never render as "Good" — callers treat null as an
+   *  explicit no-data state (grey chip, no alerts, agent says unavailable). */
+  aqi: number | null
   dominant: PollutantKey | null
   subIndices: Partial<Record<PollutantKey, number>>
 }
 
 export function computeAqi(readings: Partial<Record<PollutantKey, number | null>>): AqiResult {
   const subIndices: Partial<Record<PollutantKey, number>> = {}
-  let aqi = 0
+  let aqi: number | null = null
   let dominant: PollutantKey | null = null
   for (const key of Object.keys(BREAKPOINTS) as PollutantKey[]) {
     const si = subIndex(key, readings[key])
     if (si != null) {
       subIndices[key] = si
-      if (si > aqi) {
+      if (aqi == null || si > aqi) {
         aqi = si
         dominant = key
       }
@@ -180,6 +183,33 @@ export function categoryFor(aqi: number): AqiCategory {
   if (aqi <= 300) return CATEGORIES[3]
   if (aqi <= 400) return CATEGORIES[4]
   return CATEGORIES[5]
+}
+
+/** Explicit NO-DATA state — grey, unmistakably not "Good": a missing or stale
+ *  reading set must never be rendered (or alerted on) as clean air. */
+export const NO_DATA_CATEGORY: AqiCategory = {
+  label: 'No Data',
+  min: -1,
+  max: -1,
+  hex: '#9ca3af',
+  glow: '156,163,175',
+  summary: 'No pollutant readings are available for this place right now — the index is unknown, not clean.',
+}
+
+/** Category for a possibly-null AQI — the one UI-safe entry point. */
+export function categoryForNullable(aqi: number | null): AqiCategory {
+  return aqi == null ? NO_DATA_CATEGORY : categoryFor(aqi)
+}
+
+/** WCAG-safe TEXT color on a category-hex background: black on light colors
+ *  (lime/yellow/orange tints), white on dark ones. Pure + tested. */
+export function textOnCategory(hex: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec((hex ?? '').trim())
+  if (!m) return '#ffffff'
+  const n = parseInt(m[1], 16)
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+  return luminance > 0.4 ? '#1c1917' : '#ffffff'
 }
 
 // ---------------------------------------------------------------- pollutants meta

@@ -32,13 +32,13 @@ function Stat({ icon, label, value, hint }: { icon: React.ReactNode; label: stri
 
 export default function InsightsView({ data, briefingInput, onOpenChat }: Props) {
   const w = data.weather
-  const past24 = data.hourly.slice(Math.max(0, data.nowIndex - 24), data.nowIndex + 1)
-  const next24 = data.hourly.slice(data.nowIndex + 1, data.nowIndex + 25)
-  const pastMean = past24.length ? Math.round(past24.reduce((s, h) => s + h.aqi, 0) / past24.length) : null
-  const nextMean = next24.length ? Math.round(next24.reduce((s, h) => s + h.aqi, 0) / next24.length) : null
-  const nextMax = next24.length ? Math.max(...next24.map((h) => h.aqi)) : null
-  const nextMin = next24.length ? Math.min(...next24.map((h) => h.aqi)) : null
-  const nextPeak = next24.length ? next24.reduce((mx, h) => (h.aqi > mx.aqi ? h : mx), next24[0]) : null
+  const past24 = data.hourly.slice(Math.max(0, data.nowIndex - 24), data.nowIndex + 1).filter((h) => h.aqi != null)
+  const next24 = data.hourly.slice(data.nowIndex + 1, data.nowIndex + 25).filter((h) => h.aqi != null)
+  const pastMean = past24.length ? Math.round(past24.reduce((s, h) => s + (h.aqi as number), 0) / past24.length) : null
+  const nextMean = next24.length ? Math.round(next24.reduce((s, h) => s + (h.aqi as number), 0) / next24.length) : null
+  const nextMax = next24.length ? Math.max(...next24.map((h) => h.aqi as number)) : null
+  const nextMin = next24.length ? Math.min(...next24.map((h) => h.aqi as number)) : null
+  const nextPeak = next24.length ? next24.reduce((mx, h) => ((h.aqi as number) > (mx.aqi as number) ? h : mx), next24[0]) : null
 
   const sunrise = w.sunrise?.slice(11, 16) ?? null
   const sunset = w.sunset?.slice(11, 16) ?? null

@@ -38,7 +38,8 @@ export default function CompareView({ data }: { data: AirQualityData }) {
   }, [])
 
   const sorted = useMemo(() => {
-    const list = (rows ?? []).slice().sort((a, b) => b.aqi - a.aqi)
+    // cities with NO valid readings sort last (never mistaken for the cleanest)
+    const list = (rows ?? []).slice().sort((a, b) => (b.aqi ?? -1) - (a.aqi ?? -1))
     return filter.trim()
       ? list.filter((r) => `${r.name} ${r.region}`.toLowerCase().includes(filter.trim().toLowerCase()))
       : list
@@ -46,10 +47,10 @@ export default function CompareView({ data }: { data: AirQualityData }) {
 
   const myRow = rows?.find((r) => r.id === data.city.id && !data.city.isCustom)
   const myAqi = data.aqi
-  const maxAqi = Math.max(1, ...(rows ?? []).map((r) => r.aqi))
+  const maxAqi = Math.max(1, ...(rows ?? []).map((r) => r.aqi ?? 0))
   const cleanest = sorted.length ? sorted[sorted.length - 1] : null
   const dirtiest = sorted.length ? sorted[0] : null
-  const myRank = rows ? [...rows].sort((a, b) => b.aqi - a.aqi).findIndex((r) => r.id === data.city.id) + 1 : 0
+  const myRank = rows ? [...rows].sort((a, b) => (b.aqi ?? -1) - (a.aqi ?? -1)).findIndex((r) => r.id === data.city.id) + 1 : 0
 
   // AI compare insight — re-memoised only when the ranking meaningfully changes
   const compareBody = useMemo(() => {
@@ -155,7 +156,7 @@ export default function CompareView({ data }: { data: AirQualityData }) {
             <div className="space-y-1">
               {sorted.map((r, idx) => {
                 const isMine = !data.city.isCustom && r.id === data.city.id
-                const delta = isMine ? 0 : r.aqi - myAqi
+                const delta = isMine || r.aqi == null || myAqi == null ? null : r.aqi - myAqi
                 return (
                   <div
                     key={r.id}
@@ -173,23 +174,23 @@ export default function CompareView({ data }: { data: AirQualityData }) {
                     <div className="hidden sm:block sm:flex-1 h-2 rounded-full bg-muted overflow-hidden" aria-hidden>
                       <div
                         className="h-full rounded-full transition-all duration-700"
-                        style={{ width: `${Math.max(3, (r.aqi / maxAqi) * 100)}%`, background: r.category.hex }}
+                        style={{ width: `${Math.max(3, ((r.aqi ?? 0) / maxAqi) * 100)}%`, background: r.category.hex }}
                       />
                     </div>
                     <div className="h-2 w-12 rounded-full bg-muted overflow-hidden sm:hidden" aria-hidden>
                       <div
                         className="h-full rounded-full"
-                        style={{ width: `${Math.max(10, (r.aqi / maxAqi) * 100)}%`, background: r.category.hex }}
+                        style={{ width: `${Math.max(10, ((r.aqi ?? 0) / maxAqi) * 100)}%`, background: r.category.hex }}
                       />
                     </div>
-                    <span className="w-9 shrink-0 text-right text-sm font-semibold mono" style={{ color: r.category.hex }}>{r.aqi}</span>
+                    <span className="w-9 shrink-0 text-right text-sm font-semibold mono" style={{ color: r.category.hex }}>{r.aqi ?? '–'}</span>
                     <Badge variant="outline" className="hidden sm:inline-flex w-[92px] justify-center text-[10px] border-0 text-white shrink-0" style={{ background: r.category.hex }}>
                       {r.category.label}
                     </Badge>
                     {!isMine && (
                       <span className="hidden md:flex w-16 shrink-0 items-center justify-end gap-1 text-[11px] mono text-muted-foreground">
-                        {delta > 0 ? <ArrowUp className="h-3 w-3 text-destructive" aria-hidden /> : delta < 0 ? <ArrowDown className="h-3 w-3 text-primary" aria-hidden /> : null}
-                        {delta !== 0 ? `${Math.abs(delta)}` : '—'}
+                        {delta != null && delta > 0 ? <ArrowUp className="h-3 w-3 text-destructive" aria-hidden /> : delta != null && delta < 0 ? <ArrowDown className="h-3 w-3 text-primary" aria-hidden /> : null}
+                        {delta != null ? (delta !== 0 ? `${Math.abs(delta)}` : '—') : 'n/a'}
                       </span>
                     )}
                   </div>

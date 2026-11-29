@@ -27,7 +27,7 @@ test('briefingCacheKey is stable per location/band/trend/hour', () => {
   assert.match(k1, /^brief:/)
 
   // AQI banding: +20 points stays in the same band (25-point buckets)
-  const sameBand = briefingCacheKey({ ...input, aqi: input.aqi + 20 })
+  const sameBand = briefingCacheKey({ ...input, aqi: (input.aqi as number) + 20 })
   assert.equal(k1, sameBand, 'small AQI drift keeps the cached entry valid')
 
   const otherTrend = briefingCacheKey({ ...input, trend: 'improving (-5%)' })

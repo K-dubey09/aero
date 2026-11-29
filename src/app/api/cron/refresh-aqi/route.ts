@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { cronAuthorized } from '@/lib/cron-auth'
 import { db, ensureSchema } from '@/lib/db'
 import { getAirQuality, refreshKey } from '@/lib/data-store'
 import { hotKeyList } from '@/lib/kv-cache'
@@ -23,21 +24,15 @@ export const maxDuration = 60
  * Security: `Authorization: Bearer $CRON_SECRET` — required when the env var
  * is set.
  */
-function authorized(req: NextRequest): boolean {
-  const secret = process.env.CRON_SECRET
-  if (!secret) return true // open mode — the endpoint only warms the cache
-  const header = req.headers.get('authorization') ?? ''
-  return header === `Bearer ${secret}`
-}
-
 const MAX_HOT_KEYS = 40 // recently served places first
 const MAX_CITIES = 70 // then the monitored network
 const STAGGER_MS = 150 // polite pacing — never a burst
 const DEADLINE_MS = 45_000
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const auth = cronAuthorized(req)
+  if (!auth.ok) {
+    return NextResponse.json({ error: 'Unauthorized', reason: auth.reason }, { status: auth.status })
   }
 
   const t0 = Date.now()

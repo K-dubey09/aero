@@ -12,7 +12,7 @@
  *      below EMBED_VERSION, seeds the static knowledge chunks once and purges
  *      beyond the caps
  *
- * HOW it stays cheap: one int8 MiniLM (23 MB, 384-dim) batched per tick,
+ * HOW it stays cheap: one int8 BGE-small-en-v1.5 (q8, 384-dim) batched per tick,
  * embeddings stored base64 in the existing database, cosine ranking in JS
  * (the corpus is hundreds of rows, not millions) with a decoded-vector cache.
  *

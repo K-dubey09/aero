@@ -19,10 +19,27 @@ the same gate process as any other change; no exception merges.
 **Secrets handling**
 - No secrets in code, logs or the repository — ever. Everything sensitive is
   a platform environment variable; [`.env.example`](.env.example) documents
-  each one and `.env.local` is git-ignored.
+  each one and `.env.local` is git-ignored. **Gitleaks scans every commit's
+  history in CI** — an accidental token cannot land unnoticed.
 - The hosted database is addressed by its integration names
   (`TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`) — a stray local `file:` URL can
   never silently downgrade production storage.
+- **FAIL-CLOSED authentication (v4.6):** production refuses to authenticate
+  while `AUTH_SECRET` is unset (the request-time guard in
+  [`src/lib/crypto.ts`](src/lib/crypto.ts)) — a well-known fallback can never
+  sign sessions or encrypt fields. The Telegram webhook returns 503 when its
+  expected secret cannot be resolved (a database outage never switches
+  authentication off); cron endpoints close (503) when `CRON_SECRET` is
+  missing in production, and secrets travel ONLY in the `Authorization`
+  header — the legacy `?key=` escape is dev/test-only.
+- **Rate limiting is deployment-wide:** brute-force budgets on
+  login/register/password-change are enforced through the SHARED
+  Turso-backed fixed-window tier (atomic `INSERT … ON CONFLICT … RETURNING`)
+  shared by every serverless instance, plus the per-instance memory tier and
+  an optional Upstash tier — instance-hopping bursts are impossible.
+- **Session revocation (v4.6):** every session token carries the account's
+  `sessionVersion`; a password change bumps it, instantly invalidating every
+  previously issued token for that account.
 
 **Accounts and data at rest**
 - Passwords are hashed with scrypt; sessions ride HMAC-signed cookies.
@@ -52,3 +69,34 @@ the same gate process as any other change; no exception merges.
   so the assistant cannot hallucinate past its own database.
 - Family health profiles are never embedded or exposed to the model; tool
   writes are guarded, clamped and confirmed with real values.
+
+## Operational runbooks (v4.6)
+
+**Encryption-key rotation (zero downtime)**
+1. Generate a new key: `openssl rand -base64 48`.
+2. Set `ENCRYPTION_KEY_CURRENT` to the NEW value and `ENCRYPTION_KEY_PREVIOUS`
+   to the OLD master secret (the previous `AUTH_SECRET` value). Redeploy.
+   New writes use the current key; old rows still decrypt via the previous
+   key. Login lookups derive from `AUTH_SECRET`, so no account loses access.
+3. Re-encrypt legacy rows under the new key with the idempotent migration:
+   `DATABASE_URL=… ENCRYPTION_KEY_CURRENT=… node scripts/encrypt-legacy-fields.mjs`
+   (it skips already-`v1.` rows, verifies every round-trip, stores a
+   byte-exact backup per row and never logs plaintext).
+4. Verify `/health` and a family-profile read; then remove
+   `ENCRYPTION_KEY_PREVIOUS` in a later deploy once re-encryption is complete.
+5. Rotating `AUTH_SECRET` itself invalidates every session (users sign in
+   again) — acceptable for incident response; do it deliberately.
+
+**Telegram webhook secret rotation**
+- Env mode: set a new `TELEGRAM_WEBHOOK_SECRET`, redeploy, then call
+  `GET /api/telegram/webhook` once — registration re-asserts with the new
+  secret and Telegram starts sending the matching header.
+- Auto mode: the secret lives in the database; re-register via the same
+  endpoint (or flip the stored setting) — the route fails closed (503) any
+  time the secret cannot be resolved, so a rotation window can never
+  silently disable authentication.
+
+**Cron secret**
+- Set `CRON_SECRET` (32+ random chars) in the hosting environment. Vercel
+  Cron sends the Bearer header automatically. Headerless pingers outside
+  production may use `?key=`; production accepts the header only.

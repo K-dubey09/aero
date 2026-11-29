@@ -12,6 +12,11 @@
  *  chunk older than this version becomes pending again and re-embeds lazily. */
 export const EMBED_VERSION = 1
 
+/** The embedding model these vectors were produced with — recorded next to
+ *  EMBED_VERSION so a model change is a DATA migration (re-embed), never a
+ *  silent config edit. Dimension must match EMBED_DIM exactly. */
+export const EMBED_MODEL_NAME = 'Xenova/bge-small-en-v1.5'
+
 export const EMBED_DIM = 384
 
 /** Deterministic CPCB category → advice mapping (shared by the AQI briefs and
@@ -67,18 +72,40 @@ export function decodeVector(b64: string): Float32Array | null {
   try {
     const buf = Buffer.from(b64, 'base64')
     if (buf.length === 0 || buf.length % 4 !== 0) return null
-    return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
+    const vec = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
+    // a malformed/corrupt embedding must be REJECTED, not silently ranked:
+    // NaN/Infinity poison every cosine score downstream
+    for (let i = 0; i < vec.length; i++) {
+      if (!Number.isFinite(vec[i])) return null
+    }
+    return vec
   } catch {
     return null
   }
 }
 
+/** Pure + tested: is this a usable query/document vector — exact dimension,
+ *  finite values, non-zero norm? (Embeddings are L2-normalised at embed
+ *  time; a zero vector would make every similarity score meaningless.) */
+export function isValidVector(vec: ArrayLike<number> | null | undefined, dim: number = EMBED_DIM): boolean {
+  if (!vec || vec.length !== dim) return false
+  let normSq = 0
+  for (let i = 0; i < vec.length; i++) {
+    const v = vec[i]
+    if (!Number.isFinite(v)) return false
+    normSq += v * v
+  }
+  return normSq > 0
+}
+
 /** Cosine similarity — inputs are L2-normalised at embed time, so this is a
- *  plain dot product; guard against zero vectors anyway. */
+ *  plain dot product. Vectors of DIFFERENT dimensions are rejected with 0:
+ *  comparing on a shared prefix (the old Math.min behaviour) silently
+ *  produces meaningless rankings. */
 export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
-  const n = Math.min(a.length, b.length)
+  if (a.length !== b.length) return 0
   let dot = 0
-  for (let i = 0; i < n; i++) dot += a[i] * b[i]
+  for (let i = 0; i < a.length; i++) dot += a[i] * b[i]
   return dot
 }
 
@@ -107,6 +134,7 @@ export function rankRows(
   rows: RagRow[],
   opts: { kinds?: string[]; scope?: string | null; topK?: number; minScore?: number } = {},
 ): Array<{ row: RagRow; score: number }> {
+  if (!isValidVector(queryVec)) return [] // a malformed query ranks nothing
   const topK = opts.topK ?? 4
   const minScore = opts.minScore ?? 0.12
   const kinds = opts.kinds && opts.kinds.length ? new Set(opts.kinds) : null
@@ -151,7 +179,7 @@ export function selectPurge(rows: RagRow[], caps: { total: number; volatileDays:
  *  Deliberately EXCLUDES timestamps: the body hash must change only when the
  *  AQI numbers/categories themselves move, or every refresh would re-embed.
  *  The category-derived advice keywords make the brief MATCHABLE against
- *  real user questions ("can I run today?") — without them BGE/MiniLM score
+ *  real user questions ("can I run today?") — without them BGE scores
  *  AQI telegraph-speak below irrelevant sentences. */
 export function aqiBriefBody(input: {
   label?: string

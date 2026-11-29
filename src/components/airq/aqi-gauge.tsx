@@ -43,7 +43,8 @@ function arcPath(cx: number, cy: number, r: number, a0: number, a1: number): str
 }
 
 interface Props {
-  aqi: number
+  /** null = no valid readings — the gauge greys out instead of implying "Good" */
+  aqi: number | null
   hex: string
   glow: string // "r,g,b"
   size?: number
@@ -54,8 +55,9 @@ interface Props {
  * animated count-up and category ticks.
  */
 export default function AqiGauge({ aqi, hex, glow, size = 300 }: Props) {
-  const display = useCountUp(aqi)
-  const pct = Math.max(0.005, Math.min(1, aqi / MAX))
+  const noData = aqi == null
+  const display = useCountUp(noData ? 0 : aqi)
+  const pct = noData ? 0.004 : Math.max(0.005, Math.min(1, aqi / MAX))
   const cx = size / 2
   const cy = size / 2
   const r = size / 2 - 34
@@ -70,7 +72,7 @@ export default function AqiGauge({ aqi, hex, glow, size = 300 }: Props) {
       className="relative w-full mx-auto"
       style={{ maxWidth: size, aspectRatio: '1 / 1' }}
       role="img"
-      aria-label={`AQI ${aqi} on CPCB scale`}
+      aria-label={noData ? 'AQI unavailable — no readings' : `AQI ${aqi} on CPCB scale`}
     >
       {/* ambient glow */}
       <div
@@ -101,7 +103,7 @@ export default function AqiGauge({ aqi, hex, glow, size = 300 }: Props) {
 
         {/* progress */}
         <motion.path
-          key={`${hex}-${Math.round(aqi / 10)}`}
+          key={`${hex}-${noData ? 'nd' : Math.round((aqi as number) / 10)}`}
           d={arcPath(cx, cy, r, START_ANGLE, START_ANGLE + (END_ANGLE - START_ANGLE) * pct)}
           stroke={`url(#gauge-grad-${glow.replace(/,/g, '-')})`}
           strokeWidth={16}

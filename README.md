@@ -66,6 +66,51 @@ worse?*
 | **Accessibility** — inclusive and usable design | Skip-to-content link, `role="log" aria-live` chat transcript, labelled dialogs, `aria-pressed` toggles, global `:focus-visible` indicator, `prefers-reduced-motion` honoured in CSS **and** framer-motion, English/Hindi/Hinglish input as first-class — and a unit test that converts the theme tokens through the CSS Color 4 pipeline and asserts **WCAG AA (≥ 4.5:1) for every rendered text pair** in both light and dark themes |
 | **Problem Statement Alignment** — relevance to the stated problem | Built around the urban-air persona end to end: station-first CPCB accuracy, family health shield, personal alert thresholds, predictive Telegram warnings, activity guidance, multilingual chat — every feature above traces to an air-quality need, not to generic AI demo |
 
+## What's new in v4.6 — security fail-closed, honest data, verified everywhere
+
+This release closes every P0/P1 finding from three independent audits — with no
+compromises on our own gates:
+
+- **Authentication fails closed.** Production refuses to authenticate while
+  `AUTH_SECRET` is unset (a well-known fallback could otherwise forge sessions
+  and decrypt fields). The Telegram webhook answers **503** when its expected
+  secret cannot be resolved — a database outage can never switch authentication
+  off. Cron endpoints close without `CRON_SECRET` in production and accept the
+  secret only through the `Authorization` header (the `?key=` escape is
+  dev/test-only; secrets in URLs leak into logs).
+- **Zero-downtime encryption-key rotation.** Ciphertext stays `v1`-versioned;
+  `ENCRYPTION_KEY_CURRENT` + `ENCRYPTION_KEY_PREVIOUS` decrypt across a
+  rotation while login lookups keep deriving from the master secret, so no
+  account ever loses access. An idempotent, verified, backed-up migration
+  (`scripts/encrypt-legacy-fields.mjs`) encrypts legacy plaintext rows.
+- **Missing data can never look like clean air.** `computeAqi({})` now returns
+  **null** — an empty/partial/stale reading set renders an explicit grey
+  "No Data" state (gauge, compare grid, daily rows), never AQI 0/"Good", and
+  alerts/forecasts/briefings skip it. Partial sub-index coverage and readings
+  older than 90 minutes are announced in the UI (`dataStatus` telemetry).
+- **Distributed rate limiting + session revocation.** Auth brute-force budgets
+  are enforced through a shared Turso fixed-window tier (atomic
+  `INSERT … ON CONFLICT … RETURNING`) shared across every serverless instance;
+  session tokens carry `sessionVersion`, so a password change instantly
+  invalidates every issued token. Password changing is now a first-class
+  endpoint.
+- **Thundering-herd fix.** Cold-cache fetches are single-flight — 25
+  simultaneous first-visits produce exactly ONE upstream fetch (the load smoke
+  went from 13 random 5xx to **zero**, with p99 3.6 s → 0.97 s).
+- **Cold-serverless SLM guard.** If the model can't load within 4.5 s, the
+  deterministic grounded answer ships immediately while the load continues in
+  the background. Containers bake the weights in (`Dockerfile` pre-fetch +
+  `TRANSFORMERS_OFFLINE=1`) for a true zero-cold-start tier.
+- **CI proves the real AI path.** A REAL on-device SLM inference runs as a
+  blocking job (the audits' biggest gap), plus the agent-loop harness, a
+  25-user zero-5xx load smoke, axe-core WCAG audits (light/dark ×
+  mobile/desktop — zero critical/serious), a c8 coverage floor, and gitleaks
+  secret scanning over the whole history.
+- **Keyboard + typography a11y.** Skip-link/first-tab-stop, dialog focus +
+  Escape restore are asserted; chart cells and icon-only buttons got real
+  accessible names; every chart has a screen-reader data table; Devanagari
+  text renders with matra-safe line height.
+
 ## What's new in v4.5.2 — measured production evidence + single-source version
 
 - **Production performance, measured and published.** 30 real end-to-end
@@ -400,6 +445,20 @@ Readings that matter for judges:
   see [Deployment](#deployment) for the zero-cold-start persistent-container
   option that ships in this same repo.
 
+### Load & concurrency (25 simultaneous users, 8 s per surface)
+
+Measured with `node scripts/load-test.mjs` against the standalone production
+build — **zero 5xx** across all three surfaces, server RSS peak 0.9 GB inside
+the container budget. The chat surface shows the shared rate limiter working:
+exactly the 12-per-5-minute budget served, everything beyond it rate-limited
+(`429`) instead of erroring.
+
+| Surface | p50 | p90 | p99 | outcome |
+|---|---|---|---|---|
+| `GET /health` (diagnostic: write probe + scheduler) | 443 ms | 467 ms | 590 ms | 0 errors |
+| `GET /api/air-quality` (data plane, cold cache + single-flight) | 220 ms | 358 ms | 972 ms | 0 errors |
+| `POST /api/chat` (AI path; 12/5 min shared budget) | 22 ms | 29 ms | 48 ms | 12 served · 7 354 rate-limited · 0 errors |
+
 ## Quick start
 
 ```bash
@@ -507,20 +566,28 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **315 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **325 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
-  local SLM prompt/validation/grounding gates, the RAG core (ranking, purge,
-  dedupe), the scheduler cooldowns, quota classification, cache behaviour,
-  crypto round-trips and the theme's WCAG contrast ratios.
+  local SLM prompt/validation/grounding gates, the RAG core (dimension/finiteness
+  validation, ranking, purge, dedupe), the scheduler cooldowns, quota
+  classification, cache behaviour, crypto round-trips (incl. key rotation and
+  the fail-closed secret guard) and the theme's WCAG contrast ratios. CI also
+  enforces a **c8 coverage floor** (65% lines / 70% branches / 70% functions).
 - **`npm run e2e`** — a 46-check harness that boots the standalone server with
   a mock Gemini API and walks the whole stack: streaming chat, bot webhook,
   scheduler tick, digest gating, health, cooldown idempotence.
-- **GitHub Actions** runs four blocking jobs on every push — lint 0/0 +
-  typecheck + dependency audit, unit tests on Node 22 AND 24, production build
-  + the E2E harness. `main` is branch-protected: nothing merges (or deploys)
-  until all four are green, for anyone — see [`PROCESS.md`](PROCESS.md).
-  PRs additionally assert `/api/ai-status` on the Vercel preview deployment
-  before merge. See [`.github/workflows/`](.github/workflows/).
+- **GitHub Actions** runs seven blocking jobs on every push — lint 0/0 +
+  strict typecheck + dependency audits (prod high+, all-deps critical), unit
+  tests + coverage floor on Node 22 AND 24, production build + the E2E
+  integrity harness + the agent-loop harness + a zero-5xx load smoke, a REAL
+  on-device SLM inference (not a mock), an axe-core WCAG audit of the rendered
+  DOM (light/dark × mobile/desktop) with keyboard checks, and gitleaks secret
+  scanning over the full history. `main` is branch-protected: nothing merges
+  (or deploys) until all seven are green, for anyone — see
+  [`PROCESS.md`](PROCESS.md). PRs additionally assert `/api/ai-status` on the
+  Vercel preview deployment (and require it to be genuinely `live:true`)
+  before merge. Dependabot sends grouped weekly npm + Actions updates. See
+  [`.github/workflows/`](.github/workflows/).
 
 ## Documentation
 

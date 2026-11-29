@@ -28,7 +28,7 @@ function mask(s: string): string {
 }
 
 export async function GET(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return NextResponse.json({ error: 'Sign in to manage alert channels' }, { status: 401 })
   await ensureSchema()
   const rows = await db.alertChannel.findMany({ where: { userId: session.uid } })
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return NextResponse.json({ error: 'Sign in to manage alert channels' }, { status: 401 })
   const body = (await req.json().catch(() => null)) as { kind?: string; target?: string } | null
   const kind = body?.kind
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) return NextResponse.json({ error: 'Sign in to manage alert channels' }, { status: 401 })
   const id = req.nextUrl.searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 })

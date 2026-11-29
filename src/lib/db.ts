@@ -2,6 +2,7 @@ import path from 'path'
 import { existsSync, mkdirSync } from 'fs'
 import { PrismaClient } from '@prisma/client'
 import { PrismaLibSQL } from '@prisma/adapter-libsql'
+import { setSharedWindowStore, type SharedWindowStore } from './rate-limit'
 
 /**
  * Resolves the database location without requiring a correct .env file:
@@ -213,6 +214,67 @@ export const db = globalForPrisma.prisma ?? createPrismaClient()
 if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = db
 
 /**
+ * Deployment-wide rate-limit tier — an ATOMIC fixed-window counter shared by
+ * every serverless instance through the resolved database (Turso/libSQL or
+ * local SQLite). One statement per allowed request: INSERT … ON CONFLICT …
+ * DO UPDATE … RETURNING (SQLite ≥ 3.35 / libSQL) keeps the count correct
+ * under concurrent instances without read-modify-write races. Old windows
+ * are swept opportunistically so the table stays tiny.
+ */
+let rlSweptAt = 0
+let rlTableReady = false
+async function rlEnsureTable(): Promise<void> {
+  if (rlTableReady) return
+  await db.$executeRawUnsafe(
+    `CREATE TABLE IF NOT EXISTS "DataCache" (
+       "key"       TEXT NOT NULL PRIMARY KEY,
+       "payload"   TEXT NOT NULL,
+       "updatedAt" TEXT NOT NULL
+     )`,
+  )
+  rlTableReady = true
+}
+const sharedWindowStore: SharedWindowStore = {
+  async hit(key, windowMs) {
+    const nowIso = new Date().toISOString()
+    const upsert = () =>
+      db.$queryRawUnsafe<Array<{ payload: string }>>(
+        `INSERT INTO "DataCache" ("key", "payload", "updatedAt")
+         VALUES (?, '1', ?)
+         ON CONFLICT("key") DO UPDATE SET
+           "payload"   = CAST("DataCache"."payload" AS INTEGER) + 1,
+           "updatedAt" = excluded."updatedAt"
+         RETURNING "payload"`,
+        key,
+        nowIso,
+      ) as Promise<Array<{ payload: string }>>
+    let rows: Array<{ payload: string }>
+    try {
+      rows = await upsert()
+    } catch {
+      // fresh database where ensureSchema() has not run yet — self-heal once
+      await rlEnsureTable()
+      rows = await upsert()
+    }
+    const count = Number(rows?.[0]?.payload ?? 1)
+    // opportunistic sweep — at most once a minute, delete stale windows only
+    if (Date.now() - rlSweptAt > 60_000) {
+      rlSweptAt = Date.now()
+      const cutoff = new Date(Date.now() - 2 * Math.max(windowMs, 60_000)).toISOString()
+      await db
+        .$executeRawUnsafe(`DELETE FROM "DataCache" WHERE "key" LIKE 'aero:rl:%' AND "updatedAt" < ?`, cutoff)
+        .catch(() => undefined)
+    }
+    return { count: Number.isFinite(count) ? count : 1 }
+  },
+}
+try {
+  setSharedWindowStore(sharedWindowStore)
+} catch {
+  /* registration is best-effort — the in-memory tier still guards */
+}
+
+/**
  * Creates every table the auth + family + saved-places features need and
  * upgrades older databases in place (idempotent, safe to run concurrently).
  *
@@ -225,14 +287,21 @@ export function ensureSchema(): Promise<void> {
       // accounts — emailHash is the deterministic lookup key; emailEnc is the readable value
       await db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "User" (
-           "id"           TEXT     NOT NULL PRIMARY KEY,
-           "emailHash"    TEXT     NOT NULL,
-           "emailEnc"     TEXT     NOT NULL,
-           "passwordHash" TEXT     NOT NULL,
-           "createdAt"    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+           "id"             TEXT     NOT NULL PRIMARY KEY,
+           "emailHash"      TEXT     NOT NULL,
+           "emailEnc"       TEXT     NOT NULL,
+           "passwordHash"   TEXT     NOT NULL,
+           "sessionVersion" INTEGER  NOT NULL DEFAULT 0,
+           "createdAt"      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
          )`,
       )
       await db.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "User_emailHash_key" ON "User"("emailHash")`)
+      // v4.6 — session revocation: accounts issued before this column existed default to version 0
+      try {
+        await db.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "sessionVersion" INTEGER NOT NULL DEFAULT 0`)
+      } catch {
+        /* column already exists — expected on upgraded databases */
+      }
 
       // family members, owned by an account; legacy rows (userId='') belong to nobody
       await db.$executeRawUnsafe(

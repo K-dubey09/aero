@@ -1,5 +1,6 @@
 'use client'
 
+
 import { useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Badge } from '@/components/ui/badge'
@@ -11,7 +12,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import AqiGauge from './aqi-gauge'
 import BriefCard, { type BriefingInput } from './brief-card'
 import { indoorEstimate, ACTIVITY_META, type ActivityKey } from '@/lib/analytics'
-import { categoryFor } from '@/lib/aqi'
+import { categoryFor, categoryForNullable, textOnCategory } from '@/lib/aqi'
 import { fmtWind, timeAgo, useNow } from '@/lib/airq-client'
 import type { AirQualityData, MemberProfile } from '@/lib/airq-types'
 import { assessFamily } from '@/lib/health'
@@ -43,7 +44,7 @@ function SourceChip({ source }: { source: NonNullable<AirQualityData['source']> 
         <TooltipTrigger asChild>
           <button
             className="mt-2 flex max-w-full items-center gap-1.5 rounded-md border bg-background/40 px-2 py-1 text-[10px] text-muted-foreground hover:text-foreground"
-            aria-label="Data source and scale details"
+            aria-label={`Data source and scale details — ${source.label}`}
           >
             <Icon className="h-3 w-3 shrink-0 text-primary/80" aria-hidden />
             <span className="truncate">{source.label}</span>
@@ -95,7 +96,10 @@ function Hero({ data, now }: { data: AirQualityData; now: Date }) {
           <AqiGauge aqi={data.aqi} hex={data.category.hex} glow={data.category.glow} size={280} />
         </div>
         <div className="flex items-center gap-2 -mt-2">
-          <Badge className="border-0 text-white" style={{ background: data.category.hex }}>
+          <Badge
+            className="border-0"
+            style={{ background: data.category.hex, color: textOnCategory(data.category.hex) }}
+          >
             {data.category.label}
           </Badge>
           <span className="text-xs text-muted-foreground flex items-center gap-1">
@@ -104,6 +108,25 @@ function Hero({ data, now }: { data: AirQualityData; now: Date }) {
         </div>
         {data.source && (
           <SourceChip source={data.source} />
+        )}
+        {/* data-completeness transparency (v4.6 audit fix): a partial sub-index
+            set or an old reading is announced here — never mistaken for
+            full-spectrum safety */}
+        {data.dataStatus === 'partial' && (
+          <p className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400" role="status">
+            Partial readings — {data.availablePollutants?.length ?? 0} of 7 pollutant sub-indices reported
+            {data.missingPollutants?.length ? ` (missing: ${data.missingPollutants.join(', ')})` : ''}.
+          </p>
+        )}
+        {data.dataStatus === 'stale' && (
+          <p className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400" role="status">
+            Reading is {data.dataAgeMinutes ?? '?'} minutes old — above the 90-minute freshness window.
+          </p>
+        )}
+        {data.dataStatus === 'no-data' && (
+          <p className="mt-1 text-[11px] font-medium text-muted-foreground" role="status">
+            No pollutant readings for this place right now — the index is unknown, not clean.
+          </p>
         )}
         <p className="mt-2 text-[11px] text-muted-foreground">
           {data.city.name}{data.city.region ? ` · ${data.city.region}` : ''} · updated {timeAgo(data.updatedAt, now)}
@@ -156,7 +179,9 @@ function Hero({ data, now }: { data: AirQualityData; now: Date }) {
               <p className="text-sm font-semibold flex items-center gap-2 mb-1.5">
                 <ShieldCheck className="h-4 w-4 text-primary" aria-hidden /> Mask protocol
               </p>
-              <p className="text-sm leading-relaxed">{data.aqi >= 301 ? 'N95 masks are mandatory outdoors for everyone.' : data.aqi >= 201 ? 'N95/FFP2 masks outdoors — especially for children and seniors.' : data.aqi >= 101 ? 'A surgical mask helps near traffic; not strictly required.' : 'No mask needed today.'}</p>
+              <p className="text-sm leading-relaxed">{(data.aqi == null
+                ? 'No readings right now — mask guidance is unavailable until the data returns.'
+                : data.aqi >= 301 ? 'N95 masks are mandatory outdoors for everyone.' : data.aqi >= 201 ? 'N95/FFP2 masks outdoors — especially for children and seniors.' : data.aqi >= 101 ? 'A surgical mask helps near traffic; not strictly required.' : 'No mask needed today.')}</p>
             </CardContent>
           </Card>
         </div>
@@ -398,9 +423,9 @@ function DayStrip({ data }: { data: AirQualityData }) {
         <p className="text-sm font-semibold">Next 24 hours at a glance</p>
         <p className="text-[11px] text-muted-foreground">every cell = 1 hour · colour = AQI category</p>
       </div>
-      <div className="flex gap-[3px] overflow-x-auto pb-1 scroll-slim">
+      <div className="flex gap-[3px] overflow-x-auto pb-1 scroll-slim" tabIndex={0} role="group" aria-label="Next 24 hours, one hour per cell — horizontally scrollable">
         {next24.map((h, i) => {
-          const cat = categoryFor(h.aqi)
+          const cat = categoryForNullable(h.aqi)
           return (
             <TooltipProvider key={h.time} delayDuration={150}>
               <Tooltip>
@@ -408,8 +433,8 @@ function DayStrip({ data }: { data: AirQualityData }) {
                   <div
                     className="h-11 w-full min-w-[14px] rounded-md relative"
                     style={{ background: cat.hex, opacity: 0.9 }}
-                    aria-label={`${h.time.slice(11, 16)} AQI ${h.aqi}`}
                   >
+                    <span className="sr-only">{`${h.time.slice(11, 16)} AQI ${h.aqi} (${cat.label})`}</span>
                     {i === 0 && <span className="absolute inset-x-0 -top-1 mx-auto h-1.5 w-1.5 rounded-full bg-foreground breathe" aria-hidden />}
                   </div>
                 </TooltipTrigger>
@@ -427,6 +452,7 @@ function DayStrip({ data }: { data: AirQualityData }) {
       <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {data.analysis.activities.map((a) => {
           const meta = ACTIVITY_META[a.key as ActivityKey]
+          const verdictText = a.verdict === 'good' ? 'text-emerald-600 dark:text-emerald-400' : a.verdict === 'ok' ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400'
           const color = a.verdict === 'good' ? '#22c55e' : a.verdict === 'ok' ? '#f59e0b' : '#ef4444'
           return (
             <div key={a.key} className="rounded-lg border bg-background/40 p-2.5">
@@ -434,7 +460,7 @@ function DayStrip({ data }: { data: AirQualityData }) {
                 <p className="text-xs font-medium truncate">{meta.label}</p>
                 <span className="h-2 w-2 rounded-full shrink-0" style={{ background: color }} aria-hidden />
               </div>
-              <p className="text-[11px] font-semibold mt-1 mono" style={{ color }}>{a.verdictLabel}</p>
+              <p className={`text-[11px] font-semibold mt-1 mono ${verdictText}`}>{a.verdictLabel}</p>
               {a.bestStart && (
                 <p className="text-[10px] text-muted-foreground mt-0.5">
                   best {a.bestDay} {a.bestStart}–{a.bestEnd}

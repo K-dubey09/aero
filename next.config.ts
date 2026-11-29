@@ -33,7 +33,7 @@ const LOCAL_AI_INCLUDES = [
 const nextConfig: NextConfig = {
   output: "standalone",
   // no ignoreBuildErrors — type safety is a CI gate, the build must fail loud
-  reactStrictMode: false,
+  reactStrictMode: true,
   // keep Prisma (and its engine binaries) out of the bundle and handled by
   // output file tracing so standalone builds work on any platform
   serverExternalPackages: ["@prisma/client", "prisma", "@huggingface/transformers", "onnxruntime-node"],

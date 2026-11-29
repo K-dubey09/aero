@@ -23,7 +23,7 @@ import CompareView from '@/components/airq/compare-view'
 import HealthView from '@/components/airq/health-view'
 import InsightsView from '@/components/airq/insights-view'
 import { BriefingInput } from '@/components/airq/brief-card'
-import { CITIES } from '@/lib/aqi'
+import { CITIES, textOnCategory } from '@/lib/aqi'
 import { locationKey, locationParams, type AirQualityData, type LocationSel, type MemberProfileInput } from '@/lib/airq-types'
 import { assessFamily, type MemberProfile } from '@/lib/health'
 import { fetchSession, fetchSavedPlaces, logout, savePlace, type SavedPlace, type SessionUser } from '@/lib/auth-client'
@@ -228,7 +228,7 @@ export default function Home() {
 
   /* ---------- threshold alerting ---------- */
   useEffect(() => {
-    if (!data || !alertCfg.enabled) return
+    if (!data || !alertCfg.enabled || data.aqi == null) return // no readings → never alert (no data is not clean air)
     if (data.aqi < alertCfg.threshold) return
     const stamp = `${locationKey(loc)}:${new Date().toISOString().slice(0, 13)}`
     if (loadLastAlertStamp() === stamp) return
@@ -290,12 +290,16 @@ export default function Home() {
       dispersion: data.analysis.dispersion.note,
       trend: `${data.trend.direction} (${data.trend.deltaPct > 0 ? '+' : ''}${data.trend.deltaPct}% vs past 6h)`,
       bestWindow: data.bestWindow?.pretty ?? null,
-      past24h: `mean AQI ${data.hourly.slice(Math.max(0, data.nowIndex - 24), data.nowIndex + 1).reduce((s, h, _, a) => s + Math.round(h.aqi / a.length), 0)}`,
+      past24h: (() => {
+        const p = data.hourly.slice(Math.max(0, data.nowIndex - 24), data.nowIndex + 1).filter((h) => h.aqi != null)
+        if (!p.length) return 'mean AQI unavailable (no readings)'
+        return `mean AQI ${Math.round(p.reduce((s, h) => s + (h.aqi as number), 0) / p.length)}`
+      })(),
       next24h: (() => {
-        const f = data.hourly.slice(data.nowIndex + 1, data.nowIndex + 25)
+        const f = data.hourly.slice(data.nowIndex + 1, data.nowIndex + 25).filter((h) => h.aqi != null)
         if (!f.length) return 'unavailable'
-        const mean = Math.round(f.reduce((s, h) => s + h.aqi, 0) / f.length)
-        const max = Math.max(...f.map((h) => h.aqi))
+        const mean = Math.round(f.reduce((s, h) => s + (h.aqi as number), 0) / f.length)
+        const max = Math.max(...f.map((h) => h.aqi as number))
         return `mean ${mean}, peak ${max}`
       })(),
       weekly: data.analysis.weekly.peakNote,
@@ -331,11 +335,11 @@ export default function Home() {
             <BrandLockup />
             {data && (
               <Badge
-                className="hidden md:inline-flex border-0 text-white ml-2 mono"
-                style={{ background: data.category.hex }}
+                className="hidden md:inline-flex border-0 ml-2 mono"
+                style={{ background: data.category.hex, color: textOnCategory(data.category.hex) }}
                 title={data.category.summary}
               >
-                AQI {data.aqi} · {data.category.label}
+                {data.aqi != null ? `AQI ${data.aqi}` : 'No data'} · {data.category.label}
               </Badge>
             )}
           </div>
@@ -404,7 +408,7 @@ export default function Home() {
               <Moon className="h-4 w-4 dark:hidden" aria-hidden />
               <Sun className="hidden h-4 w-4 dark:block" aria-hidden />
             </Button>
-            <Button size="sm" onClick={() => setChatOpen(true)} className="gap-1.5 shrink-0">
+            <Button size="sm" onClick={() => setChatOpen(true)} className="gap-1.5 shrink-0" aria-label="Ask AERO">
               <Bot className="h-4 w-4" aria-hidden />
               <span className="hidden sm:inline">Ask AERO</span>
             </Button>

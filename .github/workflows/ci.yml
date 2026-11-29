@@ -1,10 +1,14 @@
 name: CI
 
-# Quality gates, newest → strictest:
-#   1. quality        — lint with ZERO warnings allowed + typecheck + dependency audit (blocking)
-#   2. test           — full unit suite on Node 22 AND 24 (both active/maintenance LTS)
-#   3. build-and-e2e  — production build + the end-to-end AI integrity harness
-# Every step must pass for the commit to count as green — no continue-on-error.
+# Quality gates, newest → strictest. Every step must pass for the commit to
+# count as green — there is NO continue-on-error anywhere in this file.
+#
+#   1. quality          — lint ZERO warnings + typecheck (implicit any banned) + dependency audits
+#   2. test             — full unit suite + c8 coverage floor, on Node 22 AND 24
+#   3. build-and-e2e    — production build + 46-check AI integrity harness + agent-loop harness + zero-error load smoke
+#   4. slm-smoke        — a REAL on-device inference (model downloaded + run in CI, not mocked)
+#   5. a11y             — axe-core WCAG A/AA audit of the rendered DOM (light/dark × mobile/desktop) + keyboard checks
+#   6. gitleaks         — secret scanning over the full git history and the PR diff
 
 on:
   push:
@@ -38,13 +42,15 @@ jobs:
         run: npm ci
       - name: Lint — zero errors AND zero warnings
         run: npm run lint -- --max-warnings 0
-      - name: Typecheck (tsc --noEmit)
+      - name: Typecheck (tsc --noEmit, strict incl. noImplicitAny)
         run: npx tsc --noEmit
       - name: Dependency audit (production deps, high+ blocks)
         run: npm audit --omit=dev --audit-level=high
+      - name: Dependency audit (ALL deps incl. dev, critical blocks)
+        run: npm audit --audit-level=critical
 
   test:
-    name: Unit tests (Node ${{ matrix.node }})
+    name: Unit tests (Node ${{ matrix.node }}) + coverage
     runs-on: ubuntu-latest
     needs: quality
     timeout-minutes: 15
@@ -60,8 +66,14 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Unit tests
-        run: npm test
+      - name: Unit tests + coverage floor (c8 — global lines/branches/functions gates)
+        run: npx c8 --check-coverage --lines 65 --branches 70 --functions 70 --statements 65 --reporter=text --reporter=lcov npm test
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-node-${{ matrix.node }}
+          path: coverage/
+          retention-days: 7
 
   build-and-e2e:
     name: Build + E2E integrity harness
@@ -84,3 +96,70 @@ jobs:
         run: node scripts/e2e-ai-check.mjs
         env:
           DATABASE_URL: "file:/tmp/ci-aeroguard-e2e.db"
+      - name: Agent-loop harness (mock provider, tool round-trips, bounded execution)
+        run: node scripts/e2e-agent-check.mjs
+        env:
+          DATABASE_URL: "file:/tmp/ci-aeroguard-agent.db"
+      - name: Load & concurrency smoke (25 users, zero 5xx gate, RSS budget)
+        run: node scripts/load-test.mjs --concurrency 25 --duration 8
+
+  slm-smoke:
+    name: Local SLM smoke (real inference)
+    runs-on: ubuntu-latest
+    needs: quality
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Cache the on-device models
+        uses: actions/cache@v4
+        with:
+          path: /tmp/aero-models
+          key: aero-models-smol135-bge-small-v1
+      - name: Real SLM + embedder inference (downloads ~160 MB on first run, measures TTFT/tok-s/grounding)
+        run: npm run smoke:slm
+        env:
+          AERO_LOCAL_SLM: 'on'
+      - name: Verify the models actually landed in the runtime cache
+        run: |
+          test -d /tmp/aero-models || { echo "model cache missing"; exit 1; }
+          echo "model cache present after smoke"
+
+  a11y:
+    name: Accessibility (axe-core)
+    runs-on: ubuntu-latest
+    needs: quality
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install the Chromium build for Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Production build
+        run: npm run build
+        env:
+          DATABASE_URL: "file:/tmp/ci-aeroguard-a11y.db"
+      - name: Rendered-DOM WCAG audit (light/dark × mobile/desktop) + keyboard checks
+        run: node scripts/a11y-check.mjs
+
+  gitleaks:
+    name: Secret scanning (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history — secrets must be caught wherever they landed
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -64,6 +64,7 @@ jobs:
             const fail = (m) => { console.error("ASSERTION FAILED:", m); process.exit(1); };
             if (!j.provider) fail("provider field missing");
             if (typeof j.live !== "boolean") fail("live field missing");
+            if (j.live !== true) fail("preview AI subsystem reported live=false — the AI data plane is not actually serving");
             if (!j.cache || typeof j.cache.entries !== "number") fail("cache stats missing");
             if (!j.dataCache) fail("dataCache stats missing");
             if (j.provider === "none") console.warn("::warning::No AI provider configured on the preview — set GEMINI_API_KEY in Vercel env vars.");

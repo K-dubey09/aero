@@ -121,7 +121,7 @@ export default function LocationPicker({ value, onChange, savedPlaces = [] }: Pr
           variant="outline"
           size="sm"
           className="gap-2 max-w-[126px] sm:max-w-[240px] font-mono"
-          aria-label="Change location"
+          aria-label={`Change location — ${label}`}
         >
           <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
           <span className="truncate">{label}</span>

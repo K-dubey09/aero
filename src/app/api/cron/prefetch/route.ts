@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { cronAuthorized } from '@/lib/cron-auth'
 import { db, ensureSchema } from '@/lib/db'
 import { getAirQuality, getCompare, airKeyFromParams } from '@/lib/data-store'
 import { resolveBriefing } from '@/lib/briefing-engine'
@@ -32,13 +33,6 @@ const MAX_MEMBER_LOCATIONS = 20
 /** Compare-page AI verdicts pre-warmed per run (top polluted cities first). */
 const COMPARE_VERDICT_COUNT = 6
 
-function authorized(req: NextRequest): boolean {
-  const secret = process.env.CRON_SECRET
-  if (!secret) return true // open mode — endpoint is read-only cache warming
-  const header = req.headers.get('authorization') ?? ''
-  return header === `Bearer ${secret}`
-}
-
 /** Run an async mapper over items with a bounded concurrency pool. */
 async function mapPool<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length)
@@ -61,8 +55,9 @@ const WARM_DEADLINE_MS = 35_000
 const BRIEFING_DEADLINE_MS = 50_000
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const auth = cronAuthorized(req)
+  if (!auth.ok) {
+    return NextResponse.json({ error: 'Unauthorized', reason: auth.reason }, { status: auth.status })
   }
 
   const t0 = Date.now()

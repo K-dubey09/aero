@@ -237,3 +237,18 @@
 .blip {
   animation: blip 2s ease-out infinite;
 }
+
+
+/* v4.6 a11y — Devanagari typography: Hindi/Hinglish responses must never clip
+   matras (vowel diacritics) on mobile. Generous line-height for Devanagari
+   runs, honoured everywhere AI copy renders. */
+:lang(hi),
+[lang='hi'],
+.hi-text {
+  line-height: 1.7 !important;
+}
+[lang='hi'] p,
+[lang='hi'] span,
+[lang='hi'] li {
+  line-height: 1.7 !important;
+}

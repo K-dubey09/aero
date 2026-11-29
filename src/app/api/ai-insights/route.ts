@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
 
   // rate limit per account (or IP for guests) — in-memory tier first, then the
   // optional deployment-wide Upstash window
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   const gate = await rateLimitGlobal(subjectKey(req, session?.uid, 'insights'), AI_LIMITS.insights)
   if (!gate.ok) {
     return NextResponse.json(

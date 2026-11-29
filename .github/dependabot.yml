@@ -1,0 +1,32 @@
+# Dependabot — weekly grouped security/version updates (audit Phase 5:
+# supply-chain automation). Grouped so the diff stays reviewable.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      security-and-minor:
+        applies-to: security-updates
+        patterns:
+          - "*"
+      minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "patch"
+          - "minor"
+    # the Prisma trio is pinned EXACT by policy (see PROCESS.md §7) — never bump it automatically
+    ignore:
+      - dependency-name: "prisma"
+      - dependency-name: "@prisma/client"
+      - dependency-name: "@prisma/adapter-libsql"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"

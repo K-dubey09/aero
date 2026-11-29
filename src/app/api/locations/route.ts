@@ -12,7 +12,7 @@ const MAX_PLACES = 12
  * 401 { code: 'auth_required' } when not signed in.
  */
 export async function GET(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) {
     return NextResponse.json({ error: 'Sign in to keep your saved places.', code: 'auth_required' }, { status: 401 })
   }
@@ -27,8 +27,12 @@ export async function GET(req: NextRequest) {
       places: rows.map((r) => ({ id: r.id, label: decryptField(r.label) || 'Saved place', lat: r.lat, lon: r.lon })),
     })
   } catch (e) {
+    // DB outage ≠ "no saved places": answer 503 so the UI can distinguish
     console.error('[locations/GET]', e instanceof Error ? e.message : e)
-    return NextResponse.json({ places: [] }) // fail soft — saved places are a convenience
+    return NextResponse.json(
+      { error: 'Saved places are unavailable right now — the database did not answer.', code: 'db_unavailable' },
+      { status: 503 },
+    )
   }
 }
 
@@ -37,7 +41,7 @@ export async function GET(req: NextRequest) {
  * user only (deduped on rounded coordinates, capped to the newest 12).
  */
 export async function POST(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) {
     return NextResponse.json({ error: 'Sign in to save places.', code: 'auth_required' }, { status: 401 })
   }
@@ -56,17 +60,21 @@ export async function POST(req: NextRequest) {
     const existing = await db.savedLocation.findFirst({ where: { userId: session.uid, lat: latR, lon: lonR } })
     if (existing) return NextResponse.json({ place: { id: existing.id, label: decryptField(existing.label), lat: existing.lat, lon: existing.lon }, deduped: true })
 
-    const count = await db.savedLocation.count({ where: { userId: session.uid } })
-    if (count >= MAX_PLACES) {
-      const oldest = await db.savedLocation.findFirstOrThrow({
-        where: { userId: session.uid },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true },
+    // ATOMIC cap: count → evict-oldest → create run inside ONE transaction,
+    // so two concurrent saves at the limit can never overshoot it (audit P2)
+    const place = await db.$transaction(async (tx) => {
+      const count = await tx.savedLocation.count({ where: { userId: session.uid } })
+      if (count >= MAX_PLACES) {
+        const oldest = await tx.savedLocation.findFirstOrThrow({
+          where: { userId: session.uid },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true },
+        })
+        await tx.savedLocation.delete({ where: { id: oldest.id } })
+      }
+      return tx.savedLocation.create({
+        data: { userId: session.uid, label: encryptField(label), lat: latR, lon: lonR },
       })
-      await db.savedLocation.delete({ where: { id: oldest.id } })
-    }
-    const place = await db.savedLocation.create({
-      data: { userId: session.uid, label: encryptField(label), lat: latR, lon: lonR },
     })
     return NextResponse.json({ place: { id: place.id, label, lat: place.lat, lon: place.lon } }, { status: 201 })
   } catch (e) {
@@ -77,7 +85,7 @@ export async function POST(req: NextRequest) {
 
 /** DELETE /api/locations?id=… — remove the signed-in user's own place. */
 export async function DELETE(req: NextRequest) {
-  const session = getSessionUser(req)
+  const session = await getSessionUser(req)
   if (!session) {
     return NextResponse.json({ error: 'Sign in first.', code: 'auth_required' }, { status: 401 })
   }

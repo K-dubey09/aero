@@ -25,10 +25,13 @@ The checks themselves:
 
 | Check | What it proves |
 |---|---|
-| **Lint (0/0) + Typecheck + Audit** | `eslint . --max-warnings 0` (zero errors **and** zero warnings), `tsc --noEmit` (zero type errors), `npm audit --omit=dev --audit-level=high` (zero high/critical vulnerabilities in production dependencies) |
-| **Unit tests (Node 22)** | the full unit suite passes on Node 22 |
-| **Unit tests (Node 24)** | the same suite passes on Node 24 — no version-specific behaviour slips in |
-| **Build + E2E integrity harness** | the production (standalone) build compiles **and** the 46-check end-to-end harness boots that exact build and walks the whole stack: streaming chat, grounding gates, Telegram webhook, scheduler tick, digest gating, health |
+| **Lint (0/0) + Typecheck + Audit** | `eslint . --max-warnings 0` (zero errors **and** zero warnings), `tsc --noEmit` (strict, incl. `noImplicitAny`), `npm audit --omit=dev --audit-level=high` (production deps) **and** `npm audit --audit-level=critical` (all deps incl. dev) |
+| **Unit tests (Node 22)** | the full unit suite + a **c8 coverage floor** (65% lines / 70% branches / 70% functions) passes on Node 22 |
+| **Unit tests (Node 24)** | the same suite + coverage floor on Node 24 — no version-specific behaviour slips in |
+| **Build + E2E integrity harness** | the production (standalone) build compiles **and** the 46-check end-to-end harness boots that exact build (streaming chat, grounding gates, Telegram webhook, scheduler tick, digest gating, health) **and** the agent-loop harness walks real tool round-trips **and** a 25-user load smoke reports ZERO 5xx inside the RSS budget |
+| **Local SLM smoke (real inference)** | the ACTUAL on-device model is downloaded and run in CI — a grounded answer ships from a real inference, not a mock (the audits' biggest verification gap, closed in v4.6) |
+| **Accessibility (axe-core)** | the rendered DOM is audited across light/dark × mobile/desktop with zero critical/serious WCAG A/AA violations, plus keyboard checks (skip link first tab stop, dialog focus + Escape) |
+| **Secret scanning (gitleaks)** | the full git history and every diff are scanned for accidental tokens/secrets |
 
 There is **no `continue-on-error`** anywhere in CI, no workflow is
 skippable, and warnings are errors. If a check is red, the branch is closed
@@ -56,12 +59,14 @@ for pushes until it is green.
 | 1 | Lint | `npm run lint -- --max-warnings 0` | 0 errors, 0 warnings |
 | 2 | Typecheck | `npx tsc --noEmit` | 0 errors |
 | 3 | Audit | `npm audit --omit=dev --audit-level=high` | 0 high/critical |
-| 4 | Unit tests | `npm test` | all pass (315 as of v4.5.1) |
+| 4 | Unit tests | `npm test` (or `npm run coverage` for the c8 floor) | all pass (325 as of v4.6.0) |
 | 5 | Build | `npm run build` | standalone build + postbuild materialisation logs present |
 | 6 | E2E integrity | `node scripts/e2e-ai-check.mjs` | 46/46 checks |
 | 7 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS |
-| 8 | SLM smoke (network) | `npm run smoke:slm` | embedder + SLM load; grounded answer ships |
-| 9 | Hygiene | `git count-objects -vH` | pack < 10 MB, clean tree, no stray files |
+| 8 | SLM smoke (network) | `npm run smoke:slm` | embedder + SLM load; grounded answer ships (real inference) |
+| 9 | Load smoke | `node scripts/load-test.mjs` | zero 5xx at 25 concurrent users, RSS inside the container budget |
+| 10 | Accessibility | `node scripts/a11y-check.mjs` | zero critical/serious axe violations across themes/viewports |
+| 11 | Hygiene | `git count-objects -vH` | pack < 10 MB, clean tree, no stray files |
 
 ## 4. Commit discipline
 
