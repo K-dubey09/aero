@@ -146,7 +146,7 @@ const withEnv = async (patch: Record<string, string | undefined>, fn: () => unkn
 
 describe('POST /api/auth/login — credential gate', () => {
   it('rejects wrong credentials with 401 and issues NO session cookie', async () => {
-    const res = await login.POST(post('/api/auth/login', { email: SEED_EMAIL, password: 'definitely-wrong-9' }))
+    const res = await login.POST(post('/api/auth/login', { email: SEED_EMAIL, password: 'nope' }))
     assert.equal(res.status, 401)
     const body = await json(res)
     assert.equal(body.error, 'Wrong email or password.')

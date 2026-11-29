@@ -23,7 +23,7 @@ export const CPCB_RESOURCE_ID = '3b01bcb8-0bf7-4ab3-b796-6ba0bfcaa9a6'
  * rate limited, which is fine because the feed is cached and pulled at most
  * once every CPCB_TTL_MS across the whole deployment.
  */
-export const DATA_GOV_SAMPLE_KEY = '579b464db66ec23bdd000001cdd3946e44ce4aad7209ff7b23ac571b'
+export const DATA_GOV_SAMPLE_KEY = '579b464db66ec23bdd000001cdd3946e44ce4aad7209ff7b23ac571b' // gitleaks:allow — this is data.gov.in's own published sample key from its API docs, not a secret
 
 export function dataGovKey(): string {
   return process.env.DATA_GOV_IN_API_KEY?.trim() || DATA_GOV_SAMPLE_KEY
