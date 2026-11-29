@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { APP_VERSION } from '@/lib/app-version'
 import { aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
 import { cacheStats } from '@/lib/ai-cache'
 import { AI_LIMITS } from '@/lib/rate-limit'
@@ -17,7 +18,7 @@ export async function GET() {
   return NextResponse.json(
     {
       name: 'AeroGuard API',
-      version: '3.4.0',
+      version: APP_VERSION,
       status: 'ok',
       ai: {
         provider: info.provider,

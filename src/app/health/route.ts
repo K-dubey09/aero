@@ -1,4 +1,5 @@
 import { NextResponse, after } from 'next/server'
+import { APP_VERSION } from '@/lib/app-version'
 import { db, ensureSchema, dbTargetInfo } from '@/lib/db'
 import { aiProviderInfo } from '@/lib/ai-provider'
 import { localAiStatus } from '@/lib/local-ai'
@@ -8,8 +9,6 @@ import { telegramStatus, ensureTelegramWebhook } from '@/lib/telegram-bot'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
-
-const APP_VERSION = '4.5.0'
 
 /** Write probe — proves persistence END TO END: a real upsert + delete on the
  *  resolved store. A read-only or wrong-target database (e.g. a stray file DB)

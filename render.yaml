@@ -15,7 +15,7 @@ services:
       - key: NODE_VERSION
         value: "22"
       - key: DATABASE_URL
-        value: file:../db/custom.db
+        value: file:./db/custom.db
       # Optional: any OpenAI-compatible API for AI chat / briefings / voice
       - key: AI_API_KEY
         sync: false

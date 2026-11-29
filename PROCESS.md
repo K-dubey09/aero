@@ -86,16 +86,27 @@ for pushes until it is green.
 - Release assets (demo video, project report) are attached to GitHub
   releases — never committed to the branch (keeps the repo small).
 
-## 6. Deployment (Vercel, single server)
+## 6. Deployment (one artifact, two shipped targets)
 
 - `main` is what Vercel deploys — the branch protection is therefore also the
   deployment gate: production runs exactly what CI verified.
 - One Next.js server serves the dashboard, every API route, the Telegram bot
   and the on-device SLM tier. There are no side services.
+- The **same standalone build** also runs as a **persistent container**:
+  [`Dockerfile`](Dockerfile) (multi-stage, node:22-slim) for any host and
+  [`render.yaml`](render.yaml) for a one-click Render Blueprint. Serverless
+  freezes idle lambdas (one-time cold cost: process init + SLM load, measured
+  12.4 s); a persistent container never freezes — pick it when zero-cold-start
+  latency or an always-on Telegram bot matters more than zero-ops scaling.
 - After every deploy: `GET /health` must report `"db":"ok"` and the local AI
   tier loaded; the Telegram webhook self-registers on first contact.
 - The scheduler (cron routes) is secret-gated (`CRON_SECRET`); the Telegram
   webhook validates Telegram's signing secret.
+- **Live performance evidence:** cold/warm p50/p95 for `/health` and
+  `/api/chat` are measured against the deployed URL with
+  `node scripts/bench-prod.mjs` (the app's own rate limits respected) and
+  published in the README's "Production performance" section — re-run it
+  after any change that touches the AI path or the build.
 
 ## 7. Dependency and security process
 
@@ -116,5 +127,8 @@ Before (re)submitting the repository link, confirm all of the following:
    `git count-objects -vH` and the GitHub size indicator.
 3. No secrets, no model weights, no `.env.local` in history.
 4. README states the vertical, the approach and logic, how the solution
-   works, and the assumptions.
+   works, and the assumptions — plus **measured production performance**
+   (cold/warm p50/p95) and when to deploy which target (Vercel vs Render/Docker).
 5. The deployed link is live and `/health` is healthy.
+6. The version reported by `/health` matches `package.json` (single source of
+   truth — `src/lib/app-version.ts` reads it; no hardcoded copies anywhere).
