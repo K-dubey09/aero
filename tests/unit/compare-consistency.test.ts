@@ -2,8 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { rankFor } from '../../src/lib/aqi'
-import { istClock } from '../../src/lib/airq-client'
+import { istClock, rankFor } from '../../src/lib/aqi'
 
 // ------------------------------------------------------------------ helpers
 
