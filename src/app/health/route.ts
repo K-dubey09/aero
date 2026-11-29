@@ -10,7 +10,7 @@ import { telegramStatus, ensureTelegramWebhook } from '@/lib/telegram-bot'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-const APP_VERSION = '4.4.0'
+const APP_VERSION = '4.5.0'
 
 /** Write probe — proves persistence END TO END: a real upsert + delete on the
  *  resolved store. A read-only or wrong-target database (e.g. a stray file DB)
