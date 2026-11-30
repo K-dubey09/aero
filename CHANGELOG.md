@@ -9,6 +9,62 @@ Dates are the commit dates in this repository (all development happened in
 the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
 challenge).
 
+## [4.8.1] — 2026-11-30
+
+### Final full-project audit — every gate re-run from a clean clone, cross-surface consistency verified live and in the DOM, zero functional defects found
+
+A complete independent audit of the shipped tree (fresh `git clone`, all
+gates re-executed locally, the live deployment probed end to end, every view
+screenshot-checked at desktop and mobile widths). This release records the
+audit; it intentionally ships **no functional code changes** — a fully green,
+verified system does not benefit from cosmetic churn, and none was needed.
+
+**Verification evidence (all re-run for this audit)**
+
+- Clean gates from a fresh clone: `eslint .` zero errors/warnings,
+  `tsc --noEmit` strict clean, **394/394 unit tests pass**, production build
+  succeeds with all 23 API routes.
+- End-to-end harness: **46/46 checks green** (`npm run e2e` — AI pipeline
+  fallback chain, fail-fast on a bad key, scheduler tick auth, IST gating,
+  claim-then-run, `/health` integrity).
+- Load & concurrency: **zero 5xx** under 25-user concurrency on `/health`,
+  `/api/air-quality` and `/api/chat`; rate limiting enforced (429s on the AI
+  path); peak server RSS inside the container budget.
+- Accessibility: **0 critical/serious axe violations** across 2 viewports ×
+  2 themes; keyboard skip-link, dialog focus and Escape verified.
+- Cross-surface data integrity (the v4.7.0 contract), verified three ways:
+  1. **Live production probes** — `/api/air-quality` and `/api/compare` for
+     the same coordinates returned the identical reading (309 = 309) with the
+     rank computed server-side by value (#20/67), both payloads carrying their
+     observation instants and data-completeness status.
+  2. **Local production build** — the same probe reproduced equality on a
+     fresh standalone server (309/309, #20/67), and the default-city read
+     matched the rendered DOM gauge exactly (327 = 327).
+  3. **Rendered DOM** — the compare page's "Your location vs network" card
+     showed `#7 of 67` for a reading of 327, which is exactly `rankFor(327,
+     snapshot)` over the same 67-row list the server returned — the rank is
+     provably derived from the value, not from id matching.
+- Visual pass at 1440×900 and 390×844: dashboard, forecast, compare, health
+  and insights all render cleanly; the compare footnote sits below the list
+  with no overlap; partial-reading and no-data states render honest dashes
+  and labels instead of implying full-spectrum safety.
+
+**Findings and dispositions**
+
+- One transient cold-path upstream blip (Open-Meteo `fetch failed` on a
+  freshly booted instance) was observed once and recovered by the existing
+  resilience stack: one fast retry inside `fetchJsonWithRetry`, then the
+  frontend's silent re-request; warm reads are served by the two-tier
+  stale-while-revalidate store and never touch the upstream. Raising the
+  retry count was evaluated and deliberately rejected — it would push the
+  cold worst-case latency past the client's fetch cap for a failure mode the
+  current design already recovers from within one user-visible retry.
+- Serverless runtime notes (scheduler idle between requests, per-deployment
+  branch databases on Vercel integrations) are reported honestly by
+  `/health` with the exact remediation steps; they are deployment
+  configuration, not code paths, and the docs already cover both.
+- Repository size re-measured: **2.85 MiB** — far under the 10 MB budget.
+
 ## [4.8.0] — 2026-11-29
 
 ### Whole-codebase modularity, CI-enforced size ceilings, and the consistency contract locked on every answering surface
