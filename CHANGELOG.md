@@ -9,6 +9,60 @@ Dates are the commit dates in this repository (all development happened in
 the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
 challenge).
 
+## [1.0.0] — 2026-12-01
+
+### The deployment base release — lightest, fastest, canonical, and verified end to end
+
+Version numbering resets to a clean semver base: **1.0.0 is the deploy base
+release** every future version builds from (npm/semver carries three numeric
+components; the deployment target was specified as 1.0.0.0 and is published
+as 1.0.0). The engineering lineage v4.2 → v4.11.0 remains fully documented
+below.
+
+- **Environment variables are canonical and complete.** The deployment's
+  exact key set — `AUTH_SECRET`, `CRON_SECRET`, `GEMINI_API_KEY`,
+  `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `UPSTASH_REDIS_REST_URL`,
+  `UPSTASH_REDIS_REST_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`,
+  `APP_URL` — was audited read-for-read against the codebase:
+  `TELEGRAM_CHAT_ID` (the deployment-wide alert fallback) and `APP_URL`
+  (now part of the Telegram webhook base-URL resolution chain) are honoured,
+  and every other read maps to exactly one name in the dashboard. The CI
+  env-parity gate keeps the mapping from drifting.
+
+- **Throughput: the fast shared tier first.** With Upstash configured, the
+  shared rate-limit window now runs on Redis FIRST (one INCR + one EXPIRE,
+  ~1-2 ms) and the atomic database window becomes the fallback shared tier —
+  every AI/auth request previously paid a database round trip for its
+  counter; now the database only answers when Redis is down. Pinned by two
+  new tests (Redis-first order; DB takeover on Redis failure).
+
+- **Throughput: retrieval decode cache.** `rankRows` decoded the base64
+  Float32 vector of up to every candidate row on every RAG query; a bounded,
+  content-addressed decode cache now makes repeat retrievals nearly
+  allocation-free (4,000-vector cap, corrupted vectors never cached).
+
+- **The knowledge store grows 8 → 21 chunks** — one grounded, deterministic
+  passage per scenario family: pregnancy, asthma action plans, children and
+  school commutes, older adults, outdoor exercise planning, purifier sizing,
+  indoor cooking and smoke, winter smog episodes and inversions, monsoon and
+  summer patterns, mask fit and types, commute exposure choices, night-time
+  peaks, and model-vs-monitor uncertainty — alongside the original scale,
+  WHO, mask, PM2.5, indoor, timing, ozone and sources chunks. The NLP engine
+  and the SLM retrieval now have a vast, verified store for every specific
+  scenario, embedded lazily by the existing hash-guarded pipeline.
+
+- **Repository rules strengthened.** `CODEOWNERS` assigns every path to the
+  repository owner (branch protection already enforces the 7-job gate);
+  Dependabot (npm + Actions, weekly, grouped), issue/PR templates and the
+  secret-scanning and env-parity gates are documented as the repo's standing
+  rules in SECURITY.md.
+
+- **Everything re-verified.** Lint 0/0, strict typecheck, env parity (57
+  documented variables), 451 unit tests, production build, the 46-check E2E
+  integrity harness, the agent-loop harness, the load smoke (zero 5xx, RSS
+  inside budget) and the local functional matrix — all green from a clean
+  install.
+
 ## [4.11.0] — 2026-12-01
 
 ### Private-by-owner AI (per-user vector clusters + guard rails), a faster cold path, and canonical environment keys

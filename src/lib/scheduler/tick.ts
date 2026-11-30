@@ -152,11 +152,14 @@ export async function maybeTick(force = false): Promise<{ ran: boolean; reason?:
       create: { key: LAST_TICK_KEY, value: new Date(now).toISOString() },
       update: { value: new Date(now).toISOString() },
     })
-    const report = await runDueJobs()
     // RAG embedding drain — bounded, fire-and-forget, never affects the tick
     // report or the /health job catalogue. Pending chunks (fresh AQI summaries,
     // persisted AI answers, version bumps) become vectors here, off the hot path.
+    // v1.0.0 fix: the drain starts BEFORE the job pass — a throwing job runner
+    // must never starve the vector store (caught live: an aqi-refresh upstream
+    // failure skipped the knowledge seed entirely).
     void ragTick().catch(() => undefined)
+    const report = await runDueJobs()
     return { ran: true, report }
   } catch (err) {
     return { ran: false, reason: err instanceof Error ? err.message : 'tick failed' }

@@ -191,7 +191,7 @@ export function memberEmbeddingText(m: {
   place?: string | null
 }): string {
   const parts = [
-    'Family member air-quality profile:',
+    'Family member air-quality profile',
     m.ageGroup ? `${m.ageGroup}` : null,
     m.conditions && m.conditions !== 'none' ? `health conditions: ${m.conditions}` : null,
     m.outdoorHours != null ? `about ${m.outdoorHours} hour(s) outdoors daily` : null,

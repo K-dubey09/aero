@@ -230,6 +230,63 @@ updates exactly when the underlying data does.
   through the database (`INSERT … ON CONFLICT … RETURNING`), plus the optional
   Upstash tier — deployment-wide enforcement across serverless instances.
 
+## 3a. Database schema and the update policy — everything the DB holds
+
+**Modules:** `src/lib/db/schema.ts` (idempotent DDL), plus the writers listed
+per table. Eleven tables; `ensureSchema()` creates/upgrades all of them on
+first use, in place, on every deployment (Turso and local file alike).
+
+| Table | What it holds | Who writes it, and when |
+| --- | --- | --- |
+| `User` | accounts: email, scrypt password hash, `sessionVersion` | register / password change / logout-bump ONLY (user mutations) |
+| `FamilyMember` | per-account roster; name, conditions, outdoor habits, member location label are AES-256-GCM ciphertext | family CRUD ONLY (user mutations) — each change also refreshes the owner's `family-note` RAG chunk |
+| `SavedLocation` | per-account saved places (label encrypted) | "save place" actions ONLY |
+| `TelegramChat` | bot chats: alerts on/off, threshold, home area, linked `userId` | bot activity (chat upsert) + explicit `/alerts`, `/threshold`, `/location`, `/link` commands |
+| `TelegramLink` | one-time link codes between a web account and a chat | "Connect Telegram" flow ONLY |
+| `DataCache` | the L3 KV plane: air snapshots (`data:aq:*`), compare grids (`data:cmp:*`), geocode (`data:geo:*`), CPCB per-city feeds (`cpcb:city:*` + `:neg` markers), rate-limit windows (`aero:rl:*`), agent memory, dedupe markers, job state mirrors | the three-tier engine on every refresh (hard refresh, scheduler aqi-refresh every 12 min, cron prefetch, SWR background revalidate) — **delta upserts only**: the hash-guarded statement touches a row solely when the payload actually changed |
+| `AiCache` | persisted AI output (chat first-turn answers, briefings, insights) with `degraded`/`model` metadata | writeAiEntry after a fresh generation; cache hits never write |
+| `RagChunk` | the vector store: kind (`knowledge`, `aqi-brief`, `briefing`, `insight`, `ai-answer`, `family-note`), scope (public place slug or `user:<uid>`), body, SHA-style bodyHash, base64 Float32 384-dim embedding, `embVersion` | triggered queueing (fresh-changed air snapshots, persisted AI answers, family mutations) + `ragTick` embedding (bounded batch per scheduler tick, re-embed on version bump, purge beyond caps) |
+| `Setting` | app settings: scheduler job state (`sched:job:*`), Telegram webhook secret/registration markers | the scheduler and webhook self-registration |
+| `PushSubscription` | per-device PWA web-push endpoints | subscription changes from the alerts menu |
+| `AlertLog` | alert audit trail (who was warned, when, why) | alert evaluation |
+
+**The air-data update policy (how the DB stays current with Meteo/CPCB):**
+
+1. The scheduler's `aqi-refresh` job runs every **12 minutes** (bounded by the
+   10–15 min freshness policy). It refreshes the hot keys: recently served
+   place snapshots, the monitored-city slice, member locations, and the
+   compare grid — each through `kvRefresh`: fetch Open-Meteo (CAMS) + CPCB
+   feed → compute → **delta-upsert into `DataCache` (DB FIRST) → overwrite
+   Redis → done**. Unchanged air costs zero DB writes; a real change fires the
+   RAG re-embed trigger.
+2. `vercel.json` cron `/api/cron/prefetch` (06:00 IST daily) warms every
+   monitored city + member locations through the same path, then the compare
+   grid, then AI briefing/verdict warm-ups.
+3. User reads are stale-while-revalidate: a stale copy answers instantly while
+   the same refresh path runs in the background via `after()`.
+4. **Hard Refresh** re-pulls the upstream immediately (rate-guarded to one
+   pull per place per 30 s) and lands the fresh snapshot in the same DB-first
+   order. Between two automatic cycles the gap never exceeds 15–20 minutes.
+
+**The RAG store policy (`RagChunk`, the "clustered vector DB"):**
+
+- Public kinds (`knowledge`, `aqi-brief`, `briefing`, `insight`) carry a
+  place/empty scope and are retrievable for any asker. The static `knowledge`
+  seed is 21 chunks covering every scenario family (scale bands, WHO limits,
+  masks and fit, PM2.5 physiology, indoor tips + cooking, daily rhythm +
+  night peak, ozone, sources, pregnancy, asthma action, children/school,
+  seniors, exercise planning, purifiers, winter episodes, monsoon/summer,
+  commutes, model-vs-monitor uncertainty).
+- Private kinds (`family-note` — and any persisted AI answer personalised
+  with family data) carry scope `user:<uid>` and are owner-filtered twice
+  (SQL + ranker). Family-note bodies are `de-identified embed text • AES-256-GCM
+  ciphertext-of-context`; the name never enters an embedding.
+- Volatile kinds age out after 10 days; the store caps at 2000 rows (oldest
+  purged); private clusters are exempt from both and live exactly as long as
+  their member rows.
+- `embVersion` bumps re-embed lazily: a model/dtype/framing change is a data
+  migration, never a silent mismatch.
+
 ## 4. Scheduler and the 15–20 minute cycle
 
 **Modules:** `src/lib/scheduler/{jobs,clock,tick,runners}.ts`,

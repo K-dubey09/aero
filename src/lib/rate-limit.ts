@@ -4,12 +4,13 @@
  * Tier 1 — in-memory sliding window (per instance, zero infrastructure):
  * stops a runaway client instantly and short-circuits the network tier.
  *
- * Tier 2 — Upstash Redis fixed window (opt-in): when UPSTASH_REDIS_REST_URL
- * + UPSTASH_REDIS_REST_TOKEN are set, the same budget is enforced globally
- * across every serverless instance (one INCR + one EXPIRE call per allowed
- * request — ~2 commands inside the free tier's daily allowance). Signed-in
- * users are keyed by their account id, guests by IP, so a shared office NAT
- * can't lock everyone out once someone signs in.
+ * Tier 2 — the SHARED fixed window, enforced deployment-wide. Since v1.0.0
+ * the FAST store runs first: Upstash Redis when configured (one INCR + one
+ * EXPIRE per allowed request — ~2 commands, ~1-2 ms, zero database load);
+ * the atomic Turso/libSQL window is the fallback shared tier when Redis is
+ * disabled or standing down. Signed-in users are keyed by their account id,
+ * guests by IP, so a shared office NAT can't lock everyone out once someone
+ * signs in.
  */
 
 import { redisPipeline } from './redis'
@@ -138,14 +139,20 @@ function sharedWindowStore(): SharedWindowStore | null {
 /* ------------------------------------------------------- global Redis tier */
 
 /** Shared SDK-free Upstash client — one implementation for the limiter AND
- *  the v4.9 data plane (src/lib/redis.ts). */
+ *  the data plane (src/lib/redis.ts). */
 
 /**
- * Full three-tier check: in-memory first (instant reject), then the
- * deployment-wide Turso/libSQL fixed window (atomic INSERT … ON CONFLICT …
- * RETURNING — counters are SHARED across every serverless instance), then
- * the opt-in Upstash window when configured. A store hiccup fails OPEN —
- * protection must never become an outage; the per-instance tier still guards.
+ * Three-tier shared-window check with a THROUGHPUT-AWARE order (v1.0.0):
+ *
+ *   tier 1  in-memory sliding window (per instance, instant)
+ *   tier 2  the SHARED window — Upstash Redis FIRST when configured (one
+ *           INCR+EXPIRE, ~1-2 ms, and it takes the per-request write load OFF
+ *           the database); the atomic database window is the fallback shared
+ *           tier when Redis is disabled or standing down after a failure
+ *   tier 3  — (unused; the DB tier only runs when Redis cannot)
+ *
+ * A store hiccup fails OPEN — protection must never become an outage; the
+ * per-instance tier still guards.
  */
 export async function rateLimitGlobal(subject: string, config: LimitConfig): Promise<RateLimitResult> {
   // tier 1 — this instance's sliding window
@@ -154,12 +161,36 @@ export async function rateLimitGlobal(subject: string, config: LimitConfig): Pro
 
   const windowIndex = Math.floor(Date.now() / config.windowMs)
   const windowEndMs = (windowIndex + 1) * config.windowMs
+  const sharedKey = `aero:rl:${subject}:${windowIndex}`
 
-  // tier 2 — shared database window (always on when the DB tier is installed)
+  // tier 2a — the FAST shared window: Upstash Redis when configured. One
+  // INCR + one EXPIRE per allowed request; every serverless instance shares
+  // the budget without a database round trip in the hot path.
+  const replies = await redisPipeline([
+    ['INCR', sharedKey],
+    ['EXPIRE', sharedKey, Math.ceil(config.windowMs / 1000)],
+  ])
+  if (replies) {
+    const count = Number(replies[0]?.result ?? 1)
+    const remaining = Math.max(0, config.limit - count)
+    if (count > config.limit) {
+      return {
+        ok: false,
+        limit: config.limit,
+        remaining: 0,
+        retryAfterSec: Math.max(1, Math.ceil((windowEndMs - Date.now()) / 1000)),
+      }
+    }
+    return { ok: true, limit: config.limit, remaining, retryAfterSec: 0 }
+  }
+
+  // tier 2b — shared database window (the fallback shared tier: always-on
+  // when the DB is installed, slower than Redis, so it only serves when the
+  // Redis tier is disabled or unreachable — never in the hot path)
   const store = sharedWindowStore()
   if (store) {
     try {
-      const res = await store.hit(`aero:rl:${subject}:${windowIndex}`, config.windowMs)
+      const res = await store.hit(sharedKey, config.windowMs)
       if (res) {
         const remaining = Math.max(0, config.limit - res.count)
         if (res.count > config.limit) {
@@ -173,28 +204,9 @@ export async function rateLimitGlobal(subject: string, config: LimitConfig): Pro
         return { ok: true, limit: config.limit, remaining, retryAfterSec: 0 }
       }
     } catch {
-      /* DB tier unavailable — fall through to the next tier */
+      /* DB tier unavailable — fall through to the per-instance verdict */
     }
   }
 
-  // tier 3 — opt-in Upstash global window
-  const redisKey = `aero:rl:${subject}:${windowIndex}`
-
-  const replies = await redisPipeline([
-    ['INCR', redisKey],
-    ['EXPIRE', redisKey, Math.ceil(config.windowMs / 1000)],
-  ])
-  if (!replies) return local // Redis unreachable — in-memory verdict stands
-
-  const count = Number(replies[0]?.result ?? 1)
-  const remaining = Math.max(0, config.limit - count)
-  if (count > config.limit) {
-    return {
-      ok: false,
-      limit: config.limit,
-      remaining: 0,
-      retryAfterSec: Math.max(1, Math.ceil((windowEndMs - Date.now()) / 1000)),
-    }
-  }
-  return { ok: true, limit: config.limit, remaining, retryAfterSec: 0 }
+  return local // no shared tier answered — the in-memory verdict stands
 }

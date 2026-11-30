@@ -23,8 +23,11 @@ import { CODE_ALPHABET } from './codes'
  *      makes preview deployments register their own webhook)
  *   3. VERCEL_PROJECT_PRODUCTION_URL / VERCEL_URL — injected by Vercel on
  *      every deployment automatically, so no manual env var is needed
- *   4. NEXT_PUBLIC_APP_URL — self-hosted override
- *   5. the production deployment (last-resort constant)
+ *   4. APP_URL — the operator-set deployment base (the same name the ops
+ *      fire-drill workflow uses; set in Vercel when auto-detection or the
+ *      preview default should be pinned to the production domain)
+ *   5. NEXT_PUBLIC_APP_URL — self-hosted override
+ *   6. the production deployment (last-resort constant)
  */
 export function appBaseUrl(originOverride?: string): string {
   const explicit = process.env.TELEGRAM_WEBHOOK_URL?.trim()
@@ -34,6 +37,7 @@ export function appBaseUrl(originOverride?: string): string {
   }
   const fromVercel = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
     process.env.VERCEL_URL?.trim() ||
+    process.env.APP_URL?.trim() ||
     process.env.NEXT_PUBLIC_APP_URL?.trim()
   if (fromVercel) {
     return (fromVercel.startsWith('http') ? fromVercel : `https://${fromVercel}`).replace(/\/+$/, '')

@@ -204,6 +204,16 @@ modules and named test suites — nothing is a demo-only stub:
 
 ## Release notes
 
+**Current release: v1.0.0 — the deployment base release.** Semver resets to a
+clean base for the production deployment (the 1.0.0.0 deploy target is
+published as 1.0.0); the engineering lineage v4.2 → v4.11.0 is preserved in
+[CHANGELOG.md](CHANGELOG.md). v1.0.0 finalises the canonical environment-key
+set (every key the code reads matches the deployment dashboard exactly,
+including `APP_URL` and `TELEGRAM_CHAT_ID`), runs the shared rate-limit
+window on Upstash Redis first (the database only answers when Redis is down),
+adds a retrieval decode cache, and grows the grounded knowledge store to 21
+scenario chunks.
+
 The full version history — the v4.6 audit hardening, the v4.5 quality
 system, the v4.4 SLM-first brain and the v4.3 on-device SLM + RAG releases —
 lives in [`CHANGELOG.md`](CHANGELOG.md).

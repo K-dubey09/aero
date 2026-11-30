@@ -53,3 +53,53 @@ test('subjectKey scopes by account id when signed in, else by IP', () => {
   assert.ok(guest.startsWith('chat:ip:9.9.9.9'))
   assert.notEqual(signed, guest)
 })
+
+/* ---------------------------------------------- shared-window order (v1.0.0) */
+
+test('the shared limiter prefers Redis when configured — the DB window is only the fallback', async () => {
+  const { rateLimitGlobal, setSharedWindowStore } = await import('../../src/lib/rate-limit')
+  const { __resetRedisForTests } = await import('../../src/lib/redis')
+  __resetRedisForTests()
+  process.env.UPSTASH_REDIS_REST_URL = 'https://redis-mock.test'
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token'
+  const calls: Array<{ url: string; body: unknown }> = []
+  let dbHits = 0
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (url: string | URL, init?: { body?: string }) => {
+    calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null })
+    return new Response(JSON.stringify([{ result: 1 }, { result: 1 }]), { status: 200 })
+  }) as typeof fetch
+  try {
+    setSharedWindowStore({ hit: async () => { dbHits += 1; return { count: 1 } } })
+    const res = await rateLimitGlobal(`order:${Math.random()}`, { limit: 5, windowMs: 60_000 })
+    assert.equal(res.ok, true)
+    assert.equal(calls.length, 1, 'one Redis pipeline call')
+    assert.ok(calls[0].url.includes('/pipeline'))
+    assert.equal(dbHits, 0, 'the DB window must NOT be hit when Redis answers')
+  } finally {
+    globalThis.fetch = originalFetch
+    delete process.env.UPSTASH_REDIS_REST_URL
+    delete process.env.UPSTASH_REDIS_REST_TOKEN
+    setSharedWindowStore(null as unknown as Parameters<typeof setSharedWindowStore>[0])
+  }
+})
+
+test('with Redis unreachable the shared DB window takes over (fail-soft order preserved)', async () => {
+  const { rateLimitGlobal, setSharedWindowStore } = await import('../../src/lib/rate-limit')
+  const { __resetRedisForTests } = await import('../../src/lib/redis')
+  __resetRedisForTests()
+  let dbHits = 0
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async () => {
+    return new Response('error', { status: 503 })
+  }) as typeof fetch
+  try {
+    setSharedWindowStore({ hit: async () => { dbHits += 1; return { count: 1 } } })
+    const res = await rateLimitGlobal(`fallback:${Math.random()}`, { limit: 5, windowMs: 60_000 })
+    assert.equal(res.ok, true)
+    assert.equal(dbHits, 1, 'the DB window answers when Redis fails')
+  } finally {
+    globalThis.fetch = originalFetch
+    setSharedWindowStore(null as unknown as Parameters<typeof setSharedWindowStore>[0])
+  }
+})

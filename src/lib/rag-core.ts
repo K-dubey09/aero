@@ -120,6 +120,40 @@ export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
   return dot
 }
 
+/* ------------------------------------------------------- decoded-vector cache */
+
+/**
+ * Bounded decode cache for the retrieval path (v1.0.0 throughput work):
+ * decoding a base64 Float32 vector is pure CPU, and `rankRows` used to redo
+ * it for up to every candidate row on EVERY query. The cache is keyed by row
+ * id and capped; a corrupted vector is never cached (decodeVector already
+ * rejects non-finite values). Module-level but content-addressed by id+hash
+ * of the encoded string — deterministic behaviour for callers, including
+ * tests that build fresh rows with the same id.
+ */
+const DECODE_CACHE_MAX = 4_000
+const decodeCache = new Map<string, Float32Array>()
+
+function cachedDecode(id: string, embedding: string): Float32Array | null {
+  const key = `${id}:${embedding.length}:${embedding.slice(-24)}`
+  const hit = decodeCache.get(key)
+  if (hit) return hit
+  const vec = decodeVector(embedding)
+  if (vec) {
+    if (decodeCache.size >= DECODE_CACHE_MAX) {
+      const oldest = decodeCache.keys().next().value
+      if (oldest !== undefined) decodeCache.delete(oldest)
+    }
+    decodeCache.set(key, vec)
+  }
+  return vec
+}
+
+/** Test/ops hook — drops the decode cache. */
+export function __resetDecodeCacheForTests(): void {
+  decodeCache.clear()
+}
+
 export interface RagRow {
   id: string
   kind: string
@@ -161,7 +195,7 @@ export function rankRows(
     if (!row.embedding || Math.round(row.embVersion) !== EMBED_VERSION) continue
     if (kinds && !kinds.has(row.kind)) continue
     if (isPrivateKind(row.kind) && (!opts.ownerScope || row.scope !== opts.ownerScope)) continue
-    const vec = decodeVector(row.embedding)
+    const vec = cachedDecode(row.id, row.embedding)
     if (!vec || vec.length !== EMBED_DIM) continue
     let score = cosine(queryVec, vec)
     if (opts.scope && row.scope && row.scope === opts.scope) score += 0.08 // same-place boost

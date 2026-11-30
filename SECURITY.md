@@ -111,6 +111,27 @@ the same gate process as any other change; no exception merges.
   environment variable must stay documented in `.env.example`, so cache-tier
   credentials can never become tribal knowledge.
 
+## Repository rules (standing policy)
+
+- **Single branch, full gate.** All work lands on `main`; branch protection
+  requires the seven-job CI gate (lint 0/0, typecheck, env parity, audits,
+  unit matrix + coverage floors, build + E2E + agent + load harnesses, real
+  SLM inference, accessibility, gitleaks) — no administrative merges except
+  the documented operator bypass.
+- **CODEOWNERS.** Every path is owned by the repository owner; accountability
+  is explicit and machine-readable.
+- **Dependabot** (npm + GitHub Actions, weekly, grouped) keeps the supply
+  chain patched; the Prisma trio is pinned exactly by policy and never
+  auto-bumped.
+- **Secret scanning over full history** (gitleaks in CI) — an accidental
+  token cannot land unnoticed.
+- **Env-var parity** (`scripts/verify-env.mjs`) — every runtime env var must
+  stay documented in `.env.example`; undocumented variables are how
+  deployments silently misconfigure storage or caches.
+- **No secrets in the repo, ever.** Real keys live only in the platform
+  dashboards; `.env*` files are git-ignored.
+- **Issue and PR templates** keep reports reproducible and diffs reviewable.
+
 ## Operational runbooks (v4.6)
 
 **Encryption-key rotation (zero downtime)**
