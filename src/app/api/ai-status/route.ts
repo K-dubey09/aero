@@ -3,6 +3,8 @@ import { aiProviderInfo, resolvedGeminiModel } from '@/lib/ai-provider'
 import { quotaStats } from '@/lib/ai-quota'
 import { cacheStats } from '@/lib/ai-cache'
 import { kvStats } from '@/lib/kv-cache'
+import { redisStatus } from '@/lib/redis'
+import { bindDataPlane } from '@/lib/data-store'
 import { localAiStatus } from '@/lib/local-ai'
 
 export const dynamic = 'force-dynamic'
@@ -14,7 +16,7 @@ export const dynamic = 'force-dynamic'
  *  - the on-device SLM tier state (model id, loaded?, queue depth)
  *  - whether Google's region block / a quota cooldown is currently active
  *  - how much traffic the governor has throttled vs served
- *  - backend cache state (memory tier + persistent SQLite tier)
+ *  - backend cache state (memory tier + shared Redis tier + persistent DB tier)
  */
 export async function GET() {
   const info = aiProviderInfo()
@@ -25,6 +27,10 @@ export async function GET() {
     // resolvedGeminiModel may consult the (cached) ListModels discovery
     model = (await resolvedGeminiModel()) || info.model
   }
+
+  // bind the data plane so the tier report reflects the REAL state even on
+  // a fresh instance where no air-data request has run yet
+  bindDataPlane()
 
   return NextResponse.json(
     {
@@ -39,7 +45,7 @@ export async function GET() {
         totalThrottled: quota.totalThrottled,
       },
       cache: cacheStats(),
-      dataCache: kvStats(),
+      dataCache: { ...kvStats(), redisConfig: redisStatus() },
       local: localAiStatus(),
       hints: {
         regionBlocked:

@@ -25,7 +25,7 @@ The checks themselves:
 
 | Check | What it proves |
 |---|---|
-| **Lint (0/0) + Typecheck + Audit** | `eslint . --max-warnings 0` (zero errors **and** zero warnings), `tsc --noEmit` (strict, incl. `noImplicitAny`), `npm audit --omit=dev --audit-level=high` (production deps) **and** `npm audit --audit-level=critical` (all deps incl. dev) |
+| **Lint (0/0) + Typecheck + Env parity + Audit** | `eslint . --max-warnings 0` (zero errors **and** zero warnings), `tsc --noEmit` (strict, incl. `noImplicitAny`), `npm run verify:env` (every runtime env var documented in `.env.example` — v4.9), `npm audit --omit=dev --audit-level=high` (production deps) **and** `npm audit --audit-level=critical` (all deps incl. dev) |
 | **Unit tests (Node 22)** | the full unit suite + a **c8 coverage floor** (65% lines / 70% branches / 70% functions) passes on Node 22 |
 | **Unit tests (Node 24)** | the same suite + coverage floor on Node 24 — no version-specific behaviour slips in |
 | **Build + E2E integrity harness** | the production (standalone) build compiles **and** the 46-check end-to-end harness boots that exact build (streaming chat, grounding gates, Telegram webhook, scheduler tick, digest gating, health) **and** the agent-loop harness walks real tool round-trips **and** a 25-user load smoke reports ZERO 5xx inside the RSS budget |
@@ -61,15 +61,17 @@ for pushes until it is green.
 |---|---|---|---|
 | 1 | Lint | `npm run lint -- --max-warnings 0` | 0 errors, 0 warnings |
 | 2 | Typecheck | `npx tsc --noEmit` | 0 errors |
-| 3 | Audit | `npm audit --omit=dev --audit-level=high` | 0 high/critical |
-| 4 | Unit tests | `npm test` (or `npm run coverage` for the c8 floor) | all pass (394 as of v4.8.0) |
-| 5 | Build | `npm run build` | standalone build + postbuild materialisation logs present |
-| 6 | E2E integrity | `node scripts/e2e-ai-check.mjs` | 46/46 checks |
-| 7 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS |
-| 8 | SLM smoke (network) | `npm run smoke:slm` | embedder + SLM load; grounded answer ships (real inference) |
-| 9 | Load smoke | `node scripts/load-test.mjs` | zero 5xx at 25 concurrent users, RSS inside the container budget |
-| 10 | Accessibility | `node scripts/a11y-check.mjs` | zero critical/serious axe violations across themes/viewports |
-| 11 | Hygiene | `git count-objects -vH` | pack < 10 MB, clean tree, no stray files |
+| 3 | Env parity | `npm run verify:env` | every runtime env var documented in `.env.example` (v4.9) |
+| 4 | Audit | `npm audit --omit=dev --audit-level=high` | 0 high/critical |
+| 5 | Unit tests | `npm test` (or `npm run coverage` for the c8 floor) | all pass (439 as of v4.9.0) |
+| 6 | Build | `npm run build` | standalone build + postbuild materialisation logs present |
+| 7 | E2E integrity | `node scripts/e2e-ai-check.mjs` | 46/46 checks |
+| 8 | E2E agent loop | `node scripts/e2e-agent-check.mjs` | PASS |
+| 9 | SLM smoke (network) | `npm run smoke:slm` | embedder + SLM load; grounded answer ships (real inference) |
+| 10 | Load smoke | `node scripts/load-test.mjs` | zero 5xx at 25 concurrent users, RSS inside the container budget |
+| 11 | Accessibility | `node scripts/a11y-check.mjs` | zero critical/serious axe violations across themes/viewports |
+| 12 | Data plane live (optional, v4.9) | `node scripts/mock-upstash.mjs` + `npm start` with `UPSTASH_REDIS_REST_URL` | `/api/ai-status` shows `redis: 'ok'`; `/__dump` holds `aero:cache:*` with TTL ≈ 900 s |
+| 13 | Hygiene | `git count-objects -vH` | pack < 10 MB, clean tree, no stray files |
 
 ## 4. Commit discipline
 

@@ -1,22 +1,31 @@
 /**
  * Backend data store — users are ALWAYS served from here.
  *
- * Every public read (air quality, city comparison, geocoding) goes through the
- * two-tier kv-cache:
+ * Every public read (air quality, city comparison, geocoding) goes through
+ * the three-tier kv-cache:
  *
- *   fresh   → answered from our memory / SQLite cache; upstream never touched
- *   stale   → answered instantly from cache while a background refresh runs
- *             (`after()` keeps the serverless function alive until it lands)
- *   cold    → the ONLY case that awaits Open-Meteo (first visitor for a place)
+ *   L1 memory   fresh   → answered from this instance, instantly
+ *   L2 Redis    fresh   → answered from the shared pre-calculated tier
+ *                         (written by ANY instance; survives cold starts)
+ *   L3 Turso    fresh   → answered from the database, promoted back up
+ *   stale anywhere      → answered instantly from cache while a background
+ *                         refresh runs (`after()` keeps the serverless
+ *                         function alive until it lands)
+ *   cold                → the ONLY case that awaits the upstream; the result
+ *                         is then calculated once and written into all three
+ *                         tiers (delta: the database row is only touched when
+ *                         the payload actually changed)
  *
  * The result: request traffic can never exhaust upstream API budgets — one
  * fetch per place per refresh period, regardless of how many users ask.
  */
 import { db, ensureSchema } from './db'
-import { bindKvStore, kvServe, kvRefresh, type KvStore } from './kv-cache'
+import { bindKvStore, bindRedisStore, kvServe, kvRefresh, type KvStore, type RemoteKvStore } from './kv-cache'
 import { buildAirQuality, buildCompare, buildGeocode, resolveLocation } from './air-data-core'
 import type { CompareRow, GeoResult } from './air-data-core'
 import { queueAqiBriefFromCache } from './rag'
+import { dataCacheHash, deltaUpsertDataCache } from './data-delta'
+import { redisGet as redisCmdGet, redisSet as redisCmdSet } from './redis'
 
 /* --------------------------------------------------------- SQLite adapter */
 
@@ -35,23 +44,53 @@ const prismaStore: KvStore = {
     const env = JSON.parse(value) as { v: unknown; at: number }
     const payload = JSON.stringify(env.v)
     const updatedAt = new Date(Number.isFinite(env.at) ? env.at : Date.now()).toISOString()
-    await db.dataCache.upsert({
-      where: { key },
-      create: { key, payload, updatedAt },
-      update: { payload, updatedAt },
-    })
-    // "new AQI data entered" trigger: every fresh snapshot that lands in the
-    // backend DB feeds the RAG store (fire-and-forget; the body hash dedupes
-    // unchanged numbers, so this embeds only when the air actually moved)
-    queueAqiBriefFromCache(key, env.v)
+    // DELTA WRITE: the atomic, hash-guarded upsert touches the row only when
+    // the payload actually changed — identical snapshots cost zero DB writes.
+    // "new AQI data entered" trigger: only a REAL change feeds the RAG store
+    // (fire-and-forget), so the SLM/NLP corpus updates exactly when the air moved.
+    let changed = true
+    try {
+      const res = await deltaUpsertDataCache(db, key, payload, updatedAt, dataCacheHash(payload))
+      changed = res.changed
+    } catch {
+      // legacy database without the hash column (pre-v4.9) — the plain
+      // upsert keeps the write path alive until ensureSchema upgrades it
+      await db.dataCache.upsert({
+        where: { key },
+        create: { key, payload, updatedAt },
+        update: { payload, updatedAt },
+      })
+    }
+    if (changed) queueAqiBriefFromCache(key, env.v)
+  },
+}
+
+/* ---------------------------------------------------------- Redis adapter */
+
+/** L2 namespace — keeps cache keys disjoint from aero:rl:* and aero:u:* */
+const REDIS_PREFIX = 'aero:cache:'
+
+const redisStore: RemoteKvStore = {
+  async get(key) {
+    return redisCmdGet(REDIS_PREFIX + key)
+  },
+  async put(key, value, ttlSec) {
+    await redisCmdSet(REDIS_PREFIX + key, value, ttlSec)
   },
 }
 
 let bound = false
-function bindOnce(): void {
+/**
+ * Idempotent data-plane binding — wires the L3 (database) and L2 (Redis)
+ * stores into the kv-cache engine. Called automatically on every read path;
+ * diagnostics surfaces (ai-status) may also call it to report the REAL tier
+ * state before any data request has run.
+ */
+export function bindDataPlane(): void {
   if (!bound) {
     bound = true
     bindKvStore(prismaStore)
+    bindRedisStore(redisStore)
   }
 }
 
@@ -65,6 +104,15 @@ const TTL_GEO = 24 * 60 * 60 * 1000
 const STALE_AIR = 6 * 60 * 60 * 1000
 const STALE_COMPARE = 6 * 60 * 60 * 1000
 const STALE_GEO = 7 * 24 * 60 * 60 * 1000
+/**
+ * Redis RETENTION windows (the freshness decision still comes from the
+ * envelope's `at`). AQI / rank / prediction data: 10-15 minutes per the
+ * freshness policy — 900 s covers the 10-min fresh window plus the first
+ * minutes of stale-serve. Geocode results barely move: 24 h.
+ */
+const REDIS_TTL_AIR_SEC = 15 * 60
+const REDIS_TTL_COMPARE_SEC = 15 * 60
+const REDIS_TTL_GEO_SEC = 24 * 60 * 60
 
 export type AfterFn = (fn: () => Promise<unknown> | void) => void
 
@@ -112,11 +160,12 @@ export async function getAirQuality(
   after?: AfterFn,
   opts: { hard?: boolean; refresh?: boolean } = {},
 ): Promise<AirQualityRead> {
-  bindOnce()
+  bindDataPlane()
   const { key } = airKeyFromParams(params)
   const serveOpts = {
     ttlMs: TTL_AIR,
     staleMs: STALE_AIR,
+    redisTtlSec: REDIS_TTL_AIR_SEC,
     fetcher: () => buildAirQuality(params),
     schedule: after,
   }
@@ -129,6 +178,9 @@ export async function getAirQuality(
       return { value: value, revalidating: meta.revalidating, state: meta.state, updatedAt: meta.updatedAt }
     }
     lastHardRefresh.set(key, Date.now())
+    // the ONLY awaited upstream path: fetch → calculate → write Redis + DB
+    // (delta) → answer. The frontend's Hard Refresh button re-asks OUR
+    // backend, never the upstream directly.
     const value = await kvRefresh(key, serveOpts) // fetch → store in DB → answer
     return { value: value, revalidating: false, state: 'compute', updatedAt: Date.now() }
   }
@@ -153,11 +205,12 @@ export async function getCompare(
   idsParam: string | null,
   after?: AfterFn,
 ): Promise<{ value: CompareRow[]; revalidating: boolean; state: 'hit' | 'compute' | 'stale'; updatedAt: number }> {
-  bindOnce()
+  bindDataPlane()
   const ids = idsParam ? idsParam.split(',').filter(Boolean).sort().join(',') : 'all'
   const { value, meta } = await kvServe(`data:cmp:${ids}`, {
     ttlMs: TTL_COMPARE,
     staleMs: STALE_COMPARE,
+    redisTtlSec: REDIS_TTL_COMPARE_SEC,
     fetcher: () => buildCompare(idsParam),
     schedule: after,
   })
@@ -168,11 +221,12 @@ export async function getGeocode(
   q: string,
   after?: AfterFn,
 ): Promise<{ value: { results: GeoResult[] }; revalidating: boolean; state: 'hit' | 'compute' | 'stale'; updatedAt: number }> {
-  bindOnce()
+  bindDataPlane()
   const query = q.trim().slice(0, 80).toLowerCase()
   const { value, meta } = await kvServe(`data:geo:${query}`, {
     ttlMs: TTL_GEO,
     staleMs: STALE_GEO,
+    redisTtlSec: REDIS_TTL_GEO_SEC,
     fetcher: () => buildGeocode(q),
     schedule: after,
   })
@@ -187,7 +241,7 @@ export async function getGeocode(
  * runs; unknown prefixes are ignored. Returns true when a refresh ran.
  */
 export async function refreshKey(key: string): Promise<boolean> {
-  bindOnce()
+  bindDataPlane()
 
   if (key.startsWith('data:aq:')) {
     const [latS, lonS] = key.slice('data:aq:'.length).split(',')
@@ -195,7 +249,12 @@ export async function refreshKey(key: string): Promise<boolean> {
     const lon = Number(lonS)
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false
     const params = new URLSearchParams({ lat: String(lat), lon: String(lon) })
-    await kvRefresh(key, { ttlMs: TTL_AIR, staleMs: STALE_AIR, fetcher: () => buildAirQuality(params) })
+    await kvRefresh(key, {
+      ttlMs: TTL_AIR,
+      staleMs: STALE_AIR,
+      redisTtlSec: REDIS_TTL_AIR_SEC,
+      fetcher: () => buildAirQuality(params),
+    })
     return true
   }
 
@@ -204,6 +263,7 @@ export async function refreshKey(key: string): Promise<boolean> {
     await kvRefresh(key, {
       ttlMs: TTL_COMPARE,
       staleMs: STALE_COMPARE,
+      redisTtlSec: REDIS_TTL_COMPARE_SEC,
       fetcher: () => buildCompare(ids === 'all' ? null : ids),
     })
     return true
@@ -211,7 +271,12 @@ export async function refreshKey(key: string): Promise<boolean> {
 
   if (key.startsWith('data:geo:')) {
     const q = key.slice('data:geo:'.length)
-    await kvRefresh(key, { ttlMs: TTL_GEO, staleMs: STALE_GEO, fetcher: () => buildGeocode(q) })
+    await kvRefresh(key, {
+      ttlMs: TTL_GEO,
+      staleMs: STALE_GEO,
+      redisTtlSec: REDIS_TTL_GEO_SEC,
+      fetcher: () => buildGeocode(q),
+    })
     return true
   }
 

@@ -9,6 +9,75 @@ Dates are the commit dates in this repository (all development happened in
 the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
 challenge).
 
+## [4.9.0] — 2026-11-30
+
+### The data plane: pre-calculated snapshots in Upstash Redis + Turso, with delta writes
+
+The refresh path used to depend on which instance answered: process memory
+died with every serverless cold start, so a fresh lambda re-fetched Open-Meteo
+and re-ran the whole station-first calculation before its first reply. v4.9
+turns the backend cache into a deliberate **three-tier data plane** — data is
+calculated once, then served pre-calculated everywhere:
+
+- **New shared L2 tier — Upstash Redis** (`src/lib/redis.ts`, SDK-free REST
+  client): every freshly calculated snapshot (dashboard air quality, the
+  compare/rank grid, forecasts) is written to Redis the instant it is
+  computed, so **any** instance — and every cold start — reads the finished
+  answer in ~1–2 ms. Retention: **10–15 minutes** for AQI / rank / prediction
+  keys (900 s), 24 h for geocode, **24 h for user data**. The same two
+  env vars (`UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`) already
+  documented for the rate limiter enable it; unset, the deployment runs
+  exactly as before (the tier is optional and fail-soft).
+- **Three-tier read path with upward promotion** (`src/lib/kv-cache.ts`):
+  L1 memory → L2 Redis → L3 Turso → (cold, single-flight) upstream. A Redis
+  hit promotes into L1; a database hit promotes into BOTH — one instance's
+  work warms every other instance.
+- **Delta database writes** (`src/lib/data-delta.ts`): each `DataCache` row
+  now carries the SHA-256 of its payload; the write is ONE atomic statement
+  (`INSERT … ON CONFLICT DO UPDATE … WHERE hash differs RETURNING`) that
+  touches the row **only when the data actually changed**. Identical
+  snapshots cost zero database writes — and the RAG re-embed trigger now
+  follows real change, so the SLM/NLP corpus updates exactly when the air
+  moves (legacy rows with a NULL hash upgrade on their next real write).
+- **Hard Refresh writes all tiers**: the awaited upstream fetch lands its
+  result in Redis AND the database before answering; the dashboard "Hard
+  Refresh" button and the cron/refresher paths share the same write-down.
+- **User data gets a stricter contract** (`src/lib/user-cache.ts`, wired into
+  `/api/family`, `/api/locations` and the agent settings): the **database is
+  the source of truth** — reads and page loads never write user data; a user
+  mutation writes DB **and Redis together**; a hard refresh (`?refresh=hard`)
+  re-reads the database even while the Redis copy still has TTL left, then
+  repopulates it. Only **AES-256-GCM ciphertext** rows ever enter the shared
+  cache — decryption happens per request at serve time, preserving the
+  at-rest encryption guarantee.
+- **Failure semantics, verified live**: Redis key lost → Turso answers and
+  Redis repopulates; Redis unreachable → fail-soft onto memory + Turso (zero
+  downtime, warn-once) with a **60 s recovery cooldown** so long-running
+  containers re-attach automatically when Redis comes back; tier state is
+  reported truthfully by `/api/ai-status` (`dataCache.redis` + `redisConfig`).
+- **Verified end to end** with a new bundled mock Upstash REST server
+  (`scripts/mock-upstash.mjs`): cold fetch → all three tiers populated (TTL
+  900 s observed) → warm reads ~10 ms → Redis flushed → fresh instance serves
+  from Turso (0.10 s) and repopulates Redis → Redis killed → reads keep
+  working, status flips to broken → Redis returns → tier heals. User-data
+  write-through/hard-refresh/invalidation verified through the real auth flow
+  (ciphertext-only confirmed in the cache).
+- **11 new unit tests** lock the matrix: the Redis client (disable/fail-soft/
+  recovery/status), three-tier promotion + write-down, user-cache policy
+  (Redis hit / DB miss / hard bypass / write-through / invalidation /
+  corrupted payload), and the delta upsert (identical-payload skip, change
+  detection, legacy NULL-hash upgrade).
+
+### CI hardening
+
+- **Environment-variable parity gate** (`scripts/verify-env.mjs`, wired into
+  the `quality` job as `npm run verify:env`): every `process.env.*` referenced
+  by runtime code must be documented in `.env.example` (or be a documented
+  platform injection) — 62 variables now audited; undocumented drift can no
+  longer merge. `.env.example` gained the missing alias documentation
+  (`GOOGLE_API_KEY`, `OPENAI_*`, `NEXTAUTH_SECRET`, `NEXT_PUBLIC_APP_URL`,
+  `TELEGRAM_DRY_RUN`, `AERO_EMBED_MODEL`).
+
 ## [4.8.2] — 2026-11-30
 
 ### Live-verified fix: the compare card can no longer print a false rank while the snapshot loads

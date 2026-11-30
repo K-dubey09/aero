@@ -105,6 +105,53 @@ reading displayed against a stale list position — "#30 of 67 — 314" while
 #1 read 288); v4.8.0 locked the remaining surface end to end. The full
 post-mortems live in [`CHANGELOG.md`](CHANGELOG.md).
 
+## The data plane — pre-calculated, three-tier (v4.9)
+
+A refresh should never make you wait on a government API. Since v4.9 the
+backend keeps its data **pre-calculated in three tiers**, read top-down on
+every request:
+
+| Tier | Store | Retention | Answers in |
+|---|---|---|---|
+| **L1** | process memory (per instance) | bounded hot set | ~0 ms |
+| **L2** | **Upstash Redis** (`aero:cache:*`, shared by every instance) | **AQI · rank · prediction: 10–15 min** · geocode: 24 h | ~1–2 ms |
+| **L3** | Turso (Prisma `DataCache`) — permanent source of truth | until refreshed | ~10–100 ms |
+| upstream | CPCB feed + Open-Meteo CAMS | — | only on a cold miss, TTL expiry or Hard Refresh |
+
+- **Pre-calculated, not re-fetched.** The moment any instance fetches +
+  calculates a snapshot it writes it down into ALL tiers, so every other
+  instance — and every serverless cold start — serves the finished answer
+  instead of re-fetching Open-Meteo at request time.
+- **Delta database writes.** Every `DataCache` row stores the SHA-256 of its
+  payload; the upsert is one atomic statement (`ON CONFLICT … WHERE hash
+  differs`) that touches the row ONLY when the data actually changed —
+  identical snapshots cost zero database writes (verified live: a Hard
+  Refresh with unchanged data leaves `updatedAt` byte-identical).
+- **Redis vanished? Turso answers.** If a Redis key expires or the whole tier
+  disappears, L3 serves and repopulates Redis automatically; if Redis is
+  unreachable entirely, the deployment fails soft onto L1+L3 (zero downtime)
+  and the tier self-heals after a 60 s cooldown on persistent hosts. The live
+  tier state is reported by `/api/ai-status` (`dataCache.redis`).
+- **User data plays a different, stricter game** (`src/lib/user-cache.ts`):
+  the DATABASE is the source of truth. Reads are cached under a **long 24 h
+  TTL** (family, saved places, agent settings); a user mutation is written to
+  DB **and Redis together**; a hard refresh re-reads the database even while
+  the cached copy still has TTL left. Reads and page loads NEVER write user
+  data. Only ciphertext ever enters the shared cache — decryption happens at
+  serve time.
+- **The RAG corpus updates exactly when the air moves.** Because unchanged
+  payloads skip the database write, the triggered embedding pipeline
+  (`rag.ts`) re-embeds only real changes — the on-device SLM and NLP answers
+  keep citing the freshest stored numbers, never stale ones.
+
+Verify the whole matrix yourself with the bundled mock Redis REST server:
+
+```bash
+node scripts/mock-upstash.mjs                    # local Upstash REST stand-in
+UPSTASH_REDIS_REST_URL=http://127.0.0.1:9375 \
+UPSTASH_REDIS_REST_TOKEN=local npm start         # then watch /api/ai-status
+```
+
 ## Requirement traceability — Challenge 6, item by item
 
 Every requirement of the *Urban Air Quality Assistant* brief maps to named
@@ -294,7 +341,8 @@ Next.js 16 (App Router, single deployment — UI + API + scheduler)
 │                                 ← secret-gated scheduler: refresh, alerts, digest
 ├─ /health                        ← liveness: DB target, IST clock, AI provider
 ├─ src/lib: aqi.ts (pure CPCB engine) · air-data/ (snapshot·compare·geocode)
-│            data-store.ts + kv-cache.ts (two-tier cache, one read path)
+│            data-store.ts + kv-cache.ts + redis.ts + user-cache.ts + data-delta.ts
+│              (three-tier data plane: memory → Upstash Redis → Turso, delta writes)
 │            agent/ (tool loop) · nlp/ (30+ intents + tool bridge)
 │            ai/ (provider routing) · local-ai/ + local-brain.ts (on-device SLM)
 │            rag.ts (triggered embeddings) · user-settings.ts (control-plane KV)
@@ -302,9 +350,10 @@ Next.js 16 (App Router, single deployment — UI + API + scheduler)
 └─ Prisma + @prisma/adapter-libsql ← hosted Turso (libSQL), Mumbai
 ```
 
-Data flow: **CPCB feed + Open-Meteo CAMS → CPCB engine → Turso-backed cache →
-API → UI/bot**. The scheduler refreshes stored data every 12 minutes
-(staggered, single-flight) so page loads never wait on upstreams.
+Data flow: **CPCB feed + Open-Meteo CAMS → CPCB engine → memory · Upstash
+Redis (TTL 10–15 min) · Turso → API → UI/bot**. Freshly calculated snapshots
+land in all three tiers at once; the scheduler refreshes stored data every 12
+minutes (staggered, single-flight) so page loads never wait on upstreams.
 
 ## Production performance — measured on the live deployment
 
@@ -370,6 +419,8 @@ Optional services read from `.env.local` (git-ignored — see
 cp .env.example .env.local
 # GEMINI_API_KEY              → AI features (auto-negotiates the best Flash model)
 # TURSO_DATABASE_URL / …TOKEN → persistent database (Turso integration names)
+# UPSTASH_REDIS_REST_URL / …TOKEN → shared pre-calculated cache tier (optional —
+#                               the same vars power the deployment-wide rate limits)
 # TELEGRAM_BOT_TOKEN          → the AERO bot (TELEGRAM_DRY_RUN=1 logs sends locally)
 # TELEGRAM_WEBHOOK_SECRET, CRON_SECRET, AUTH_SECRET → production hardening
 ```
@@ -461,28 +512,31 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **394 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **439 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
   local SLM prompt/validation/grounding gates, the RAG core (dimension/finiteness
   validation, ranking, purge, dedupe), the scheduler cooldowns, quota
-  classification, cache behaviour, crypto round-trips (incl. key rotation and
-  the fail-closed secret guard) and the theme's WCAG contrast ratios. CI also
-  enforces a **c8 coverage floor** (65% lines / 70% branches / 70% functions).
+  classification, cache behaviour (including the v4.9 three-tier data plane:
+  Redis promotion/recovery/fail-soft, delta writes, user-cache hard-refresh
+  semantics), crypto round-trips (incl. key rotation and the fail-closed
+  secret guard) and the theme's WCAG contrast ratios. CI also enforces a
+  **c8 coverage floor** (65% lines / 70% branches / 70% functions).
 - **`npm run e2e`** — a 46-check harness that boots the standalone server with
   a mock Gemini API and walks the whole stack: streaming chat, bot webhook,
   scheduler tick, digest gating, health, cooldown idempotence.
 - **GitHub Actions** runs seven blocking jobs on every push — lint 0/0 +
-  strict typecheck + dependency audits (prod high+, all-deps critical), unit
-  tests + coverage floor on Node 22 AND 24, production build + the E2E
-  integrity harness + the agent-loop harness + a zero-5xx load smoke, a REAL
-  on-device SLM inference (not a mock), an axe-core WCAG audit of the rendered
-  DOM (light/dark × mobile/desktop) with keyboard checks, and gitleaks secret
-  scanning over the full history. `main` is branch-protected: nothing merges
-  (or deploys) until all seven are green, for anyone — see
-  [`PROCESS.md`](PROCESS.md). PRs additionally assert `/api/ai-status` on the
-  Vercel preview deployment (and require it to be genuinely `live:true`)
-  before merge. Dependabot sends grouped weekly npm + Actions updates. See
-  [`.github/workflows/`](.github/workflows/).
+  strict typecheck + **environment-variable parity** (every runtime env var
+  documented in `.env.example`, enforced since v4.9) + dependency audits
+  (prod high+, all-deps critical), unit tests + coverage floor on Node 22 AND
+  24, production build + the E2E integrity harness + the agent-loop harness +
+  a zero-5xx load smoke, a REAL on-device SLM inference (not a mock), an
+  axe-core WCAG audit of the rendered DOM (light/dark × mobile/desktop) with
+  keyboard checks, and gitleaks secret scanning over the full history.
+  `main` is branch-protected: nothing merges (or deploys) until all seven are
+  green, for anyone — see [`PROCESS.md`](PROCESS.md). PRs additionally assert
+  `/api/ai-status` on the Vercel preview deployment (and require it to be
+  genuinely `live:true`) before merge. Dependabot sends grouped weekly npm +
+  Actions updates. See [`.github/workflows/`](.github/workflows/).
 
 ## Documentation
 
@@ -492,6 +546,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 | [`PROCESS.md`](PROCESS.md) | The operating manual: branch protection, the working cycle, every gate, versioning, deployment, submission checklist |
 | [`SECURITY.md`](SECURITY.md) | Security policy and the implemented protections, layer by layer |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | The code contract: repository rules, quality gates, standards, module hierarchy |
+| [`RESTART_CONTEXT.md`](RESTART_CONTEXT.md) | The full project context: state, architecture decisions, how to verify everything after picking this repo up cold |
 | [`docs/agent.md`](docs/agent.md) | The agent architecture: control plane, tool executors, NLP bridge |
 | [`docs/deployment.md`](docs/deployment.md) | Vercel + Turso + Telegram + cron, step by step |
 | [`docs/telegram-bot.md`](docs/telegram-bot.md) | AERO's commands, control plane, linking flow, security model |

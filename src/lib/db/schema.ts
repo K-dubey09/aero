@@ -99,9 +99,18 @@ export function ensureSchema(): Promise<void> {
         `CREATE TABLE IF NOT EXISTS "DataCache" (
            "key"       TEXT     NOT NULL PRIMARY KEY,
            "payload"   TEXT     NOT NULL,
-           "updatedAt" TEXT     NOT NULL
+           "updatedAt" TEXT     NOT NULL,
+           "hash"      TEXT
          )`,
       )
+      // v4.9 delta writes: existing databases upgrade in place — the hash
+      // column powers the hash-guarded upsert (identical payloads no longer
+      // rewrite the row). Failure is expected when the column already exists.
+      try {
+        await db.$executeRawUnsafe(`ALTER TABLE "DataCache" ADD COLUMN "hash" TEXT`)
+      } catch {
+        /* column already exists — expected on upgraded databases */
+      }
       await db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "AiCache" (
            "key"       TEXT     NOT NULL PRIMARY KEY,
@@ -223,7 +232,7 @@ export function ensureSchema(): Promise<void> {
           await db.$executeRawUnsafe(`DROP TABLE "${table}"`)
           await db.$executeRawUnsafe(
             table === 'DataCache'
-              ? `CREATE TABLE "DataCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" TEXT NOT NULL)`
+              ? `CREATE TABLE "DataCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" TEXT NOT NULL, "hash" TEXT)`
               : table === 'AiCache'
                 ? `CREATE TABLE "AiCache" ("key" TEXT NOT NULL PRIMARY KEY, "payload" TEXT NOT NULL, "updatedAt" TEXT NOT NULL)`
                 : table === 'PushSubscription'

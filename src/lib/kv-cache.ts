@@ -1,23 +1,31 @@
 /**
- * Two-tier backend cache — the heart of the "serve from our database, never
+ * Three-tier backend cache — the heart of the "serve pre-calculated data, never
  * hammer the upstream" architecture.
  *
  *   L1  process memory        — instant, per instance, for hot reads
- *   L2  SQLite "DataCache"    — survives cold starts / new instances, shared
+ *   L2  Upstash Redis         — deployment-wide, pre-calculated, TTL'd
+ *                               (v4.9: survives cold starts, shared across
+ *                               every serverless instance, optional)
+ *   L3  SQLite "DataCache"    — permanent source of truth for cached data
  *
  * Behaviour on every read:
- *   fresh (L1 or L2)  → served immediately; upstream is never touched
+ *   fresh (L1/L2/L3)  → served immediately; upstream is never touched
  *   stale             → served immediately from cache AND a background
  *                       refresh is scheduled (stale-while-revalidate), so the
  *                       user never waits on Open-Meteo after the first hit
  *   cold miss         → the only case that awaits the upstream fetcher
  *
- * All failures are fail-soft: a dead SQLite still leaves L1 working, a dead
- * upstream still serves the stale copy. Nothing here ever throws to the
- * caller except the cold fetcher itself.
+ * Promotion is upward: an L2/L3 hit is copied into the tiers above it, so one
+ * instance's fetch warms every other instance's next read. Every write goes
+ * DOWN into all available tiers (memory → Redis → database), so a hard
+ * refresh or background refresh lands everywhere at once.
  *
- * Pure helpers are exported for unit tests; the DB is swappable so tests run
- * against an in-memory map.
+ * All failures are fail-soft: a dead Redis or SQLite still leaves L1 working,
+ * a dead upstream still serves the stale copy. Nothing here ever throws to
+ * the caller except the cold fetcher itself.
+ *
+ * Pure helpers are exported for unit tests; the DB and Redis stores are
+ * swappable so tests run against in-memory maps.
  */
 
 /* ------------------------------------------------------------ pure helpers */
@@ -45,6 +53,18 @@ export function isValidEnvelope<T>(env: unknown): env is { v: T; at: number } {
 export interface KvStore {
   get(key: string): Promise<string | null>
   put(key: string, value: string): Promise<void>
+}
+
+/**
+ * The shared Redis tier port — string envelopes exactly like KvStore plus a
+ * per-key TTL (Redis expires the entry itself; the freshness decision still
+ * comes from the envelope's `at` timestamp, so TTLs here are retention
+ * windows, not correctness boundaries). Injected by the data layer so this
+ * module stays free of network/Redis imports.
+ */
+export interface RemoteKvStore {
+  get(key: string): Promise<string | null>
+  put(key: string, value: string, ttlSec: number): Promise<void>
 }
 
 /** In-process JSON string cache (mirrors the L2 interface). */
@@ -88,6 +108,9 @@ interface ServeOpts<T> {
   ttlMs: number
   /** how long a stale copy may still be served while revalidating (default 6 h) */
   staleMs?: number
+  /** Redis retention window for this key (default: ttlMs + 5 min buffer) —
+   *  the air plane passes 900 s so AQI/rank/prediction data lives 10-15 min */
+  redisTtlSec?: number
   fetcher: () => Promise<T>
   /** run a callback after the response is sent (e.g. next/server `after`) */
   schedule?: (fn: () => Promise<unknown> | void) => void
@@ -101,10 +124,69 @@ const MAX_HOT_KEYS = 120
 
 let l2: KvStore | null | 'broken' = null
 let l2Warned = false
+let redis: RemoteKvStore | null = null
+let redisWarned = false
+/**
+ * Broken-state bookkeeping with TIME-BASED RECOVERY: a Redis blip must never
+ * become a permanent downgrade on long-running containers (Render/Docker).
+ * After a failure the tier stands down for REDIS_RECOVERY_MS, then the very
+ * next read/write silently retries it — serverless instances recycle into a
+ * fresh process anyway, so this only ever matters to persistent hosts.
+ */
+let redisBroken = false
+let redisBrokenAt = 0
+let redisRecoveryMs = 60_000
 
 /** Injected by the data layer (keeps this module free of Prisma imports). */
 export function bindKvStore(store: KvStore | null): void {
   l2 = store ?? 'broken'
+}
+
+/** Injected by the data layer — the shared Upstash tier (null = disabled). */
+export function bindRedisStore(store: RemoteKvStore | null): void {
+  redis = store
+  redisBroken = false
+  redisBrokenAt = 0
+}
+
+function redisUsable(): boolean {
+  if (redis === null) return false
+  if (!redisBroken) return true
+  if (Date.now() - redisBrokenAt > redisRecoveryMs) {
+    redisBroken = false // cooldown elapsed — give the tier another chance
+    return true
+  }
+  return false
+}
+
+function markRedisBroken(err: unknown, warn: boolean): void {
+  redisBroken = true
+  redisBrokenAt = Date.now()
+  if (warn && !redisWarned) {
+    redisWarned = true
+    console.warn('[kv-cache] redis tier unavailable:', err instanceof Error ? err.message : err)
+  } else if (!warn) {
+    console.warn('[kv-cache] redis tier write failed:', err instanceof Error ? err.message : err)
+  }
+}
+
+async function redisGet(key: string): Promise<string | null> {
+  if (!redisUsable() || redis === null) return null
+  try {
+    return await redis.get(key)
+  } catch (err) {
+    markRedisBroken(err, true)
+    return null
+  }
+}
+
+async function redisPut(key: string, value: string, ttlSec: number): Promise<void> {
+  if (!redisUsable() || redis === null) return
+  try {
+    await redis.put(key, value, ttlSec)
+  } catch (err) {
+    markRedisBroken(err, false)
+  }
 }
 
 async function dbGet(key: string): Promise<string | null> {
@@ -144,13 +226,24 @@ export function hotKeyList(): string[] {
   return [...hotKeys.entries()].sort((a, b) => a[1] - b[1]).map(([k]) => k)
 }
 
-/** Test/ops hook — clears L1, hot keys, inflight tracking and the L2 binding. */
+/** Test/ops hook — clears L1, hot keys, inflight tracking and the L2/L3 bindings. */
 export function __resetKvCache(): void {
   memory.clear()
   hotKeys.clear()
   inflight.clear()
   if (l2 !== 'broken') l2 = null
   l2Warned = false
+  redis = null
+  redisWarned = false
+  redisBroken = false
+  redisBrokenAt = 0
+}
+
+/** Test hook — overrides the Redis recovery cooldown; returns the old value. */
+export function __setRedisRecoveryForTests(ms: number): number {
+  const prev = redisRecoveryMs
+  redisRecoveryMs = ms
+  return prev
 }
 
 /* ----------------------------------------------------------------- public */
@@ -170,6 +263,7 @@ export async function kvServe<T>(
 ): Promise<{ value: T; meta: KvServeState }> {
   noteHotKey(key)
   const staleMs = opts.staleMs ?? 6 * 60 * 60_000
+  const redisTtlSec = opts.redisTtlSec ?? Math.max(60, Math.round(opts.ttlMs / 1000) + 300)
 
   // L1
   const l1raw = await memory.get(key)
@@ -180,13 +274,36 @@ export async function kvServe<T>(
     }
   }
 
-  // L2
+  // L2 — the shared Redis tier: one instance's fetch pre-warms every other
+  // instance and every cold start. A fresh hit is promoted to L1; a stale
+  // hit still answers instantly while the refresh runs.
+  const redisRaw = await redisGet(key)
+  if (redisRaw) {
+    const env = safeParse(redisRaw)
+    if (env && isStaleUsable(env.at, staleMs, now)) {
+      void memory.put(key, redisRaw)
+      const fresh = isFresh(env.at, opts.ttlMs, now)
+      let revalidating = false
+      if (!fresh) {
+        revalidating = true
+        scheduleRefresh(key, opts, env.at)
+      }
+      return {
+        value: env.v as T,
+        meta: { state: fresh ? 'hit' : 'stale', revalidating, updatedAt: env.at },
+      }
+    }
+  }
+
+  // L3 — permanent tier; a hit is promoted into Redis and memory so the
+  // next read (here or on any instance) never waits on the database again
   const l2raw = await dbGet(key)
   if (l2raw) {
     const env = safeParse(l2raw)
     if (env && isStaleUsable(env.at, staleMs, now)) {
-      // promote to L1 for the next read
-      void memory.put(key, JSON.stringify(env))
+      // promote upward: memory for this instance, Redis for every instance
+      void memory.put(key, l2raw)
+      void redisPut(key, l2raw, redisTtlSec)
       const fresh = isFresh(env.at, opts.ttlMs, now)
       let revalidating = false
       if (!fresh) {
@@ -216,6 +333,9 @@ export async function kvServe<T>(
     const value = await opts.fetcher()
     const raw = JSON.stringify({ v: value, at: Date.now() })
     await memory.put(key, raw)
+    // land the pre-calculated snapshot in the shared tier BEFORE answering,
+    // so a load-balanced sibling instance already serves it on its next read
+    await redisPut(key, raw, redisTtlSec)
     void dbPut(key, raw)
     return value
   })()
@@ -241,6 +361,9 @@ export async function kvRefresh<T>(key: string, opts: ServeOpts<T>): Promise<T> 
     const value = await opts.fetcher()
     const raw = JSON.stringify({ v: value, at: Date.now() })
     await memory.put(key, raw)
+    // write-down: refreshes (hard refresh, cron prefetch, the periodic
+    // refresher) land in Redis AND the database before the caller proceeds
+    await redisPut(key, raw, opts.redisTtlSec ?? Math.max(60, Math.round(opts.ttlMs / 1000) + 300))
     await dbPut(key, raw)
     return value
   })()
@@ -270,11 +393,17 @@ function scheduleRefresh<T>(key: string, opts: ServeOpts<T>, _priorAt: number): 
 }
 
 /** Diagnostics (surfaced by /api/ai-status). */
-export function kvStats(): { hotKeys: number; inflight: number; persistent: 'ok' | 'memory-only' } {
+export function kvStats(): {
+  hotKeys: number
+  inflight: number
+  persistent: 'ok' | 'memory-only'
+  redis: 'ok' | 'disabled' | 'broken'
+} {
   return {
     hotKeys: hotKeys.size,
     inflight: inflight.size,
     persistent: l2 && l2 !== 'broken' ? 'ok' : 'memory-only',
+    redis: redis === null ? 'disabled' : redisBroken ? 'broken' : 'ok',
   }
 }
 

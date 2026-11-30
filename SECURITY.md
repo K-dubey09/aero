@@ -70,6 +70,27 @@ the same gate process as any other change; no exception merges.
 - Family health profiles are never embedded or exposed to the model; tool
   writes are guarded, clamped and confirmed with real values.
 
+**The shared cache tier (Upstash Redis, v4.9)**
+- **Ciphertext-only rule.** The Redis tier never holds plaintext personal
+  data: family names/conditions/labels are cached exactly as stored in the
+  database (AES-256-GCM ciphertext) and decrypted per request at serve time.
+  Verified live — the plaintext never appears in a Redis value.
+- **No secrets in the cache.** Keys are namespaced (`aero:cache:*` for air
+  data, `aero:u:<uid>:*` for user data, `aero:rl:*` for rate-limit windows);
+  values are app payloads and counters only — no tokens, no PII beyond what
+  is already encrypted at rest.
+- **Fail-soft by contract.** A missing, expiring or unreachable Redis can
+  only cost speed, never correctness or availability: reads fall through to
+  the database (the source of truth for user data), user mutations commit to
+  the database FIRST and then update the cache, and the tier self-heals on a
+  60 s recovery cooldown. The limiter's Redis tier fails OPEN by design.
+- **Least-surface client.** The SDK-free REST client talks only to
+  `UPSTASH_REDIS_REST_URL` over TLS with a bearer token, every command is
+  time-boxed (2.5 s) and no response content is ever logged.
+- **Env-var parity is CI-enforced** (`scripts/verify-env.mjs`): every runtime
+  environment variable must stay documented in `.env.example`, so cache-tier
+  credentials can never become tribal knowledge.
+
 ## Operational runbooks (v4.6)
 
 **Encryption-key rotation (zero downtime)**

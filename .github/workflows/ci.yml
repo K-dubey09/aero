@@ -3,7 +3,7 @@ name: CI
 # Quality gates, newest → strictest. Every step must pass for the commit to
 # count as green — there is NO continue-on-error anywhere in this file.
 #
-#   1. quality          — lint ZERO warnings + typecheck (implicit any banned) + dependency audits
+#   1. quality          — lint ZERO warnings + typecheck (implicit any banned) + env-var parity + dependency audits
 #   2. test             — full unit suite + c8 coverage floor, on Node 22 AND 24
 #   3. build-and-e2e    — production build + 46-check AI integrity harness + agent-loop harness + zero-error load smoke
 #   4. slm-smoke        — a REAL on-device inference (model downloaded + run in CI, not mocked)
@@ -44,6 +44,8 @@ jobs:
         run: npm run lint -- --max-warnings 0
       - name: Typecheck (tsc --noEmit, strict incl. noImplicitAny)
         run: npx tsc --noEmit
+      - name: Environment-variable parity (every runtime env var documented)
+        run: npm run verify:env
       - name: Dependency audit (production deps, high+ blocks)
         run: npm audit --omit=dev --audit-level=high
       - name: Dependency audit (ALL deps incl. dev, critical blocks)

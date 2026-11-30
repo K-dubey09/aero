@@ -40,6 +40,7 @@ model DataCache {
   key       String   @id
   payload   String // JSON snapshot (air quality, compare grid, geocode results)
   updatedAt String // ISO timestamp — libSQL/Turso reports numeric columns back as REAL through Hrana, which breaks Prisma's integer deserialisation; ISO text sorts and compares correctly
+  hash      String? // SHA-256 of payload — v4.9 delta-write discriminator; the upsert skips identical writes (NULL on legacy rows until their next real write)
 }
 
 /// Backend-owned cache of AI outputs (briefings, insights, first-turn chats).

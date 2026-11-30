@@ -86,7 +86,8 @@ async function rlEnsureTable(): Promise<void> {
     `CREATE TABLE IF NOT EXISTS "DataCache" (
        "key"       TEXT NOT NULL PRIMARY KEY,
        "payload"   TEXT NOT NULL,
-       "updatedAt" TEXT NOT NULL
+       "updatedAt" TEXT NOT NULL,
+       "hash"      TEXT
      )`,
   )
   rlTableReady = true

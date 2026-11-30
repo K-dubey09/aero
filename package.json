@@ -1,6 +1,6 @@
 {
   "name": "aeroguard-ai",
-  "version": "4.8.2",
+  "version": "4.9.0",
   "private": true,
   "engines": {
     "node": ">=22"
@@ -14,6 +14,7 @@
     "smoke:slm": "tsx scripts/slm-smoke.mjs",
     "postinstall": "prisma generate",
     "lint": "eslint .",
+    "verify:env": "node scripts/verify-env.mjs",
     "db:push": "prisma db push --accept-data-loss",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",

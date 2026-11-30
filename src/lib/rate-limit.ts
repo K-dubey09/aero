@@ -12,6 +12,8 @@
  * can't lock everyone out once someone signs in.
  */
 
+import { redisPipeline } from './redis'
+
 interface LimitConfig {
   limit: number
   windowMs: number
@@ -135,29 +137,8 @@ function sharedWindowStore(): SharedWindowStore | null {
 
 /* ------------------------------------------------------- global Redis tier */
 
-/** Upstash REST credentials — set both for a deployment-wide shared limit. */
-function upstashConfig(): { url: string; token: string } | null {
-  const url = process.env.UPSTASH_REDIS_REST_URL
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN
-  return url && token ? { url: url.replace(/\/+$/, ''), token } : null
-}
-
-async function upstashPipeline(commands: unknown[][]): Promise<Array<{ result?: unknown; error?: string }> | null> {
-  const cfg = upstashConfig()
-  if (!cfg) return null
-  try {
-    const res = await fetch(`${cfg.url}/pipeline`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(commands),
-      signal: AbortSignal.timeout(2500), // the limiter must never stall a request
-    })
-    if (!res.ok) return null
-    return (await res.json()) as Array<{ result?: unknown; error?: string }>
-  } catch {
-    return null // Redis unavailable — fail open to the in-memory tier
-  }
-}
+/** Shared SDK-free Upstash client — one implementation for the limiter AND
+ *  the v4.9 data plane (src/lib/redis.ts). */
 
 /**
  * Full three-tier check: in-memory first (instant reject), then the
@@ -197,12 +178,9 @@ export async function rateLimitGlobal(subject: string, config: LimitConfig): Pro
   }
 
   // tier 3 — opt-in Upstash global window
-  const cfg = upstashConfig()
-  if (!cfg) return local
-
   const redisKey = `aero:rl:${subject}:${windowIndex}`
 
-  const replies = await upstashPipeline([
+  const replies = await redisPipeline([
     ['INCR', redisKey],
     ['EXPIRE', redisKey, Math.ceil(config.windowMs / 1000)],
   ])

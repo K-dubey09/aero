@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db, ensureSchema } from '@/lib/db'
 import { getSessionUser } from '@/lib/auth'
 import { decryptField, encryptField } from '@/lib/crypto'
+import { invalidateUserCache, readUserCache, writeUserCache } from '@/lib/user-cache'
+import type { FamilyMember } from '@prisma/client'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,10 +14,23 @@ export const dynamic = 'force-dynamic'
  * session's userId, so no account can ever read, edit or even enumerate
  * another account's family. Personal fields (name, health conditions,
  * outdoor habits, member location label) are AES-256-GCM encrypted at rest.
+ *
+ * v4.9 user-cache contract (src/lib/user-cache.ts): the DATABASE stays the
+ * single source of truth and rows are written ONLY by these user-driven
+ * mutations — a read or a page reload never mutates anything. Reads are
+ * served through the shared Redis tier (24 h retention, ciphertext rows
+ * ONLY — decryption happens here, per request, so the cache never holds
+ * plaintext personal data). `GET ?refresh=hard` bypasses the Redis copy and
+ * re-reads the database even while the cached copy still has TTL left, then
+ * repopulates it. Every successful mutation writes the fresh rows into BOTH
+ * the database and the cache, so every surface agrees immediately.
  */
 
 const AGE_GROUPS = ['child', 'teen', 'adult', 'senior']
 const CONDITIONS = ['asthma', 'lung', 'heart', 'pregnancy', 'allergy']
+
+/** The cache collection name for this user's family rows. */
+const KIND = 'family'
 
 function authRequired(): NextResponse {
   return NextResponse.json(
@@ -66,28 +81,53 @@ function dbUnavailable(): NextResponse {
   )
 }
 
+/** The DB read — the source of truth every cache path falls back to. */
+async function loadFamilyRows(uid: string): Promise<FamilyMember[]> {
+  await ensureSchema()
+  return db.familyMember.findMany({
+    where: { userId: uid },
+    orderBy: { createdAt: 'asc' },
+  })
+}
+
+/** Decryption happens at serve time — cached rows stay ciphertext. */
+function decryptMembers(rows: FamilyMember[]) {
+  return rows.map((m) => ({
+    id: m.id,
+    name: decryptField(m.name) || 'Member',
+    ageGroup: m.ageGroup,
+    conditions: decryptField(m.conditions),
+    outdoorHabits: decryptField(m.outdoorHabits),
+    outdoorHours: m.outdoorHours,
+    locLabel: m.locLabel ? decryptField(m.locLabel) : '',
+    locLat: m.locLat,
+    locLon: m.locLon,
+    alertThreshold: m.alertThreshold ?? null,
+  }))
+}
+
+/** Post-mutation write-through: fresh rows land in DB (already done) + cache. */
+async function syncFamilyCache(uid: string): Promise<void> {
+  try {
+    const rows = await loadFamilyRows(uid)
+    await writeUserCache(uid, KIND, rows)
+  } catch {
+    // read-back failed — drop the cached copy so the next read re-loads the DB
+    await invalidateUserCache(uid, KIND)
+  }
+}
+
 export async function GET(req: NextRequest) {
   const session = await getSessionUser(req)
   if (!session) return authRequired()
+  // refresh=hard → bypass the Redis copy even when its TTL has not expired:
+  // the DB answers, then the cache is repopulated (user-data hard-refresh
+  // semantics, deliberately unlike the air-data hard refresh which re-pulls
+  // the upstream)
+  const hard = req.nextUrl.searchParams.get('refresh') === 'hard'
   try {
-    await ensureSchema()
-    const rows = await db.familyMember.findMany({
-      where: { userId: session.uid },
-      orderBy: { createdAt: 'asc' },
-    })
-    const members = rows.map((m) => ({
-      id: m.id,
-      name: decryptField(m.name) || 'Member',
-      ageGroup: m.ageGroup,
-      conditions: decryptField(m.conditions),
-      outdoorHabits: decryptField(m.outdoorHabits),
-      outdoorHours: m.outdoorHours,
-      locLabel: m.locLabel ? decryptField(m.locLabel) : '',
-      locLat: m.locLat,
-      locLon: m.locLon,
-      alertThreshold: m.alertThreshold ?? null,
-    }))
-    return NextResponse.json({ members })
+    const read = await readUserCache(session.uid, KIND, () => loadFamilyRows(session.uid), { hard })
+    return NextResponse.json({ members: decryptMembers(read.value) })
   } catch (e) {
     // DB outage ≠ "no members": an empty success would silently wipe the
     // family shield — answer 503 so the client can distinguish the states
@@ -125,6 +165,7 @@ export async function POST(req: NextRequest) {
         alertThreshold: parseAlertThreshold(body.alertThreshold),
       },
     })
+    await syncFamilyCache(session.uid)
     return NextResponse.json(
       {
         member: {
@@ -178,6 +219,7 @@ export async function PUT(req: NextRequest) {
     }
     if (body.alertThreshold !== undefined) data.alertThreshold = parseAlertThreshold(body.alertThreshold)
     await db.familyMember.update({ where: { id: body.id }, data })
+    await syncFamilyCache(session.uid)
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('[family/PUT]', e instanceof Error ? e.message : e)
@@ -194,6 +236,7 @@ export async function DELETE(req: NextRequest) {
     await ensureSchema()
     // deleteMany scoped by owner — ids from other accounts are no-ops
     const res = await db.familyMember.deleteMany({ where: { id, userId: session.uid } })
+    await syncFamilyCache(session.uid)
     return NextResponse.json({ ok: res.count > 0 })
   } catch (e) {
     console.error('[family/DELETE]', e instanceof Error ? e.message : e)

@@ -26,6 +26,7 @@
  */
 
 import { db, ensureSchema } from './db'
+import { readUserCache, writeUserCache } from './user-cache'
 import type { AgentSubject } from './agent'
 
 export type BrainMode = 'auto' | 'gemini' | 'nlp'
@@ -96,11 +97,23 @@ export interface LoadedSettings extends AgentSettings {
 }
 
 export async function loadAgentSettings(subject: AgentSubject): Promise<LoadedSettings> {
+  // v4.9 user-cache: the shared Redis tier serves repeat reads (chat + bot
+  // check settings on EVERY message); a miss or a dead Redis falls through
+  // to the DB loader — the source of truth — and warms the cache again.
   try {
-    await ensureSchema()
-    const row = await db.dataCache.findUnique({ where: { key: settingsKey(subject) } })
-    if (!row) return { ...DEFAULT_AGENT_SETTINGS, persisted: true }
-    return { ...normalizeAgentSettings(JSON.parse(row.payload)), persisted: true }
+    const read = await readUserCache<AgentSettings>(
+      subject.id,
+      `agent-settings:${subject.kind}`,
+      async () => {
+        await ensureSchema()
+        const row = await db.dataCache.findUnique({ where: { key: settingsKey(subject) } })
+        if (!row) return DEFAULT_AGENT_SETTINGS
+        return normalizeAgentSettings(JSON.parse(row.payload))
+      },
+    )
+    // re-normalise whatever the cache returned: the validator is the only
+    // path a settings object may travel, so a corrupted row can never leak
+    return { ...normalizeAgentSettings(read.value), persisted: true }
   } catch {
     return { ...DEFAULT_AGENT_SETTINGS, persisted: false } // settings are an enhancement — never a blocker
   }
@@ -124,6 +137,8 @@ export async function saveAgentSettings(subject: AgentSubject, patch: { brainMod
       create: { key: settingsKey(subject), payload: JSON.stringify(next), updatedAt: new Date().toISOString() },
       update: { payload: JSON.stringify(next), updatedAt: new Date().toISOString() },
     })
+    // user change → DB and Redis BOTH (the v4.9 user-data contract)
+    await writeUserCache(subject.id, `agent-settings:${subject.kind}`, next)
     return { ...next, persisted: true }
   } catch {
     return { ...next, persisted: false }
