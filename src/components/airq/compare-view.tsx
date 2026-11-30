@@ -59,9 +59,13 @@ export default function CompareView({ data }: { data: AirQualityData }) {
   const myCityRow = rows?.find((r) => r.id === (snap?.you?.cityId ?? data.city.id)) ?? null
   // ONE value for "your AQI": the server's snapshot reading — the very same
   // cached payload the dashboard gauge shows — with the dashboard value as a
-  // graceful fallback while the snapshot loads or if it fails
+  // graceful fallback while the snapshot loads or if it fails. The rank
+  // fallback must NOT fire while the snapshot rows are still loading:
+  // rankFor() over an empty list yields a false "#1 of undefined" (observed
+  // live on a cold serverless in the v4.8.1 audit) — a real claim about air
+  // quality must never be a loading artefact. No rows → no rank.
   const myAqi = snap?.you ? snap.you.aqi : data.aqi
-  const myRank = snap?.you ? snap.you.rank : rankFor(myAqi, rows ?? [])
+  const myRank = snap?.you ? snap.you.rank : rows ? rankFor(myAqi, rows) : null
   const maxAqi = Math.max(1, ...ranked.map((r) => r.aqi ?? 0))
   const cleanest = ranked.length ? ranked[ranked.length - 1] : null
   const dirtiest = ranked.length ? ranked[0] : null
@@ -118,7 +122,7 @@ export default function CompareView({ data }: { data: AirQualityData }) {
         <div className="glass rounded-2xl p-4 min-w-0">
           <p className="text-xs text-muted-foreground flex items-center gap-1.5"><Swords className="h-3.5 w-3.5 text-primary" aria-hidden /> Your location vs network</p>
           <p className="mt-1.5 text-base sm:text-lg font-semibold truncate">
-            {myRank ? `#${myRank} of ${rows?.length}` : myAqi == null ? 'No reading' : 'Pinpoint reading'}{' '}
+            {myRank ? `#${myRank} of ${rows?.length ?? CITIES.length}` : myAqi == null ? 'No reading' : 'Pinpoint reading'}{' '}
             <span className="mono" style={{ color: categoryForNullable(myAqi).hex }}>{myAqi ?? '–'}</span>
           </p>
           {myAqi != null && snapshotClock && (

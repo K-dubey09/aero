@@ -9,6 +9,32 @@ Dates are the commit dates in this repository (all development happened in
 the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
 challenge).
 
+## [4.8.2] — 2026-11-30
+
+### Live-verified fix: the compare card can no longer print a false rank while the snapshot loads
+
+The v4.8.1 audit's live-browser pass caught one real defect the unit suite had
+missed: on a cold serverless instance the compare page's "Your location vs
+network" card rendered **"#1 of undefined"** during the snapshot load. The
+loading fallback ranked the dashboard reading with `rankFor(myAqi, rows ?? [])`
+— and `rankFor` against an empty list is 1 by definition, so the card claimed
+the user was the most-polluted reading of the network before any city row had
+arrived. A real claim about air quality must never be a loading artefact.
+
+- **Fix** (`src/components/airq/compare-view.tsx`): the fallback rank now
+  requires the snapshot rows to exist (`rows ? rankFor(myAqi, rows) : null`).
+  While loading, the card shows the honest state — "Pinpoint reading" with the
+  AQI — and the moment the server snapshot lands, the server-computed rank by
+  value replaces it. The "#N of M" total additionally falls back to the known
+  network size (`CITIES.length`), so "undefined" can never render.
+- **Regression lock**: a new source-level test in
+  `tests/unit/compare-consistency.test.ts` fails the build if the empty-list
+  fallback or an unguarded total ever returns.
+- Verified in a real browser against a cold production build: the loading
+  state renders "Pinpoint reading 327" with skeletons, then "#7 of 67" once
+  the snapshot arrives; API/DOM equality re-checked (gauge 327 = API 327,
+  rank #7 = `rankFor(327, snapshot)`).
+
 ## [4.8.1] — 2026-11-30
 
 ### Final full-project audit — every gate re-run from a clean clone, cross-surface consistency verified live and in the DOM, zero functional defects found

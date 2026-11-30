@@ -72,6 +72,17 @@ test('compare view must rank by VALUE (rankFor), never by id-matching the list',
   assert.ok(!src.includes('live CPCB AQI'), 'compare-view must not imply every row is a live monitor')
 })
 
+test('compare view shows NO rank while the snapshot rows are still loading (no false "#1 of undefined")', () => {
+  // Observed live on a cold serverless during the v4.8.1 audit: the loading
+  // fallback ranked the reading against an empty list — rankFor(x, []) is 1 —
+  // and the card rendered "#1 of undefined", a false air-quality claim that
+  // was purely a loading artefact.
+  const src = readFileSync(join(ROOT, 'src', 'components', 'airq', 'compare-view.tsx'), 'utf8')
+  assert.ok(!src.includes('rankFor(myAqi, rows ?? [])'), 'the loading fallback must not rank against an empty list')
+  assert.match(src, /rows \? rankFor\(myAqi, rows\) : null/, 'fallback rank requires snapshot rows to exist')
+  assert.ok(src.includes('rows?.length ?? CITIES.length'), 'the "#N of M" total must never render the string "undefined"')
+})
+
 test('compare route computes the rank server-side from the dashboard read path', () => {
   const src = readFileSync(join(ROOT, 'src', 'app', 'api', 'compare', 'route.ts'), 'utf8')
   assert.ok(src.includes('rankFor('), '/api/compare must compute the rank with rankFor()')
