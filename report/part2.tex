@@ -19,6 +19,7 @@ Next.js (App Router) & 16 & One deployment for UI, APIs, and cron; serverless-aw
 TypeScript & 5 & Types across domain core and routes; testable pure modules \\
 Prisma + adapter-libsql & 6.x & Schema-as-documentation plus the Turso driver adapter \cite{prismadocs}\cite{tursodocs} \\
 Turso (libSQL) & — & Persistent SQLite-compatible store in Mumbai; survives redeploys \cite{tursodocs} \\
+Upstash Redis & — & Shared pre-calculated cache tier and deployment-wide rate limits; REST, SDK-free \\
 Google Gemini & Flash family & Free-tier chat, insights, briefings, audio transcription \cite{gemini2024} \\
 Tailwind CSS & 4 & Utility styling with strict mobile fit discipline \\
 Vercel & — & Hosting, cron scheduler, secret storage \cite{vercelcron} \\
@@ -28,7 +29,7 @@ Vercel & — & Hosting, cron scheduler, secret storage \cite{vercelcron} \\
 
 \section{Ingestion and the Serving Pipeline}\label{sec:ingestion}
 
-The serving pipeline is DB-mediated: the data users see lives in the application's own Turso-backed store, and a staggered background refresher updates it every twelve minutes with single-flight locking, so page loads never wait on upstream APIs and upstream quotas are never burned by traffic spikes. Each cycle pulls the CPCB station feed (paged, dual-authenticated for both data.gov.in gateway generations, stale-serve on failure) and the CAMS hourly series, merges them station-first, applies the CPCB averaging windows to the model path as designed in Section~\ref{sec:cpcb}, and stores the result with its full provenance, so every payload can be audited through its \texttt{aqiBasis} object. The fetch helper retries network-level failures with short backoff, because a cold serverless function's first DNS or TLS attempt occasionally fails outright; hiding that transient removed almost all of the ``can’t reach the live reading'' errors reported by early users.
+The serving pipeline is DB-mediated: the data users see lives in the application's own Turso-backed store, and a staggered background refresher updates it every twelve minutes with single-flight locking, so page loads never wait on upstream APIs and upstream quotas are never burned by traffic spikes. Each cycle pulls the CPCB station feed (paged, dual-authenticated for both data.gov.in gateway generations, stale-serve on failure) and the CAMS hourly series, merges them station-first, applies the CPCB averaging windows to the model path as designed in Section~\ref{sec:cpcb}, and stores the result with its full provenance, so every payload can be audited through its \texttt{aqiBasis} object. The fetch helper retries network-level failures with short backoff, because a cold serverless function's first DNS or TLS attempt occasionally fails outright; hiding that transient removed almost all of the ``can’t reach the live reading'' errors reported by early users. The v4.9 data plane completes the pipeline: a software-development-kit-free REST client speaks to Upstash Redis as a deployment-wide second tier, the tier engine promotes hits upward (a database hit warms both cache tiers, so a sibling serverless instance never re-computes), and the hash-guarded delta upsert (Section~\ref{sec:plane}) makes a database write cost proportional to real change rather than to traffic. Two v4.10 refinements closed the last integrity gaps found in a live audit: the write order now commits the database before the cache on every refresh path, and the comparison grid computes its model rows through the same windowed basis as the dashboard gauge, eliminating the last cross-surface divergence (a raw-instantaneous grid row once read 371 where the dashboard correctly read 325 for the same coordinate and hour).
 
 \section{The AI Layer}\label{sec:ailayer}
 
@@ -72,7 +73,7 @@ Testing follows the layering of the architecture. The domain core is covered by 
 
 \section{Unit Test Matrix}\label{sec:testmatrix}
 
-Table~\ref{tab:tests} summarises the ninety-one unit tests by area. The two rows added late in the project are the most valuable: the CPCB window tests encode the official averaging rules as executable specifications, and the bot NLP tests encode the exact regressions observed in the field — the bare ``Aqi'' message and the English ``What's the aqi here'' that once produced a persona introduction instead of data.
+Table~\ref{tab:tests} summarises the unit-test matrix by area; the suite has grown to 432 tests across sixteen files. The rows added late in the project are the most valuable: the CPCB window tests encode the official averaging rules as executable specifications, the bot NLP tests encode the exact regressions observed in the field, and the v4.9/v4.10 additions pin the data-plane contracts themselves --- the database-first write order on both refresh paths, tier failover in both directions, and source-level guards that keep the comparison grid and the dashboard welded to one windowed methodology. The two rows added late in the project are the most valuable: the CPCB window tests encode the official averaging rules as executable specifications, and the bot NLP tests encode the exact regressions observed in the field — the bare ``Aqi'' message and the English ``What's the aqi here'' that once produced a persona introduction instead of data.
 
 \begin{table}[htbp]
 \centering
@@ -231,6 +232,12 @@ Five directions follow naturally from the architecture. First, a ground-station 
 % ============================================================
 \begin{thebibliography}{18}
 \setlength{\itemsep}{2pt}
+
+\bibitem{aqireview}
+U.S. Environmental Protection Agency, ``Technical Assistance Document for the Reporting of Daily Air Quality --- The Air Quality Index (AQI),'' EPA-454/B-18-001, Research Triangle Park, NC, USA, 2018.
+
+\bibitem{datagovin}
+National Informatics Centre, Ministry of Electronics and Information Technology, Government of India, ``Open Government Data (OGD) Platform India,'' data.gov.in. [Online]. Available: https://data.gov.in
 
 \bibitem{who2021}
 World Health Organization, \emph{WHO Global Air Quality Guidelines: Particulate Matter (PM2.5 and PM10), Ozone, Nitrogen Dioxide, Sulfur Dioxide and Carbon Monoxide}. Geneva, Switzerland: WHO, 2021.

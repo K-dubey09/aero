@@ -66,6 +66,7 @@ probe-alertlog.mjs
 
 # report build intermediates (sources stay; the rendered PDF is a GitHub release asset)
 report/*.pdf
+!report/AeroGuard-Project-Report.pdf
 report/*.out
 report/*.aux
 report/*.log

@@ -35,7 +35,7 @@ const proc = spawn('node', ['.next/standalone/server.js'], {
     ...process.env,
     PORT: String(PORT),
     HOSTNAME: '127.0.0.1',
-    DATABASE_URL: `file:${join(dbDir, 'load.db')}`,
+    TURSO_DATABASE_URL: `file:${join(dbDir, 'load.db')}`,
     AUTH_SECRET: 'load-test-auth-secret-0123456789abcdef0123456789abcdef',
     CRON_SECRET: 'load-test-cron-secret',
     GEMINI_API_KEY: 'load-test-mock-key',

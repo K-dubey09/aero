@@ -30,13 +30,13 @@ export function dbTargetInfo(): DbTarget {
       // are wiped on every redeploy — surface it with the EXACT fix instead of
       // losing data silently
       const warning = /^dpl-/i.test(host)
-        ? 'per-deployment branch database — data will NOT survive redeploys. Fix: add DATABASE_URL + DATABASE_AUTH_TOKEN (pointing at your MAIN Turso database) in Vercel → Settings → Environment Variables, then redeploy. They win over the integration-injected TURSO_DATABASE_URL. Alternative: Vercel → Storage → Turso → point the Production environment at the main database.'
+        ? 'per-deployment branch database — data will NOT survive redeploys. Fix: add TURSO_DATABASE_URL + TURSO_AUTH_TOKEN (pointing at your MAIN Turso database) in Vercel → Settings → Environment Variables, then redeploy — they replace the integration-injected per-deployment pair. Alternative: Vercel → Storage → Turso → point the Production environment at the main database.'
         : undefined
       globalForPrisma.dbTarget = { kind: 'turso-remote', host, envSource: remote.source, ...(warning ? { warning } : {}) }
     } else {
       globalForPrisma.dbTarget = {
         kind: IS_SERVERLESS ? 'file-ephemeral' : 'file-local',
-        envSource: process.env.DATABASE_URL?.startsWith('file:') ? 'DATABASE_URL (file)' : 'auto-resolved',
+        envSource: process.env.TURSO_DATABASE_URL?.startsWith('file:') ? 'TURSO_DATABASE_URL (file)' : 'auto-resolved',
       }
     }
   }
@@ -52,9 +52,9 @@ function createPrismaClient(): PrismaClient {
         console.error(
           `[db] the resolved database "${host}" is a PER-DEPLOYMENT BRANCH — all users, chats and caches ` +
           'are wiped on every redeploy. Fix (2 minutes): in Vercel → Settings → Environment Variables add\n' +
-          '       DATABASE_URL      = your MAIN Turso database URL   (libsql://… — from the Turso dashboard, NOT a dpl-* branch)\n' +
-          '       DATABASE_AUTH_TOKEN = a token for that main database (turso db tokens create <db>)\n' +
-          '     then redeploy. DATABASE_URL wins over the integration-injected TURSO_DATABASE_URL, so storage becomes permanent.\n' +
+          '       TURSO_DATABASE_URL  = your MAIN Turso database URL   (libsql://… — from the Turso dashboard, NOT a dpl-* branch)\n' +
+          '       TURSO_AUTH_TOKEN    = a token for that main database (turso db tokens create <db>)\n' +
+          '     then redeploy — this canonical pair is the only one the app reads, so storage becomes permanent.\n' +
           '     (Alternative: Vercel → Storage → your Turso store → set the Production environment to the main database.)',
         )
       }

@@ -17,8 +17,13 @@
  *
  * Promotion is upward: an L2/L3 hit is copied into the tiers above it, so one
  * instance's fetch warms every other instance's next read. Every write goes
- * DOWN into all available tiers (memory → Redis → database), so a hard
- * refresh or background refresh lands everywhere at once.
+ * DOWN into all available tiers in the RESILIENT ORDER memory → database →
+ * Redis: the database (source of truth) commits FIRST, the shared cache is
+ * overwritten only after that commit lands, and readers are never blocked in
+ * between (stale copies keep answering while a refresh runs).
+ * A HARD REFRESH NEVER WRITES USER DATA: the air plane re-pulls the upstream;
+ * the user plane (user-cache.ts) re-reads the database instead — reads and
+ * page reloads must never mutate the database.
  *
  * All failures are fail-soft: a dead Redis or SQLite still leaves L1 working,
  * a dead upstream still serves the stale copy. Nothing here ever throws to
@@ -333,10 +338,14 @@ export async function kvServe<T>(
     const value = await opts.fetcher()
     const raw = JSON.stringify({ v: value, at: Date.now() })
     await memory.put(key, raw)
-    // land the pre-calculated snapshot in the shared tier BEFORE answering,
-    // so a load-balanced sibling instance already serves it on its next read
+    // RESILIENT WRITE ORDER — database FIRST, cache second: the delta upsert
+    // is the moment the change is real (it fires the RAG re-embed trigger),
+    // so the source of truth commits before the shared tier advertises the
+    // new snapshot. A sibling instance already serves the pre-calculated copy
+    // on its next read; a reader mid-transition is never blocked either — the
+    // stale copy kept answering while this write ran.
+    await dbPut(key, raw)
     await redisPut(key, raw, redisTtlSec)
-    void dbPut(key, raw)
     return value
   })()
   inflight.set(key, job as Promise<unknown>)
@@ -361,10 +370,15 @@ export async function kvRefresh<T>(key: string, opts: ServeOpts<T>): Promise<T> 
     const value = await opts.fetcher()
     const raw = JSON.stringify({ v: value, at: Date.now() })
     await memory.put(key, raw)
-    // write-down: refreshes (hard refresh, cron prefetch, the periodic
-    // refresher) land in Redis AND the database before the caller proceeds
-    await redisPut(key, raw, opts.redisTtlSec ?? Math.max(60, Math.round(opts.ttlMs / 1000) + 300))
+    // write-down in the RESILIENT ORDER: refreshes (hard refresh, cron
+    // prefetch, the periodic refresher) commit the DATABASE first — the
+    // hash-guarded delta upsert touches the row only when the payload truly
+    // changed and fires the "new AQI data entered" RAG trigger — and only
+    // then overwrite the shared Redis tier. In the DB→Redis window every
+    // reader is still served instantly: fresh cache copies, or the updated
+    // database itself once that tier is consulted — never a blocked request.
     await dbPut(key, raw)
+    await redisPut(key, raw, opts.redisTtlSec ?? Math.max(60, Math.round(opts.ttlMs / 1000) + 300))
     return value
   })()
   inflight.set(key, job)

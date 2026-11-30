@@ -1,13 +1,13 @@
 /**
  * @module db/resolve
  * Resolves the database location without requiring a correct .env file:
- * - a HOSTED database always wins: TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (the
- *   Vercel x Turso integration names), the older LIBSQL_URL / LIBSQL_AUTH_TOKEN,
- *   or a remote-shaped DATABASE_URL — the app picks a hosted database up with
- *   ZERO configuration the moment the integration is connected. A file:-style
- *   DATABASE_URL is IGNORED whenever a remote URL exists (a stray local path
- *   must never silently downgrade storage to something ephemeral — that was
- *   the "all users vanish after every deploy" bug).
+ * - a HOSTED database always wins: TURSO_DATABASE_URL / TURSO_AUTH_TOKEN are
+ *   the ONLY database credentials — the canonical names (v4.10; the old
+ *   DATABASE_URL / DATABASE_AUTH_TOKEN / LIBSQL_* aliases were removed so a
+ *   deployment can never resolve the wrong pair). A file:-style URL is IGNORED
+ *   whenever a remote URL exists (a stray local path must never silently
+ *   downgrade storage to something ephemeral — that was the "all users vanish
+ *   after every deploy" bug).
  * - serverless platforms (Vercel / Netlify / Lambda): only /tmp is writable
  *   and the repo's db/custom.db is not bundled into the lambda, so without a
  *   hosted database the client falls back to a writable temp file (data lives
@@ -25,29 +25,25 @@ import path from 'path'
 import { existsSync, mkdirSync } from 'fs'
 
 /**
- * Every accepted spelling of the database URL, in RESOLUTION priority order:
- * the winning remote URL first (DATABASE_URL override > TURSO_* > LIBSQL_*),
- * then any file: candidates. A file:-style DATABASE_URL must never silently
- * downgrade a deployment with a working hosted database to an ephemeral
- * local file (the "all users vanish after a deploy" class of bug).
+ * The accepted spellings of the database URL, in RESOLUTION priority order:
+ * the winning remote URL first (TURSO_DATABASE_URL — the only credential
+ * pair since v4.10), then any file: candidates (local dev points
+ * TURSO_DATABASE_URL at "file:../db/custom.db"). A file:-style URL must
+ * never silently downgrade a deployment with a working hosted database to
+ * an ephemeral local file (the "all users vanish after a deploy" class of
+ * bug).
  */
 export function databaseUrlCandidates(): string[] {
   const remote = remoteCandidate()?.url
-  const files = [
-    process.env.DATABASE_URL,
-    process.env.TURSO_DATABASE_URL,
-    process.env.LIBSQL_URL,
-  ].filter((u): u is string => Boolean(u && u.trim() && u.startsWith('file:')))
+  const files = [process.env.TURSO_DATABASE_URL].filter(
+    (u): u is string => Boolean(u && u.trim() && u.startsWith('file:')),
+  )
   return [...(remote ? [remote] : []), ...files]
 }
 
-/** Same for the auth token that unlocks a hosted libSQL/Turso database. */
+/** The auth token that unlocks a hosted libSQL/Turso database. */
 function authTokenCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
-  return [
-    env.DATABASE_AUTH_TOKEN,
-    env.TURSO_AUTH_TOKEN,
-    env.LIBSQL_AUTH_TOKEN,
-  ].filter((t): t is string => Boolean(t && t.trim()))
+  return [env.TURSO_AUTH_TOKEN].filter((t): t is string => Boolean(t && t.trim()))
 }
 
 export const IS_SERVERLESS =
@@ -57,9 +53,9 @@ export const IS_SERVERLESS =
   process.env.CF_PAGES === '1'
 
 export function resolveDatabaseUrl(): string {
-  // 1. a hosted database ALWAYS wins — prefer the integration names (TURSO_*,
-  //    LIBSQL_*), then a remote-shaped DATABASE_URL. A file:-style
-  //    DATABASE_URL is only considered when no remote URL exists at all.
+  // 1. a hosted database ALWAYS wins — TURSO_DATABASE_URL is the only remote
+  //    candidate (v4.10 canonical pair). A file:-style URL is only considered
+  //    when no remote URL exists at all.
   const remote = remoteCandidate()
   if (remote) return remote.url
 
@@ -118,25 +114,17 @@ export interface DbTarget {
 /**
  * Picks the hosted-database candidate together with its auth token.
  *
- * Priority order (all remote-shaped only — file: URLs never win while any
- * remote exists):
- *   1. DATABASE_URL  — the OPERATOR's explicit override. This is what defeats
- *      the Vercel x Turso integration's per-deployment branch databases
- *      (hosts starting with "dpl-" are wiped with every deploy — the exact
- *      "all users vanish after a redeploy" bug). Point DATABASE_URL at the
- *      main database to make storage permanent.
- *   2. TURSO_DATABASE_URL — the integration-injected URL (convenient, but
- *      may be per-deployment when branching is enabled)
- *   3. LIBSQL_URL — legacy alias
+ * TURSO_DATABASE_URL + TURSO_AUTH_TOKEN are the ONLY credential pair since
+ * v4.10 (the Vercel x Turso integration injects exactly these names; the
+ * legacy DATABASE_URL / DATABASE_AUTH_TOKEN / LIBSQL_* aliases were retired
+ * so a deployment can never resolve a stale or mismatched pair — the cause
+ * of the historical "users vanish after a redeploy" incident class).
  *
- * Tokens pair with their URL variable first, then fall back to whichever
- * token exists. An ?authToken=… query parameter on the URL is honoured too.
+ * An ?authToken=… query parameter on the URL is honoured too.
  */
 export function remoteCandidate(env: NodeJS.ProcessEnv = process.env): { url: string; token?: string; source: string } | null {
   const urlVars: Array<[string | undefined, string | undefined, string]> = [
-    [env.DATABASE_URL, env.DATABASE_AUTH_TOKEN, 'DATABASE_URL'],
     [env.TURSO_DATABASE_URL, env.TURSO_AUTH_TOKEN, 'TURSO_DATABASE_URL'],
-    [env.LIBSQL_URL, env.LIBSQL_AUTH_TOKEN, 'LIBSQL_URL'],
   ]
   for (const [u, pairedToken, name] of urlVars) {
     const url = u?.trim()

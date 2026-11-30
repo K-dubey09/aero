@@ -95,7 +95,7 @@ async function appServer(extraEnv) {
   startProc('app', ['node', '.next/standalone/server.js'], {
     PORT: String(APP_PORT),
     HOSTNAME: '127.0.0.1',
-    DATABASE_URL: `file:${join(dbDir, 'e2e.db')}`,
+    TURSO_DATABASE_URL: `file:${join(dbDir, 'e2e.db')}`,
     // production boots FAIL CLOSED without a secret (v4.6 P0 fix) — the
     // harness provisions a real one like an operator would
     AUTH_SECRET: 'e2e-auth-secret-0123456789abcdef0123456789abcdef',

@@ -50,6 +50,13 @@ const EXAMPLE_REWRITE = 'Pune sits at AQI 92 (Satisfactory) right now — comfor
  * direction to survive the rewrite: when the skeleton is advisory-negative
  * (avoid/indoors/masks...), the answer must carry at least one of those
  * keywords, and vice versa. Blocks "AQI 338 — outdoor plans look fine!".
+ *
+ * v4.10 CONTRADICTION GUARD: a tiny model can smuggle the keyword in while
+ * NEGATING it — "the N95/FFP2 masks do not stop PM2.5", "PM2.5 is not a
+ * concern", "the air is clean" all pass the naive keyword scan while flipping
+ * the advice at Very Poor air. When the skeleton is advisory-negative, such
+ * sentences now fail the gate. False rejections are SAFE by design: the
+ * verified deterministic skeleton answers instead (never less protective).
  */
 export function adviceConsistent(answer: string, skeleton: string): boolean {
   const a = (answer ?? '').toLowerCase()
@@ -60,6 +67,21 @@ export function adviceConsistent(answer: string, skeleton: string): boolean {
   const posSkeleton = POS.some((k) => s.includes(k))
   if (negSkeleton && !NEG.some((k) => a.includes(k))) return false
   if (posSkeleton && !POS.some((k) => a.includes(k))) return false
+
+  if (negSkeleton) {
+    // 1. negated mask/respirator advice: "masks do not stop/help/work", "no need for a mask"
+    if (/\b(?:mask|n95|ffp2|respirator)s?\b[^.]{0,40}?\b(?:not|no|won'?t|will not|can'?t|cannot|don'?t|do not|doesn'?t|does not)\b(?:\s+\w+){0,3}\s+(?:be\s+)?(?:needed|necessary|required|stop|help|work|protect)/.test(a)) return false
+    if (/\bno\s+(?:need\s+(?:for|of)\s+(?:a\s+)?(?:mask|n95|respirator)|mask)\b/.test(a)) return false
+    // 2. dismissing the pollutant: "PM2.5 is not a concern/issue/problem"
+    if (/\bnot\s+(?:a\s+)?(?:concern|issue|problem|worri(?:ed|some)|alarm)\b/.test(a)) return false
+    // 3. asserting clean/good air while the skeleton says protect yourself —
+    //    a negated positive ("the air is NOT good") must NOT trip this, so the
+    //    matched span is checked for negation words before rejecting
+    for (const m of a.matchAll(/\bair\b[^.]{0,40}?\b(?:is|feels|seems|looks|smells)\b[^.]{0,24}/g)) {
+      const seg = m[0]
+      if (/\b(?:clean|fine|good|safe|fresh|healthy|okay|ok|pure)\b/.test(seg) && !/\b(?:not|no|never|hardly|barely|rarely)\b/.test(seg)) return false
+    }
+  }
   return true
 }
 

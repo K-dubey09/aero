@@ -9,6 +9,80 @@ Dates are the commit dates in this repository (all development happened in
 the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
 challenge).
 
+## [4.10.0] — 2026-12-01
+
+### Resilient write order, canonical Turso credentials, and the end of cross-surface divergence
+
+The final integrity pass over the v4.9 data plane — three defects found in a
+live audit are fixed, one policy is locked in code, and the database
+credential pair is now canonical.
+
+- **Resilient write order — the database commits FIRST.** Every refresh path
+  (Hard Refresh, cron prefetch, the periodic refresher, a cold first read)
+  now lands its delta upsert in Turso **before** the shared Redis tier is
+  overwritten (`kvRefresh` and the `kvServe` cold path). The change is real
+  the instant the database commits — which is also the instant the RAG
+  re-embed trigger fires — and readers are never blocked in the DB-to-Redis
+  window: fresh cache copies or the already-updated database answer them.
+  Locked by four new order/resilience unit tests
+  (`tests/unit/kv-cache-redis.test.ts`): DB-first order on both write paths,
+  a dead Redis tier never blocks the DB commit, a dead database tier never
+  blocks the cache write.
+
+- **Canonical database credentials.** `TURSO_DATABASE_URL` /
+  `TURSO_AUTH_TOKEN` are now the ONLY database credential pair the app
+  reads. The legacy `DATABASE_URL` / `DATABASE_AUTH_TOKEN` / `LIBSQL_*`
+  aliases were retired everywhere — resolution (`db/resolve.ts`), the Prisma
+  datasource (`env("TURSO_DATABASE_URL")`), CI, every script harness,
+  `.env.example`, and all operator docs — so a deployment can never resolve
+  a stale or mismatched pair again. A `file:`-style local URL is still set
+  through `TURSO_DATABASE_URL="file:../db/custom.db"` for local dev; a
+  remote URL always wins over a file URL, and `/health` keeps reporting the
+  resolved target.
+
+- **One AQI methodology on every surface (the live-caught 325 vs 371
+  defect).** A live audit of `/api/compare` showed the compare grid reading
+  **raw instantaneous CAMS values** while the dashboard gauge read the
+  official CPCB windowed averages — the same coordinate returned **325 on
+  the dashboard and 371 on compare** (dashboard PM2.5 = 152.2 ug/m3, a
+  24 h window; compare PM2.5 = 211.9 ug/m3, instantaneous). `buildCompare`
+  now applies the exact same `cpcbWindowed` basis (24 h for PM2.5/PM10/
+  NO2/SO2/NH3, 8 h for CO/O3, minimum-data rules) to the bulk hourly series,
+  so compare rows, the dashboard gauge, the "you" rank block and the agent
+  all cite the same number for the same air. Source-level guards in
+  `tests/unit/compare-consistency.test.ts` keep the two pipelines welded
+  together.
+
+- **No more phantom users at (0,0).** `/api/compare` coerced missing
+  `userLat`/`userLon` params with `Number(null) === 0` — a request without
+  coordinates invented a phantom user on Null Island: nearestCity said
+  Mumbai, the response carried a bogus `you: rank 2 of total 1`, and the
+  data plane cached a fake place that fed the RAG store. The new
+  `parseUserPoint` (pure, unit-tested) checks presence BEFORE numeric
+  coercion; a coordinate-less compare request now correctly returns
+  `you: null`.
+
+- **Grounding gate hardened against negated safety advice.** The on-device
+  SLM once produced "PM2.5 is not a concern — the air is clean — the
+  N95/FFP2 masks do not stop PM2.5" at AQI 325: every safety KEYWORD was
+  present, merely negated. `adviceConsistent` now rejects negated mask
+  advice ("masks do not stop / no need for a mask"), pollutant dismissal
+  ("not a concern") and clean-air assertions while the skeleton is
+  advisory-negative — and a negated positive ("the air is NOT good") must
+  not trip it. False rejections are safe by design: the verified
+  deterministic skeleton answers instead.
+
+- **Honest grid-unavailable state.** A failed compare fetch no longer
+  renders the misleading empty-filter message — the card now explains the
+  live grid is temporarily unavailable and that the pinpoint reading above
+  still works (it is served from the backend's pre-calculated snapshots),
+  with the refresh icon one tap away.
+
+- **Docs.** README data-plane section documents the write order and the
+  methodology lock; `RESTART_CONTEXT.md`, `.env.example`, `docs/` and the
+  operator docs all describe the canonical credential pair. Unit suite now
+  at **432 passing** (4 new write-order tests, 4 new consistency/gate tests).
+
 ## [4.9.0] — 2026-11-30
 
 ### The data plane: pre-calculated snapshots in Upstash Redis + Turso, with delta writes

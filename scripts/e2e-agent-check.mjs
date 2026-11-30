@@ -75,7 +75,7 @@ async function main() {
       // this harness verifies the REMOTE agentic loop (mock Gemini second
       // pass) — that path is the operator-off fallback since v4.4, so opt in:
       AERO_LOCAL_SLM: 'off',
-      DATABASE_URL: 'file:db/custom.db',
+      TURSO_DATABASE_URL: 'file:db/custom.db',
       CRON_SECRET: '',
       TELEGRAM_BOT_TOKEN: '',
       NODE_ENV: 'production',

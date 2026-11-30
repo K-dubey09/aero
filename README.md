@@ -12,7 +12,7 @@ AI briefings & insights · family health shield · predictive Telegram alerts ·
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-394%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-432%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -50,7 +50,7 @@ worse?*
   erroring, predicts crossings ~2 hours ahead on Telegram, and installs as a
   PWA that fits any phone screen.
 - **Clean and maintainable code.** Zero-warning lint with `any`/dead code
-  banned, typecheck and dependency audit as blocking gates, 394 unit tests +
+  banned, typecheck and dependency audit as blocking gates, 432 unit tests +
   a 46-check E2E harness, CI-enforced size ceilings (no production file
   exceeds 420 lines), a documented modularity contract
   ([`CONTRIBUTING.md`](CONTRIBUTING.md)) and the full process in
@@ -63,7 +63,7 @@ worse?*
 | **Code Quality** — structure, readability, maintainability | One job per module: the big engines are decomposed into focused packages (`src/lib/air-data/`, `agent/`, `telegram/`, `nlp/`, `ai/`, `scheduler/`, `db/`, `local-ai/`) behind stable facades; every production file ≤ 420 lines and every function ≤ 320 lines — **CI-enforced ESLint ceilings**; zero-warning ESLint bans `any`, non-null assertions and unused code; `tsc --noEmit` is a gate; architecture documented in the README + [`docs/agent.md`](docs/agent.md) + [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | **Security** — safe and responsible implementation | AES-256-GCM field encryption, scrypt passwords, signed sessions; same-origin + rate limits on AI endpoints; secret-token-validated Telegram webhook; `Bearer`-gated cron; security headers everywhere; no secrets or weights in the repo — see [`SECURITY.md`](SECURITY.md) |
 | **Efficiency** — optimal use of resources | In-process 135M SLM (no second server); event-triggered RAG embeddings with body-hash dedupe; DB-mediated serving so users never wait on upstreams; single-flight caches; bounded tool hops and wall-clock budgets; repo < 10 MB with runtime-downloaded weights |
-| **Testing** — validation of functionality | 394 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core, scheduler, quota, crypto, WCAG contrast, negative-path API suites, cross-surface consistency guards) + 46-check E2E harness + CI matrix on Node 22 and 24 |
+| **Testing** — validation of functionality | 432 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core, scheduler, quota, crypto, WCAG contrast, negative-path API suites, cross-surface consistency guards) + 46-check E2E harness + CI matrix on Node 22 and 24 |
 | **Accessibility** — inclusive and usable design | Skip-to-content link, `role="log" aria-live` chat transcript, labelled dialogs, `aria-pressed` toggles, global `:focus-visible` indicator, `prefers-reduced-motion` honoured in CSS **and** framer-motion, English/Hindi/Hinglish input as first-class — and a unit test that converts the theme tokens through the CSS Color 4 pipeline and asserts **WCAG AA (≥ 4.5:1) for every rendered text pair** in both light and dark themes |
 | **Problem Statement Alignment** — relevance to the stated problem | Built around the urban-air persona end to end: station-first CPCB accuracy, family health shield, personal alert thresholds, predictive Telegram warnings, activity guidance, multilingual chat — every feature above traces to an air-quality need, not to generic AI demo |
 
@@ -105,7 +105,7 @@ reading displayed against a stale list position — "#30 of 67 — 314" while
 #1 read 288); v4.8.0 locked the remaining surface end to end. The full
 post-mortems live in [`CHANGELOG.md`](CHANGELOG.md).
 
-## The data plane — pre-calculated, three-tier (v4.9)
+## The data plane — pre-calculated, three-tier (v4.9 / hardened v4.10)
 
 A refresh should never make you wait on a government API. Since v4.9 the
 backend keeps its data **pre-calculated in three tiers**, read top-down on
@@ -122,6 +122,22 @@ every request:
   calculates a snapshot it writes it down into ALL tiers, so every other
   instance — and every serverless cold start — serves the finished answer
   instead of re-fetching Open-Meteo at request time.
+- **Resilient write order — the DATABASE commits FIRST (v4.10).** Every
+  refresh (hard refresh, cron prefetch, the periodic refresher) lands its
+  delta upsert in Turso **before** the shared Redis tier is overwritten, and
+  only then does the caller proceed. The change is real the moment the
+  database commits (that is also the instant the RAG re-embed trigger fires);
+  during the DB→Redis window readers are never blocked — fresh cache copies
+  or the already-updated database answer them. Unit-tested order contract
+  (`tests/unit/kv-cache-redis.test.ts` — "RESILIENT ORDER").
+- **One methodology on every surface (v4.10).** The compare grid now computes
+  its model rows through the SAME official CPCB averaging windows as the
+  dashboard snapshot — before v4.10 the grid read raw instantaneous CAMS
+  values while the gauge read 24 h/8 h windowed averages, so one coordinate
+  could read 325 on the dashboard and 371 on compare (a live-caught defect).
+  `/api/compare` also refuses to invent a phantom user at (0,0) when the
+  coordinate params are missing (`parseUserPoint`), which previously produced
+  a bogus "you: rank 2 of 1" and cached a fake Null-Island place.
 - **Delta database writes.** Every `DataCache` row stores the SHA-256 of its
   payload; the upsert is one atomic statement (`ON CONFLICT … WHERE hash
   differs`) that touches the row ONLY when the data actually changed —
@@ -432,7 +448,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 394 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core, WCAG contrast, negative-path API suites…) |
+| `npm test` | 432 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core, WCAG contrast, negative-path API suites…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint (warnings are errors) |
@@ -482,9 +498,10 @@ scaffolding.
 
 1. Import the repo in Vercel (framework auto-detected).
 2. Attach **Turso** (Settings → Integrations). The integration injects
-   `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` — the exact names the app reads.
-   No `DATABASE_URL` is needed anywhere, and a stray local file URL can never
-   silently downgrade storage to ephemeral.
+   `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` — the ONLY credential pair the
+   app reads (v4.10 retired every `DATABASE_URL` / `DATABASE_AUTH_TOKEN` /
+   `LIBSQL_*` alias), and a stray local file URL can never silently downgrade
+   storage to ephemeral.
 3. Add `AUTH_SECRET`, `GEMINI_API_KEY`, `CRON_SECRET`,
    `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (all in the dashboard).
 4. Set the function region to **Mumbai (bom1)** — same region as the database,
@@ -512,7 +529,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **439 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **432 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
   local SLM prompt/validation/grounding gates, the RAG core (dimension/finiteness
   validation, ranking, purge, dedupe), the scheduler cooldowns, quota

@@ -94,28 +94,27 @@ test('databaseUrlCandidates: hosted URLs list before any file: URL', async () =>
   }
 })
 
-test('remoteCandidate: operator DATABASE_URL beats the integration-injected TURSO_* URL', async () => {
+test('remoteCandidate: TURSO_* is the ONLY credential pair (aliases retired in v4.10)', async () => {
   const { remoteCandidate } = await import('../../src/lib/db')
   const env = {
-    DATABASE_URL: 'libsql://main-db.example.turso.io',
-    DATABASE_AUTH_TOKEN: 'main-token',
-    TURSO_DATABASE_URL: 'libsql://dpl-branch123-vercel-icfg.example.turso.io',
-    TURSO_AUTH_TOKEN: 'branch-token',
+    TURSO_DATABASE_URL: 'libsql://main-db.example.turso.io',
+    TURSO_AUTH_TOKEN: 'main-token',
   } as unknown as NodeJS.ProcessEnv
   const pick = remoteCandidate(env)
-  assert.equal(pick?.source, 'DATABASE_URL')
+  assert.equal(pick?.source, 'TURSO_DATABASE_URL')
   assert.ok(pick?.url.includes('main-db.example'), pick?.url)
   assert.equal(pick?.token, 'main-token')
 
-  // file:-style DATABASE_URL must NOT downgrade a hosted TURSO_* database
-  const env2 = {
-    DATABASE_URL: 'file:/tmp/ephemeral.db',
-    TURSO_DATABASE_URL: 'libsql://real.turso.io',
-    TURSO_AUTH_TOKEN: 'real-token',
+  // legacy DATABASE_* aliases are retired — they can never win or interfere
+  const legacy = {
+    DATABASE_URL: 'libsql://main-db.example.turso.io',
+    DATABASE_AUTH_TOKEN: 'main-token',
   } as unknown as NodeJS.ProcessEnv
-  const pick2 = remoteCandidate(env2)
-  assert.equal(pick2?.source, 'TURSO_DATABASE_URL', 'file: DATABASE_URL must lose to a hosted URL')
-  assert.ok(pick2?.url.includes('real.turso.io'))
+  assert.equal(remoteCandidate(legacy), null, 'DATABASE_URL alias must be ignored')
+
+  // a file: TURSO_DATABASE_URL is a local-dev spelling, never a remote candidate
+  const local = { TURSO_DATABASE_URL: 'file:/tmp/ephemeral.db' } as unknown as NodeJS.ProcessEnv
+  assert.equal(remoteCandidate(local), null, 'file: URLs are never remote candidates')
 })
 
 test('dbTargetInfo warns on per-deployment (dpl-) Turso hosts', async () => {

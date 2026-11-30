@@ -13,7 +13,7 @@
  * shared rate-limit window store and dbTargetInfo; schema — idempotent
  * CREATE TABLE / in-place upgrades). Re-exports only, so every existing
  * import — app code and tests — keeps working unchanged. Key inputs: env
- * (DATABASE_URL / TURSO_* / LIBSQL_*), the resolved database. Key outputs:
+ * (TURSO_DATABASE_URL / TURSO_AUTH_TOKEN), the resolved database. Key outputs:
  * the shared `db` PrismaClient, ensureSchema() (cached, failure-retryable),
  * the /health DbTarget view. Failure modes: a missing/misconfigured database
  * degrades loudly (warnings, ephemeral-kind reporting) instead of crashing;

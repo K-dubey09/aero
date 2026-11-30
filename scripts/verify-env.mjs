@@ -26,8 +26,9 @@ const ALLOWED = new Set([
   'DYNO', 'RENDER', 'WEBSITE_',
   // Build tooling (onnxruntime installer switch)
   'ONNXRUNTIME_NODE_INSTALL_CUDA',
-  // Test/process-internal (set by the test harness itself)
-  'DATABASE_AUTH_TOKEN',
+  // Canonical database credentials (referenced by db/resolve + harnesses)
+  'TURSO_DATABASE_URL',
+  'TURSO_AUTH_TOKEN',
   // Dev/test harness toggles — scripts/*.mjs only, never deployment config
   'MOCK_PORT', 'MOCK_UPSTASH_PORT', 'BASE_URL', 'BENCH_STATE', 'E2E_DEBUG',
   'AERO_MIG_ALLOW_DEV_SECRET',

@@ -15,9 +15,10 @@ TURSO_DATABASE_URL     libsql://<db>-<org>-<region>.turso.io
 TURSO_AUTH_TOKEN       <read-write JWT>
 ```
 
-No `DATABASE_URL` / `DATABASE_AUTH_TOKEN` is required anywhere. A stray
-`file:`-style `DATABASE_URL` can never silently downgrade a deployment that
-has a working hosted database — `/health` reports the resolved target as
+These two names are the ONLY credential pair the app reads — no
+`DATABASE_URL` / `DATABASE_AUTH_TOKEN` / `LIBSQL_*` alias exists anymore
+(v4.10 retired them all). A stray `file:`-style URL can never silently
+downgrade a deployment that has a working hosted database — `/health` reports the resolved target as
 `dbTarget.kind: "turso-remote"` so the situation is never silent.
 
 Setup:

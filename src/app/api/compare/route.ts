@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { getCompare, getAirQuality } from '@/lib/data-store'
 import { rankFor, nearestCity } from '@/lib/aqi'
+import { parseUserPoint } from '@/lib/parse-user-point'
 import type { AirQualityData, CompareSnapshot, CompareYou } from '@/lib/airq-types'
 
 export const dynamic = 'force-dynamic'
@@ -27,13 +28,11 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams
   const ids = sp.get('ids')
 
-  // the user's exact point — the same cell the dashboard reads for this place
-  let user: { lat: number; lon: number } | null = null
-  const lat = Number(sp.get('userLat'))
-  const lon = Number(sp.get('userLon'))
-  if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-    user = { lat, lon }
-  }
+  // the user's exact point — the same cell the dashboard reads for this place.
+  // The parser is pure + unit-tested (parse-user-point.ts): a missing/blank
+  // param never becomes 0, so no phantom user at (0,0) can invent a bogus
+  // "you" rank or cache a fake place.
+  const user = parseUserPoint(sp.get('userLat'), sp.get('userLon'))
 
   try {
     // backend cache first — upstream is only awaited on a cold grid

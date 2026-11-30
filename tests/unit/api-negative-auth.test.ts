@@ -17,7 +17,7 @@
  * node:test. These files follow the same convention so `npm test` picks them
  * up as part of the canonical 336+ passing suite.
  *
- * DETERMINISM: no network, no real secrets. Each file pins DATABASE_URL to a
+ * DETERMINISM: no network, no real secrets. Each file pins TURSO_DATABASE_URL to a
  * fresh throwaway SQLite file in /tmp BEFORE any src/ module is imported
  * (modules read the URL once at import), so tests never touch db/custom.db
  * and never depend on repository state. Limiter buckets are isolated with
@@ -32,7 +32,7 @@ import { NextRequest } from 'next/server'
  * Environment pinning — MUST run before the first src/ import below.  *
  * ------------------------------------------------------------------ */
 const AUTH_DB = `/tmp/aeroguard-negpath-auth-${process.pid}.db`
-process.env.DATABASE_URL = `file:${AUTH_DB}`
+process.env.TURSO_DATABASE_URL = `file:${AUTH_DB}`
 for (const suffix of ['', '-journal', '-wal', '-shm']) {
   try { rmSync(`${AUTH_DB}${suffix}`, { force: true }) } catch { /* fresh tmp — nothing to clean */ }
 }
@@ -41,7 +41,7 @@ for (const suffix of ['', '-journal', '-wal', '-shm']) {
 const ENV = process.env as { NODE_ENV?: string; CRON_SECRET?: string; TELEGRAM_BOT_TOKEN?: string }
 
 /* Modules are resolved AFTER the env pinning above (dynamic imports — the
- * db client reads DATABASE_URL exactly once, at import time). */
+ * db client reads the URL exactly once, at import time). */
 let db: typeof import('../../src/lib/db')['db']
 let signSession: typeof import('../../src/lib/crypto')['signSession']
 let hashPassword: typeof import('../../src/lib/crypto')['hashPassword']

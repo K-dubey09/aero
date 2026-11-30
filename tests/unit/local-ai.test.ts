@@ -121,6 +121,23 @@ test('adviceConsistent blocks advice flips but allows faithful rewrites', () => 
   assert.equal(adviceConsistent('AQI is 92 (Satisfactory) right now — stay indoors all day with masks on.', posSkeleton), false)
 })
 
+test('adviceConsistent v4.10: negated safety keywords cannot smuggle advice flips', () => {
+  const negSkeleton = 'AQI is 325 (Very Poor) right now. Respiratory illness risk — avoid outdoor exertion; N95 masks are mandatory outdoors.'
+  // the exact live failure caught 2026-11-30: every keyword present but NEGATED
+  assert.equal(
+    adviceConsistent('The air is hazy and smells of smoke — the PM2.5 is not a concern — the air is clean — the N95/FFP2 masks do not stop PM2.5.', negSkeleton),
+    false,
+    'negated mask advice + "air is clean" must fail the gate',
+  )
+  assert.equal(adviceConsistent('AQI 325 — honestly there is no need for a mask today.', negSkeleton), false)
+  assert.equal(adviceConsistent('AQI 325 (Very Poor) — PM2.5 is not a concern at this level, skip the mask.', negSkeleton), false)
+  // a negated positive ("the air is NOT good") must NOT trip the clean-air guard
+  assert.equal(
+    adviceConsistent('AQI 325 (Very Poor) — the air is not good today; wear your N95 outdoors and keep windows shut.', negSkeleton),
+    true,
+  )
+})
+
 test('groundedEnough enforces overlap + mandatory data echo', () => {
   const grounding = FACTS.join(' ') + ' N95 masks filter fine particles.'
   // fluent but unrelated hallucination → rejected

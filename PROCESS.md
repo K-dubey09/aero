@@ -79,9 +79,10 @@ for pushes until it is green.
   file list (e.g. `v4.5.0 — quality system: strict gates, modular code,
   verified in-server SLM`).
 - **Never commit secrets.** Real env names only:
-  `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` (no `DATABASE_*` aliases for the
-  hosted database). Secrets live in platform env vars; `.env.local` is
-  git-ignored and `.env.example` documents every variable.
+  `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` — the only database credential
+  pair the app reads (v4.10 retired every `DATABASE_*` / `LIBSQL_*` alias).
+  Secrets live in platform env vars; `.env.local` is git-ignored and
+  `.env.example` documents every variable.
 - **Never commit model weights.** The SLM and embedder download at runtime
   from the HF CDN; the repo stays under 10 MB.
 - Commits are pushed to `main` only after the local gates are green, and CI

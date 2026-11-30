@@ -135,3 +135,40 @@ test('the insights view renders the dashboard payload, not a parallel fetch', ()
   assert.ok(!insights.includes("fetch('/api/air-quality"), 'insights-view must derive from the dashboard payload, not re-fetch air data')
   assert.match(insights, /data\.aqi != null \? String\(data\.aqi\) : '–'/, 'the Now-AQI stat must show an explicit dash in the no-data state, never the string "null"')
 })
+
+// -------------------------------------------------- v4.10 consistency locks
+
+test('parseUserPoint: a missing userLat/userLon NEVER becomes (0,0)', async () => {
+  // The v4.10 live audit caught /api/compare inventing a phantom user at
+  // (0,0) when the params were absent — Number(null) === 0 — producing a
+  // bogus "you: rank 2 of total 1, cityId mumbai" block and a cached fake
+  // place. Presence must be checked BEFORE numeric coercion.
+  const { parseUserPoint } = await import('../../src/lib/parse-user-point')
+  assert.equal(parseUserPoint(null, null), null, 'missing params → no user point')
+  assert.equal(parseUserPoint('', ''), null, 'blank params → no user point')
+  assert.equal(parseUserPoint('  ', '0'), null, 'whitespace params → no user point')
+  assert.equal(parseUserPoint('28.6', null), null, 'half-specified → no user point')
+  assert.equal(parseUserPoint('abc', '77'), null, 'non-numeric → no user point')
+  assert.equal(parseUserPoint('999', '77'), null, 'out-of-range lat → no user point')
+  assert.equal(parseUserPoint('10', '999'), null, 'out-of-range lon → no user point')
+  assert.deepEqual(parseUserPoint('28.6139', '77.209'), { lat: 28.6139, lon: 77.209 })
+  assert.deepEqual(parseUserPoint('0', '0'), { lat: 0, lon: 0 }, 'EXPLICIT zeros stay valid — only absent params are rejected')
+})
+
+test('compare route guards user params through parseUserPoint (no Number(null) coercion)', () => {
+  const src = readFileSync(join(ROOT, 'src', 'app', 'api', 'compare', 'route.ts'), 'utf8')
+  assert.ok(src.includes('parseUserPoint('), 'the route must parse user coords through the tested parser')
+  assert.ok(!src.includes("Number(sp.get('userLat'))"), 'Number(null) coercion must never return to the route')
+})
+
+test('compare model rows use the SAME CPCB-windowed methodology as the dashboard', () => {
+  // 2026-11-30 live divergence: dashboard PM2.5 = 24 h windowed average
+  // (152.2 → AQI 325) while the compare grid read raw `current` (211.9 →
+  // AQI 371) for the same coordinate and hour. Both surfaces must compute
+  // through cpcbWindowed with the same minimum-data rules.
+  const cmp = readFileSync(join(ROOT, 'src', 'lib', 'air-data', 'compare.ts'), 'utf8')
+  assert.ok(cmp.includes('cpcbWindowed'), 'compare rows must apply the official CPCB windows')
+  assert.ok(cmp.includes('CPCB_MIN_24H') && cmp.includes('CPCB_MIN_8H'), 'minimum-data rules must match the dashboard')
+  const snap = readFileSync(join(ROOT, 'src', 'lib', 'air-data', 'snapshot.ts'), 'utf8')
+  assert.ok(snap.includes('cpcbWindowed'), 'dashboard still windowed (guard against future removal)')
+})

@@ -100,7 +100,7 @@ the same gate process as any other change; no exception merges.
    New writes use the current key; old rows still decrypt via the previous
    key. Login lookups derive from `AUTH_SECRET`, so no account loses access.
 3. Re-encrypt legacy rows under the new key with the idempotent migration:
-   `DATABASE_URL=… ENCRYPTION_KEY_CURRENT=… node scripts/encrypt-legacy-fields.mjs`
+   `TURSO_DATABASE_URL=… TURSO_AUTH_TOKEN=… ENCRYPTION_KEY_CURRENT=… node scripts/encrypt-legacy-fields.mjs`
    (it skips already-`v1.` rows, verifies every round-trip, stores a
    byte-exact backup per row and never logs plaintext).
 4. Verify `/health` and a family-profile read; then remove

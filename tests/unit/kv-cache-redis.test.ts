@@ -204,3 +204,84 @@ test('a failed Redis tier RECOVERS after the cooldown — long-running container
   __setRedisRecoveryForTests(prev)
   __resetKvCache()
 })
+
+/* -------------------------------------------------- v4.10 resilient write order */
+
+function orderRecordingStores(log: string[]): {
+  db: KvStore & { data: Map<string, string> }
+  redis: RemoteKvStore & { data: Map<string, string> }
+} {
+  const data = new Map<string, string>()
+  const rdata = new Map<string, string>()
+  return {
+    db: {
+      data,
+      async get(key) { return data.get(key) ?? null },
+      async put(key, value) { log.push('db'); data.set(key, value) },
+    },
+    redis: {
+      data: rdata,
+      async get(key) { return rdata.get(key) ?? null },
+      async put(key, value, _ttlSec) { log.push('redis'); rdata.set(key, value) },
+    },
+  }
+}
+
+test('RESILIENT ORDER: kvRefresh commits the DATABASE before the Redis tier', async () => {
+  __resetKvCache()
+  const log: string[] = []
+  const { db, redis } = orderRecordingStores(log)
+  bindKvStore(db)
+  bindRedisStore(redis)
+  await kvRefresh('order-1', { ttlMs: 60_000, redisTtlSec: 900, fetcher: async () => 'v' })
+  assert.deepEqual(log, ['db', 'redis'], `DB must commit first, got ${log.join(' → ')}`)
+  assert.equal(db.data.size, 1)
+  assert.equal(redis.data.size, 1)
+  __resetKvCache()
+})
+
+test('RESILIENT ORDER: cold kvServe also lands DB-first, then Redis', async () => {
+  __resetKvCache()
+  const log: string[] = []
+  const { db, redis } = orderRecordingStores(log)
+  bindKvStore(db)
+  bindRedisStore(redis)
+  const { value } = await kvServe('order-2', { ttlMs: 60_000, redisTtlSec: 900, fetcher: async () => 'cold' })
+  assert.equal(value, 'cold')
+  assert.deepEqual(log, ['db', 'redis'], `cold path must be DB-first too, got ${log.join(' → ')}`)
+  __resetKvCache()
+})
+
+test('RESILIENCE: a broken Redis tier never blocks the refresh — DB still commits', async () => {
+  __resetKvCache()
+  const log: string[] = []
+  const stores = orderRecordingStores(log)
+  bindKvStore(stores.db)
+  const deadRedis: RemoteKvStore = {
+    async get() { throw new Error('ECONNREFUSED') },
+    async put() { throw new Error('ECONNREFUSED') },
+  }
+  bindRedisStore(deadRedis)
+  const value = await kvRefresh('order-3', { ttlMs: 60_000, redisTtlSec: 900, fetcher: async () => 'hard' })
+  assert.equal(value, 'hard', 'caller gets its answer even with Redis down')
+  assert.deepEqual(log, ['db'], 'the database write still happened')
+  assert.equal(stores.db.data.size, 1, 'source of truth holds the snapshot')
+  __resetKvCache()
+})
+
+test('RESILIENCE: a broken DB tier never blocks the refresh — Redis still lands', async () => {
+  __resetKvCache()
+  const log: string[] = []
+  const stores = orderRecordingStores(log)
+  const deadDb: KvStore = {
+    async get() { throw new Error('disk on fire') },
+    async put() { throw new Error('disk on fire') },
+  }
+  bindKvStore(deadDb)
+  bindRedisStore(stores.redis)
+  const value = await kvRefresh('order-4', { ttlMs: 60_000, redisTtlSec: 900, fetcher: async () => 'soft' })
+  assert.equal(value, 'soft')
+  assert.deepEqual(log, ['redis'], 'the cache write still happened')
+  assert.equal(stores.redis.data.size, 1)
+  __resetKvCache()
+})

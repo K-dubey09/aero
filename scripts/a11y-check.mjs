@@ -36,7 +36,7 @@ const proc = spawn('node', ['.next/standalone/server.js'], {
     ...process.env,
     PORT: String(PORT),
     HOSTNAME: '127.0.0.1',
-    DATABASE_URL: `file:${join(dbDir, 'a11y.db')}`,
+    TURSO_DATABASE_URL: `file:${join(dbDir, 'a11y.db')}`,
     AUTH_SECRET: 'a11y-auth-secret-0123456789abcdef0123456789abcdef',
     GEMINI_API_KEY: 'a11y-mock-key',
     AERO_LOCAL_SLM: 'off',

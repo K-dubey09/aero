@@ -93,15 +93,15 @@ jobs:
       - name: Production build
         run: npm run build
         env:
-          DATABASE_URL: "file:/tmp/ci-aeroguard.db"
+          TURSO_DATABASE_URL: "file:/tmp/ci-aeroguard.db"
       - name: End-to-end AI integrity check (mock Gemini API + standalone server)
         run: node scripts/e2e-ai-check.mjs
         env:
-          DATABASE_URL: "file:/tmp/ci-aeroguard-e2e.db"
+          TURSO_DATABASE_URL: "file:/tmp/ci-aeroguard-e2e.db"
       - name: Agent-loop harness (mock provider, tool round-trips, bounded execution)
         run: node scripts/e2e-agent-check.mjs
         env:
-          DATABASE_URL: "file:/tmp/ci-aeroguard-agent.db"
+          TURSO_DATABASE_URL: "file:/tmp/ci-aeroguard-agent.db"
       - name: Load & concurrency smoke (25 users, zero 5xx gate, RSS budget)
         run: node scripts/load-test.mjs --concurrency 25 --duration 8
 
@@ -150,7 +150,7 @@ jobs:
       - name: Production build
         run: npm run build
         env:
-          DATABASE_URL: "file:/tmp/ci-aeroguard-a11y.db"
+          TURSO_DATABASE_URL: "file:/tmp/ci-aeroguard-a11y.db"
       - name: Rendered-DOM WCAG audit (light/dark × mobile/desktop) + keyboard checks
         run: node scripts/a11y-check.mjs
 

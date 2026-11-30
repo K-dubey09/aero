@@ -14,7 +14,7 @@ into a green light.
 |---|---|
 | One branch: `main`. Working tree is always in sync before work starts | The submission is the branch; history is the audit trail |
 | Repo < 10 MB, no model weights committed | The SLM/embedder download at runtime from the HF CDN — the repo ships code only |
-| No secrets in code, ever. Real env names: `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` (never `DATABASE_*` aliases for Turso; `DATABASE_URL` is a *file*-db spelling only) | Secrets live in Vercel env vars; aliases caused the "users vanish on redeploy" bug once — never again |
+| No secrets in code, ever. Real env names: `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` — the only database credential pair the app reads (every `DATABASE_*` / `LIBSQL_*` alias was retired in v4.10) | Secrets live in Vercel env vars; aliases caused the "users vanish on redeploy" bug once — never again |
 | Every feature must work on the **single Vercel server** — no side services | AERO Local (SLM + RAG) runs in-process; one deployment serves web + Telegram |
 | Reply path: every web/Telegram answer is composed by the on-device SLM tier or the deterministic engine — never a remote model | v4.4 architecture; the remote agent chain is an operator fallback only |
 

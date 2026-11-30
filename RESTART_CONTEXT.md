@@ -1,7 +1,7 @@
 # RESTART_CONTEXT — pick the project back up in one read
 
 Everything a future session (or a new maintainer) needs to continue this
-project without re-deriving it. Last updated: **v4.9.0, 2026-11-30**.
+project without re-deriving it. Last updated: **v4.10.0, 2026-12-01**.
 
 ---
 
@@ -38,7 +38,7 @@ with a limited number of "commit/submit" attempts; the challenge scoring used
 automated rubric graders over the repo + live deployment. Keep repo size
 < 10 MB and CI green on `main` at all times.
 
-## 3. The v4.9 data plane (the newest architecture decision)
+## 3. The v4.9/v4.10 data plane (the newest architecture decision)
 
 Read path (top-down, promote upward, write down into all tiers):
 
@@ -58,6 +58,17 @@ upstream CPCB/CAMS — only cold miss, TTL expiry or Hard Refresh
   (`REDIS_TTL_AIR_SEC` etc.); `bindDataPlane()` for diagnostics.
 - `src/lib/data-delta.ts` — the atomic hash-guarded upsert (change-only DB
   writes; RAG re-embeds follow real change).
+- **v4.10 WRITE ORDER (do not undo):** `kvRefresh` and the `kvServe` cold
+  path commit the DATABASE first (`await dbPut` → the delta upsert fires the
+  RAG trigger), THEN overwrite Redis. The change is real at DB commit; the
+  DB-to-Redis window never blocks a reader. Locked by the "RESILIENT ORDER"
+  tests in `tests/unit/kv-cache-redis.test.ts`.
+- **v4.10 CONSISTENCY LOCK:** compare model rows go through the SAME
+  `cpcbWindowed` basis as the dashboard snapshot (a live audit caught the
+  grid reading raw instantaneous CAMS: 325 dashboard vs 371 compare at the
+  same coordinate). `/api/compare` parses user coords only through
+  `parseUserPoint` — never `Number(null)`, which invented a phantom (0,0)
+  user with a bogus rank and cached a fake place.
 - `src/lib/user-cache.ts` — user-data policy: DB is source of truth, 24 h
   Redis TTL, write-through on mutation, hard-refresh bypasses the cache,
   ciphertext-only values.
@@ -71,16 +82,16 @@ upstream CPCB/CAMS — only cold miss, TTL expiry or Hard Refresh
 npm ci                     # postinstall runs prisma generate
 npm run lint -- --max-warnings 0     # zero warnings gate
 npx tsc --noEmit                     # strict typecheck
-npm run verify:env                   # env-var parity gate (62 vars)
-npm test                             # 439 unit tests
+npm run verify:env                   # env-var parity gate (59 vars)
+npm test                             # 432 unit tests
 npm run coverage                     # + c8 floors 65/70/70
-DATABASE_URL="file:/tmp/x.db" npm run build   # production build
-DATABASE_URL="file:/tmp/x.db" npm start        # standalone server on :3000
+TURSO_DATABASE_URL="file:/tmp/x.db" npm run build   # production build
+TURSO_DATABASE_URL="file:/tmp/x.db" npm start        # standalone server on :3000
 
 # the v4.9 data-plane live matrix:
 node scripts/mock-upstash.mjs        # mock Upstash REST on :9375 (has /__flush /__dump /__stats)
 UPSTASH_REDIS_REST_URL=http://127.0.0.1:9375 UPSTASH_REDIS_REST_TOKEN=local \
-DATABASE_URL="file:/tmp/x.db" npm start
+TURSO_DATABASE_URL="file:/tmp/x.db" npm start
 #   curl :3000/api/air-quality?city=delhi          → cold (~1-2 s, lands in Redis)
 #   curl :3000/api/ai-status                       → dataCache.redis = 'ok'
 #   curl :9375/__dump                              → aero:cache:data:* ttl ≈ 900
@@ -115,8 +126,9 @@ gitleaks. GitHub Actions is the only truth — re-run green before any release.
 
 ## 6. Environment variables (the ones that matter)
 
-- `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` (or `DATABASE_URL` +
-  `DATABASE_AUTH_TOKEN`) — Turso. A remote URL always wins over file:.
+- `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` — the ONLY database credential
+  pair (v4.10 retired every `DATABASE_*` / `LIBSQL_*` alias). A remote URL
+  always wins over a `file:` URL.
 - `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` — the shared cache
   tier + deployment-wide rate limits (optional; fail-soft without).
 - `AUTH_SECRET` (required in prod, fail-closed), `CRON_SECRET`,
@@ -131,15 +143,15 @@ gitleaks. GitHub Actions is the only truth — re-run green before any release.
   timestamps are TEXT ISO strings on purpose. Do not "optimize" them back to
   INTEGER.
 - **Vercel + Turso integration injects per-deployment branch DBs** (`dpl-*`
-  hosts) that wipe on every redeploy — `DATABASE_URL`/`DATABASE_AUTH_TOKEN`
-  pointing at the MAIN database must win; `/health` reports the resolved
-  target and warns loudly.
+  hosts) that wipe on every redeploy — set `TURSO_DATABASE_URL` +
+  `TURSO_AUTH_TOKEN` at the MAIN database in Vercel → Settings → Environment
+  Variables; `/health` reports the resolved target and warns loudly.
 - **Open-Meteo rate-limits shared egress IPs** (HTTP 429) and data.gov.in is
   blocked from some sandboxes — upstream fetchers retry
   (`fetchJsonWithRetry`); CPCB failures are fail-soft everywhere. In CI the
   network is clean; locally use retries before suspecting the app.
-- **Local dev on a fresh clone**: `DATABASE_URL="file:../db/custom.db"` for
-  Prisma CLI (`db:push`); the app auto-resolves `db/custom.db` otherwise.
+- **Local dev on a fresh clone**: `TURSO_DATABASE_URL="file:../db/custom.db"`
+  for Prisma CLI (`db:push`); the app auto-resolves `db/custom.db` otherwise.
 - **Serverless ≠ persistent**: the refresher runs only on long-running hosts;
   on Vercel the caches are kept warm by SWR reads + the twice-daily cron
   prefetch. That is why the Redis tier matters — it is the shared warm tier.

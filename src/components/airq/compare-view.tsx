@@ -181,6 +181,12 @@ export default function CompareView({ data }: { data: AirQualityData }) {
           <div className="space-y-2">
             {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-9 w-full" />)}
           </div>
+        ) : error ? (
+          /* a failed grid is NOT an empty filter result — say so and offer the retry */
+          <p className="text-sm text-muted-foreground p-3">
+            The live grid is unavailable right now (your reading above still works — it is served
+            from the backend&apos;s pre-calculated snapshots). Tap the refresh icon to try again.
+          </p>
         ) : (
           /* native scroll — lighter and fully predictable on mobile browsers */
           <div className="max-h-[540px] overflow-y-auto scroll-slim -mr-2 pr-1" role="list" aria-label="City AQI ranking">

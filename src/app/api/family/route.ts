@@ -75,7 +75,7 @@ function dbUnavailable(): NextResponse {
   // SQLite may be missing/unwritable on ephemeral hosts — fail soft, keep the UI alive
   return NextResponse.json(
     {
-      error: 'Family data is unavailable on this deployment (SQLite). Configure DATABASE_URL and run `npm run db:push`, or deploy on a host with persistent disk.',
+      error: 'Family data is unavailable on this deployment (SQLite). Configure TURSO_DATABASE_URL and run `npm run db:push`, or deploy on a host with persistent disk.',
     },
     { status: 503 },
   )

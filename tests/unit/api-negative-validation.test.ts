@@ -16,7 +16,7 @@
  * node:test. These files follow the same convention so `npm test` picks them
  * up as part of the canonical 336+ passing suite.
  *
- * DETERMINISM: no network. This file pins DATABASE_URL to a fresh throwaway
+ * DETERMINISM: no network. This file pins TURSO_DATABASE_URL to a fresh throwaway
  * SQLite file in /tmp BEFORE any src/ import (module import order matters),
  * seeds one account, and drives the protected routes through real signed
  * session cookies — so the validation branches that run AFTER auth are
@@ -31,7 +31,7 @@ import { NextRequest } from 'next/server'
  * Environment pinning — MUST run before the first src/ import below.  *
  * ------------------------------------------------------------------ */
 const VAL_DB = `/tmp/aeroguard-negpath-val-${process.pid}.db`
-process.env.DATABASE_URL = `file:${VAL_DB}`
+process.env.TURSO_DATABASE_URL = `file:${VAL_DB}`
 for (const suffix of ['', '-journal', '-wal', '-shm']) {
   try { rmSync(`${VAL_DB}${suffix}`, { force: true }) } catch { /* fresh tmp — nothing to clean */ }
 }

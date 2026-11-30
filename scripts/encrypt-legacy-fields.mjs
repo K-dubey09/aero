@@ -12,7 +12,7 @@
  *     before the first write, so an operator can restore byte-exact state
  *
  * Usage:
- *   DATABASE_URL=... node scripts/encrypt-legacy-fields.mjs [--dry-run]
+ *   TURSO_DATABASE_URL=... TURSO_AUTH_TOKEN=... node scripts/encrypt-legacy-fields.mjs [--dry-run]
  *
  * Fields covered: FamilyMember.name / .conditions / .outdoorHabits / .locLabel,
  * User.emailEnc (legacy rows may predate per-field encryption), SavedLocation.label.
@@ -74,10 +74,10 @@ const decryptField = (blob) => {
   return ''
 }
 
-const url = process.env.DATABASE_URL ?? process.env.TURSO_DATABASE_URL
-const token = process.env.DATABASE_AUTH_TOKEN ?? process.env.TURSO_AUTH_TOKEN
+const url = process.env.TURSO_DATABASE_URL
+const token = process.env.TURSO_AUTH_TOKEN
 if (!url) {
-  console.error('[mig] DATABASE_URL (or TURSO_DATABASE_URL) is required')
+  console.error('[encrypt-legacy] TURSO_DATABASE_URL is required (local file: URLs also work)')
   process.exit(1)
 }
 const isRemote = /^libsql:/i.test(url) || /^https?:/i.test(url)

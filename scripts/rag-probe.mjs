@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 
-process.env.DATABASE_URL = `file:${join(mkdtempSync(join(tmpdir(), 'aero-rag-')), 'rag.db')}`
+process.env.TURSO_DATABASE_URL = `file:${join(mkdtempSync(join(tmpdir(), 'aero-rag-')), 'rag.db')}`
 process.env.AERO_LOCAL_SLM = 'off' // embedder only — no SLM load here
 
 const { ragTick, ragRetrieve, queueEmbed, queueAqiBriefFromCache } = await import('../src/lib/rag.ts')

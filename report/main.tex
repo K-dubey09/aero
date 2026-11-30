@@ -111,7 +111,7 @@ The project pursued six objectives that map directly onto the failures above. Ea
 
 \section{Scope and Deliverables}\label{sec:scope}
 
-The delivered system, AeroGuard AI, is a single Next.js 16 deployment that serves the dashboard, the REST and streaming APIs, the Telegram bot, and the scheduler \cite{nextjsdocs}. It ships with a PWA manifest for installation on phones, an in-app voice assistant, and a family profile store encrypted at rest. The project repository contains the full source, 225 unit tests plus a 46-check end-to-end harness, a continuous-integration workflow, operational documentation, and this report. The live deployment runs on Vercel with a Turso (libSQL) database in the Mumbai region, which keeps both the data and the serverless functions on the same side of the planet as their users \cite{tursodocs}\cite{vercelcron}.
+The delivered system, AeroGuard AI, is a single Next.js 16 deployment that serves the dashboard, the REST and streaming APIs, the Telegram bot, and the scheduler \cite{nextjsdocs}. It ships with a PWA manifest for installation on phones, an in-app voice assistant, and a family profile store encrypted at rest. The project repository contains the full source, 432 unit tests plus a 46-check end-to-end harness, a continuous-integration workflow, operational documentation, and this report. The live deployment runs on Vercel with a Turso (libSQL) database in the Mumbai region, which keeps both the data and the serverless functions on the same side of the planet as their users \cite{tursodocs}\cite{vercelcron}.
 
 \section{Report Organization}\label{sec:organization}
 
@@ -242,6 +242,33 @@ Figure~\ref{fig:flow} traces one dashboard load. The request enters the air-data
 }
 \caption{Data path of a single air-quality request. The cache and the windowed computation are the two accuracy-critical stages.}\label{fig:flow}
 \end{figure}
+
+% ============================================================
+% THREE-TIER DATA PLANE (v4.9 design; hardened in v4.10)
+% ============================================================
+\section{The Three-Tier Data Plane}\label{sec:plane}
+
+A refresh should never make a user wait on a government API, and request traffic should never exhaust an upstream quota. The backend therefore keeps every air-quality, ranking and forecast payload \emph{pre-calculated} in three tiers that are read top-down on every request and written down into all of them whenever a snapshot is (re)computed (Table~\ref{tab:plane}).
+
+\begin{table}tbp]
+\centering
+\caption{The three-tier data plane. Freshness decisions come from the payload's observation timestamp; Redis expiry is a retention window, not a correctness boundary.}\label{tab:plane}
+\small
+\begin{tabularx}{\textwidth}{@{}p{1.2cm} p{4.6cm} p{4.6cm} Y@{}}
+\toprule
+\textbf{Tier} & \textbf{Store} & \textbf{Retention} & \textbf{Answers in} \\
+\midrule
+L1 & process memory, per instance & bounded hot set & $\sim$0 ms \\
+L2 & Upstash Redis, shared by every instance & AQI, rank, prediction: 10--15 min; geocode: 24 h & $\sim$1--2 ms \\
+L3 & Turso \texttt{DataCache} (Prisma) & permanent until refreshed & $\sim$10--100 ms \\
+--- & CPCB feed and CAMS model & --- & only on a cold miss, TTL expiry or Hard Refresh \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Three properties make the plane robust. First, \emph{delta writes}: each stored row carries the SHA-256 of its payload, and the upsert is a single atomic \texttt{INSERT \ldots ON CONFLICT \ldots WHERE hash differs} statement, so an identical snapshot costs zero database writes and, crucially, a \emph{changed} snapshot is the only event that can trigger the retrieval-augmented embedding pipeline (Section~\ref{sec:ailayer}). Second, \emph{asymmetric refresh semantics}: air data treats a hard refresh as ``go and re-pull the upstream'', while user data (family profiles, saved places, agent settings) treats the database as the sole source of truth --- reads and page reloads never write it, a user mutation writes the database and the cache together, and a hard refresh re-reads the database even while the cached copy still has time-to-live left. Third, \emph{fail-soft degradation}: a lost Redis key is served from Turso and the cache repopulates; a fully unreachable Redis leaves the memory and database tiers answering with zero downtime, and the tier self-heals after a sixty-second cooldown on persistent hosts.
+
+The write order is itself a resilience decision, locked in v4.10 and pinned by unit tests: every refresh commits the \emph{database first} and only then overwrites the shared cache. The change is real the instant the database row is written --- which is also the instant the embedding trigger fires --- and during the database-to-cache window no reader is ever blocked, because fresh cache copies or the already-updated database answer them. Finally, a consistency invariant welds every user-facing surface to one methodology: comparison-grid model rows are computed through exactly the same CPCB averaging windows as the dashboard gauge (Section~\ref{sec:cpcb}), and the user's reading always flows through the same cache path, so two pages can no longer quote two different numbers for the same air.
 
 \section{The CPCB Engine}\label{sec:cpcb}
 
