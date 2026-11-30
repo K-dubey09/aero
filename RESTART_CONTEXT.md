@@ -1,7 +1,7 @@
 # RESTART_CONTEXT — pick the project back up in one read
 
 Everything a future session (or a new maintainer) needs to continue this
-project without re-deriving it. Last updated: **v4.10.0, 2026-12-01**.
+project without re-deriving it. Last updated: **v4.11.0, 2026-12-01**.
 
 ---
 
@@ -32,6 +32,8 @@ project without re-deriving it. Last updated: **v4.10.0, 2026-12-01**.
 | 4.7.0 | Data integrity: rank-by-value (`rankFor`), atomic compare snapshot, IST timestamps, CHANGELOG extracted |
 | 4.8.x | Cross-surface consistency locked by CI; final audit |
 | **4.9.0** | **The data plane: three-tier cache (memory → Upstash Redis → Turso) with delta writes, user-cache policy, env-parity CI gate** |
+| 4.10.0 | DB-first write order locked in code; TURSO_* canonical credential pair; cross-surface divergence ended |
+| **4.11.0** | **Private-by-owner AI: per-user family vector clusters + owner-scoped retrieval (SQL + ranker) + guard rails (input/content/scope/output) + cross-user cache-leak closure; speed: bom1 region, CDN edge cache on public GETs, CPCB negative cache; AUTH_SECRET / GEMINI_API_KEY canonicalised** |
 
 Submission context: the hack2skill window ran 2026-11-16 → 2026-11-29 IST
 with a limited number of "commit/submit" attempts; the challenge scoring used
@@ -72,6 +74,22 @@ upstream CPCB/CAMS — only cold miss, TTL expiry or Hard Refresh
 - `src/lib/user-cache.ts` — user-data policy: DB is source of truth, 24 h
   Redis TTL, write-through on mutation, hard-refresh bypasses the cache,
   ciphertext-only values.
+- **v4.11 PRIVACY (do not undo):** `family-note` RAG chunks are PRIVATE kind
+  rows (scope `user:<uid>`), refreshed ONLY from the family CRUD route; the
+  member name never enters an embedding (de-identified vector text; the
+  context line rides beside it AES-encrypted and is decrypted only for the
+  owner). `ragRetrieve` filters private kinds by owner in SQL AND `rankRows`
+  re-checks (`ownerScope`). Personalised answers are persisted with
+  `ownerUid`; the chat first-turn cache key carries a per-account dimension.
+- **v4.11 GUARD RAILS (do not undo):** `src/lib/guardrails.ts` — sanitize
+  every user message before any prompt (web + Telegram), sanitize every
+  stored string before it enters a prompt (RAG bodies, tool results), scrub
+  every composed answer for cross-user identifiers. Pure functions, 13 tests.
+- **v4.11 SPEED:** `vercel.json` pins `regions: ["bom1"]` (functions next to
+  the ap-south-1 DB); public place-derived GETs carry CDN `s-maxage` +
+  `stale-while-revalidate` (refresh modes stay `no-store`); a failed data.gov.in
+  attempt is negatively cached 10 min so cold fetches skip the doomed timeout
+  chain. Env names canonical: `AUTH_SECRET`, `GEMINI_API_KEY` — no aliases.
 - Wired into: `/api/air-quality`, `/api/compare`, `/api/geocode` (via
   data-store), `/api/family`, `/api/locations`, `user-settings.ts` (agent
   settings). Rate limiter reuses `redis.ts` (`aero:rl:*` keys).
@@ -83,7 +101,7 @@ npm ci                     # postinstall runs prisma generate
 npm run lint -- --max-warnings 0     # zero warnings gate
 npx tsc --noEmit                     # strict typecheck
 npm run verify:env                   # env-var parity gate (59 vars)
-npm test                             # 432 unit tests
+npm test                             # 449 unit tests
 npm run coverage                     # + c8 floors 65/70/70
 TURSO_DATABASE_URL="file:/tmp/x.db" npm run build   # production build
 TURSO_DATABASE_URL="file:/tmp/x.db" npm start        # standalone server on :3000
@@ -131,9 +149,11 @@ gitleaks. GitHub Actions is the only truth — re-run green before any release.
   always wins over a `file:` URL.
 - `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` — the shared cache
   tier + deployment-wide rate limits (optional; fail-soft without).
-- `AUTH_SECRET` (required in prod, fail-closed), `CRON_SECRET`,
+- `AUTH_SECRET` (required in prod, fail-closed; the ONLY auth secret name —
+  the `NEXTAUTH_SECRET` alias was retired in v4.11), `CRON_SECRET`,
   `TELEGRAM_BOT_TOKEN` (+ optional `TELEGRAM_WEBHOOK_SECRET`),
-  `GEMINI_API_KEY` (optional; SLM answers without it), `DATA_GOV_IN_API_KEY`
+  `GEMINI_API_KEY` (optional; SLM answers without it; the ONLY Gemini name —
+  `GOOGLE_*` aliases retired in v4.11), `DATA_GOV_IN_API_KEY`
   (optional; documented public sample key works).
 - Full list with setup instructions: `.env.example` (parity-enforced by CI).
 

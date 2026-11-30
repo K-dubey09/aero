@@ -41,7 +41,24 @@ fixed the "all users vanish after every deploy" class of bug.
 
 **Settings → Functions Region → Mumbai (bom1)**: the database lives in
 `aps-south1`, so same-region calls cut round-trip latency to single-digit
-milliseconds, and the AI provider is reachable from India.
+milliseconds, and the AI provider is reachable from India. Since v4.11 the
+region is ALSO pinned in `vercel.json` (`"regions": ["bom1"]`), so a fresh
+import lands in the right region without touching the dashboard.
+
+**After the first deploy, check `/health` → `dbTarget`:** if `host` starts
+with `dpl-`, production is on a PER-DEPLOYMENT BRANCH database (data wiped on
+every redeploy). Fix: point the Turso integration's Production environment at
+the main database, or add `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` manually
+in Settings → Environment Variables, then redeploy. `/health` prints this
+exact fix in its warning field.
+
+**Edge caching (v4.11):** the public, place-derived GETs
+(`/api/air-quality`, `/api/compare`, `/api/geocode`) send
+`Cache-Control: public, s-maxage=…, stale-while-revalidate=…` — Vercel's CDN
+answers repeat loads of the same place in milliseconds across all instances
+and cold starts. Soft/hard refresh requests are `no-store` and always reach
+the function. Do not add `s-maxage` to any endpoint that reads a session
+cookie.
 
 ## 3. Secrets (Settings → Environment Variables → Production)
 

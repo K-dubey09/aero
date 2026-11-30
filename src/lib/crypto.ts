@@ -10,9 +10,11 @@
  *    immediately (password change, compromise response).
  *
  * Fail-closed secret policy (no known fallback in production):
- *   AUTH_SECRET or NEXTAUTH_SECRET MUST be set in production — the module
- *   throws at boot otherwise. Dev/test keep a clearly-marked fallback so
- *   `npm run dev` works with zero configuration.
+ *   AUTH_SECRET MUST be set in production — the module throws at boot
+ *   otherwise. Dev/test keep a clearly-marked fallback so `npm run dev` works
+ *   with zero configuration. AUTH_SECRET is the ONLY secret name the app
+ *   reads (v4.11 canonicalisation — the NEXTAUTH_SECRET alias was retired so
+ *   the dashboard and the code always agree on the exact key).
  *
  * Key separation & rotation (zero-downtime):
  *   SESSION_KEY and LOOKUP_KEY always derive from the master secret, so
@@ -40,7 +42,9 @@ const MIN_SECRET_LEN = 24
 let productionSecretMissing = false
 
 function masterSecret(): string {
-  const secret = process.env.AUTH_SECRET?.trim() || process.env.NEXTAUTH_SECRET?.trim() || ''
+  // AUTH_SECRET is the only credential name (v4.11) — exactly the key the
+  // Vercel dashboard shows, so the code and the deployment always agree
+  const secret = process.env.AUTH_SECRET?.trim() || ''
   if (secret) {
     if (secret.length < MIN_SECRET_LEN) {
       console.error(

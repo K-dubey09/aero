@@ -12,6 +12,7 @@ import { aiAgentTurn } from '../ai-provider'
 import { functionCallContents, functionResponseContent, type GeminiContent } from '../gemini'
 import { AGENT_SYSTEM_PROMPT, AGENT_TOOLS } from './prompt'
 import { executeTool, compactResult } from './tools'
+import { sanitizeUserInput } from '../guardrails'
 import type { AgentAirSnapshot } from './snapshot'
 import type { AgentSubject, AgentTurn } from './types'
 
@@ -69,7 +70,10 @@ export interface RunAgentOpts {
  * letting each surface use its existing NLP fallback.
  */
 export async function runAgentTurn(opts: RunAgentOpts): Promise<AgentTurnResult> {
-  const { subject, userText, history = [], contextLines = [], noContext = false } = opts
+  const { subject, userText: rawUserText, history = [], contextLines = [], noContext = false } = opts
+  // INPUT GUARD: the user text is sanitised before it enters the conversation
+  // contents (callers may already have done this — idempotent and cheap).
+  const userText = sanitizeUserInput(rawUserText).text || rawUserText
   const deadline = Date.now() + (opts.budgetMs ?? 50_000)
   const callTimeout = opts.callTimeoutMs ?? 20_000
 

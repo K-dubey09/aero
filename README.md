@@ -12,7 +12,7 @@ AI briefings & insights · family health shield · predictive Telegram alerts ·
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-432%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-449%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -50,7 +50,7 @@ worse?*
   erroring, predicts crossings ~2 hours ahead on Telegram, and installs as a
   PWA that fits any phone screen.
 - **Clean and maintainable code.** Zero-warning lint with `any`/dead code
-  banned, typecheck and dependency audit as blocking gates, 432 unit tests +
+  banned, typecheck and dependency audit as blocking gates, 449 unit tests +
   a 46-check E2E harness, CI-enforced size ceilings (no production file
   exceeds 420 lines), a documented modularity contract
   ([`CONTRIBUTING.md`](CONTRIBUTING.md)) and the full process in
@@ -63,7 +63,7 @@ worse?*
 | **Code Quality** — structure, readability, maintainability | One job per module: the big engines are decomposed into focused packages (`src/lib/air-data/`, `agent/`, `telegram/`, `nlp/`, `ai/`, `scheduler/`, `db/`, `local-ai/`) behind stable facades; every production file ≤ 420 lines and every function ≤ 320 lines — **CI-enforced ESLint ceilings**; zero-warning ESLint bans `any`, non-null assertions and unused code; `tsc --noEmit` is a gate; architecture documented in the README + [`docs/agent.md`](docs/agent.md) + [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | **Security** — safe and responsible implementation | AES-256-GCM field encryption, scrypt passwords, signed sessions; same-origin + rate limits on AI endpoints; secret-token-validated Telegram webhook; `Bearer`-gated cron; security headers everywhere; no secrets or weights in the repo — see [`SECURITY.md`](SECURITY.md) |
 | **Efficiency** — optimal use of resources | In-process 135M SLM (no second server); event-triggered RAG embeddings with body-hash dedupe; DB-mediated serving so users never wait on upstreams; single-flight caches; bounded tool hops and wall-clock budgets; repo < 10 MB with runtime-downloaded weights |
-| **Testing** — validation of functionality | 432 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core, scheduler, quota, crypto, WCAG contrast, negative-path API suites, cross-surface consistency guards) + 46-check E2E harness + CI matrix on Node 22 and 24 |
+| **Testing** — validation of functionality | 449 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core + owner scoping, guard rails, scheduler, quota, crypto, WCAG contrast, negative-path API suites, cross-surface consistency guards) + 46-check E2E harness + CI matrix on Node 22 and 24 |
 | **Accessibility** — inclusive and usable design | Skip-to-content link, `role="log" aria-live` chat transcript, labelled dialogs, `aria-pressed` toggles, global `:focus-visible` indicator, `prefers-reduced-motion` honoured in CSS **and** framer-motion, English/Hindi/Hinglish input as first-class — and a unit test that converts the theme tokens through the CSS Color 4 pipeline and asserts **WCAG AA (≥ 4.5:1) for every rendered text pair** in both light and dark themes |
 | **Problem Statement Alignment** — relevance to the stated problem | Built around the urban-air persona end to end: station-first CPCB accuracy, family health shield, personal alert thresholds, predictive Telegram warnings, activity guidance, multilingual chat — every feature above traces to an air-quality need, not to generic AI demo |
 
@@ -148,6 +148,21 @@ every request:
   unreachable entirely, the deployment fails soft onto L1+L3 (zero downtime)
   and the tier self-heals after a 60 s cooldown on persistent hosts. The live
   tier state is reported by `/api/ai-status` (`dataCache.redis`).
+- **Edge tier (v4.11).** The public, place-derived GETs (`/api/air-quality`,
+  `/api/compare`, `/api/geocode`) now carry CDN cache headers
+  (`s-maxage` + `stale-while-revalidate`), so repeat loads of the same place
+  are answered at the edge in milliseconds — across every instance and every
+  cold start, even with no Upstash tier configured. Soft/hard refresh stay
+  `no-store` and always reach the function.
+- **Region colocation (v4.11).** `vercel.json` pins `regions: ["bom1"]` —
+  the functions run in Mumbai, next to the ap-south-1 Turso database and the
+  users, removing the cross-ocean database round trip that dominated cold
+  latency.
+- **Fast cold path even when the CPCB gateway is down (v4.11).** A failed
+  data.gov.in attempt is negatively cached for 10 minutes (memory + shared
+  store) and the page walk stops at the first fully failed page, so cold
+  fetches fall straight through to the labelled model estimate instead of
+  burning their timeout chain.
 - **User data plays a different, stricter game** (`src/lib/user-cache.ts`):
   the DATABASE is the source of truth. Reads are cached under a **long 24 h
   TTL** (family, saved places, agent settings); a user mutation is written to
@@ -207,6 +222,33 @@ Turso (`src/lib/user-settings.ts`) and **syncs across both surfaces**:
 
 The retired `gemini` mode is accepted for compatibility and stored as `auto`
 (it can no longer steer any reply to a remote model).
+
+## Private by construction — per-owner AI, guard rails on every path (v4.11)
+
+Family data now lives in the RAG store as **per-user vector clusters**, and
+the retrieval of that cluster is provably owner-only:
+
+- **Your family, only your cluster.** Every family member change refreshes a
+  private `family-note` chunk scoped `user:<your-uid>` (server-side, from the
+  encrypted DB rows — never from client-supplied context). AERO's answers on
+  web and Telegram are grounded in the asker's OWN family data; other AQI and
+  knowledge chunks stay public to everyone.
+- **Names never enter a vector.** The embedded text is de-identified
+  (age group, conditions, outdoor hours, place — no names); the full context
+  line rides beside the vector as AES-256-GCM ciphertext and is decrypted only
+  at retrieval time, only for the matching owner.
+- **Owner scoping is enforced twice** — in SQL (`AND (kind <> 'family-note' OR
+  scope = ?)`) and again in the pure ranker — so no corrupted row, no future
+  caller and no prompt trick can pull another account's cluster. Guests see
+  zero family data. Personalised answers are cached and embedded
+  owner-scoped too.
+- **Guard rails on every path.** Every user message (web + Telegram) is
+  sanitised before any prompt is built; every stored string (RAG bodies, tool
+  results) is neutralised before it enters a prompt (indirect prompt
+  injection cannot speak as the system); every composed answer is scrubbed
+  for cross-user identifiers before it leaves the server. The worst an
+  injected question can achieve is to influence the ATTACKER'S OWN reply.
+  The four layers are pure, unit-tested functions in `src/lib/guardrails.ts`.
 
 ## How the numbers stay accurate
 
@@ -361,15 +403,18 @@ Next.js 16 (App Router, single deployment — UI + API + scheduler)
 │              (three-tier data plane: memory → Upstash Redis → Turso, delta writes)
 │            agent/ (tool loop) · nlp/ (30+ intents + tool bridge)
 │            ai/ (provider routing) · local-ai/ + local-brain.ts (on-device SLM)
-│            rag.ts (triggered embeddings) · user-settings.ts (control-plane KV)
+│            rag.ts (triggered, owner-scoped embeddings) · guardrails.ts (AI safety belt)
+│            user-settings.ts (control-plane KV)
 │            telegram/ · scheduler/ · db/ · messaging.ts · push-client.ts
 └─ Prisma + @prisma/adapter-libsql ← hosted Turso (libSQL), Mumbai
 ```
 
 Data flow: **CPCB feed + Open-Meteo CAMS → CPCB engine → memory · Upstash
-Redis (TTL 10–15 min) · Turso → API → UI/bot**. Freshly calculated snapshots
-land in all three tiers at once; the scheduler refreshes stored data every 12
-minutes (staggered, single-flight) so page loads never wait on upstreams.
+Redis (TTL 10–15 min) · Turso → CDN edge → API → UI/bot**. Freshly calculated
+snapshots land in all three tiers at once; the scheduler refreshes stored data
+every 12 minutes (staggered, single-flight) so page loads never wait on
+upstreams. The full architecture, written from the code, lives in
+[`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## Production performance — measured on the live deployment
 
@@ -448,7 +493,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 432 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core, WCAG contrast, negative-path API suites…) |
+| `npm test` | 449 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core + owner scoping, guard rails, WCAG contrast, negative-path API suites…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint (warnings are errors) |
@@ -503,13 +548,21 @@ scaffolding.
    `LIBSQL_*` alias), and a stray local file URL can never silently downgrade
    storage to ephemeral.
 3. Add `AUTH_SECRET`, `GEMINI_API_KEY`, `CRON_SECRET`,
-   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (all in the dashboard).
-4. Set the function region to **Mumbai (bom1)** — same region as the database,
-   correct side of the AI provider's geo rules.
-5. The Telegram webhook is **self-registering**: the first call to
+   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (all in the dashboard) —
+   these exact names are the only ones the code reads (v4.11 retired the
+   `NEXTAUTH_SECRET` and `GOOGLE_*` aliases too).
+4. The function region is pinned to **Mumbai (bom1)** in `vercel.json` — same
+   metro as the database and the users.
+5. Check `/health` → `dbTarget`: if the host starts with `dpl-` the production
+   environment is on a PER-DEPLOYMENT BRANCH database (data wiped on every
+   redeploy) — point the Turso integration's Production environment at your
+   main database, or add the `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` pair
+   manually, then redeploy.
+6. The Telegram webhook is **self-registering**: the first call to
    `GET /api/telegram/webhook` (and then once a day) asserts the registration
    with Telegram, including the signing secret. Zero manual setup.
-6. Verify `GET /health` → `"db":"ok"`, `"dbTarget":{"kind":"turso-remote"}`.
+7. Verify `GET /health` → `"db":"ok"`, `"dbTarget":{"kind":"turso-remote"}`
+   with NO `dpl-` prefix in the host.
 
 The full walkthrough — Turso CLI, BotFather, secrets without leaks, cron
 verification — is in [`docs/deployment.md`](docs/deployment.md).
@@ -529,7 +582,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **432 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **449 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
   local SLM prompt/validation/grounding gates, the RAG core (dimension/finiteness
   validation, ranking, purge, dedupe), the scheduler cooldowns, quota
@@ -559,6 +612,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 | Document | Contents |
 |---|---|
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | The system architecture, written from the code: every module, every flow, the invariants |
 | [`CHANGELOG.md`](CHANGELOG.md) | The full version history: what every release changed and why |
 | [`PROCESS.md`](PROCESS.md) | The operating manual: branch protection, the working cycle, every gate, versioning, deployment, submission checklist |
 | [`SECURITY.md`](SECURITY.md) | Security policy and the implemented protections, layer by layer |

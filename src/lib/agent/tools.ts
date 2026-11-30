@@ -16,6 +16,7 @@ import { saveAgentSettings, type BrainMode } from '../user-settings'
 import { resolveAgentPlaceAsync, PLACE_MAX } from './place'
 import { agentSnapshotFor, type AgentAirSnapshot } from './snapshot'
 import { memoryKey } from './memory'
+import { sanitizeContextText } from '../guardrails'
 import type { AgentSubject } from './types'
 
 const THRESHOLD_MIN = 30
@@ -255,10 +256,13 @@ export async function executeTool(
   }
 }
 
-/** Truncate a tool result so one runaway tool can never blow the context. */
+/** Truncate a tool result so one runaway tool can never blow the context, and
+ *  sanitise it (CONTENT GUARD): tool results enter the model conversation as
+ *  function responses — a compromised upstream or a poisoned stored row must
+ *  never be able to speak as the system through them. */
 export function compactResult(result: unknown): string {
   const s = typeof result === 'string' ? result : JSON.stringify(result)
-  return s.length > 1400 ? `${s.slice(0, 1400)}… (truncated)` : s
+  return sanitizeContextText(s.length > 1400 ? `${s.slice(0, 1400)}… (truncated)` : s)
 }
 
 /**

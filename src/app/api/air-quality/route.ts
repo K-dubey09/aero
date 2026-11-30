@@ -13,6 +13,24 @@ export const dynamic = 'force-dynamic'
 // keep AQI loads comfortably inside any plan's function-timeout window
 export const maxDuration = 60
 
+/**
+ * Edge-cache policy (v4.11 speed work):
+ *
+ *   plain reads   → `s-maxage=300, stale-while-revalidate=600`: the Vercel CDN
+ *                   serves repeat loads of the SAME place from the edge in a
+ *                   few milliseconds — across every serverless instance and
+ *                   every cold start, even with no Upstash tier configured —
+ *                   while the function's own three-tier store keeps serving
+ *                   and revalidating underneath. The payload is public,
+ *                   place-derived data (no session, no cookies, no
+ *                   personalisation), so edge sharing is safe.
+ *   refresh modes → `no-store`: soft/hard refresh must ALWAYS reach the
+ *                   function (the background revalidation and the upstream
+ *                   re-pull happen there), never a cached copy.
+ */
+const EDGE_CACHE = 'public, max-age=0, s-maxage=300, stale-while-revalidate=600'
+const NO_STORE = 'no-store, max-age=0'
+
 interface RawPayload {
   city: { id: string; name: string; region: string; lat: number; lon: number; isCustom?: boolean; nearestKm?: number | null }
   updatedAt: string
@@ -70,14 +88,14 @@ export async function GET(req: NextRequest) {
         const { value, updatedAt } = await getAirQuality(qs, (fn) => after(fn), { hard: true })
         return NextResponse.json(
           { ...value, analysis: enrich(value as RawPayload), refreshed: 'hard' },
-          { status: 200, headers: { 'X-Aero-Refreshed': 'hard', 'X-Aero-Updated-At': String(updatedAt) } },
+          { status: 200, headers: { 'Cache-Control': NO_STORE, 'X-Aero-Refreshed': 'hard', 'X-Aero-Updated-At': String(updatedAt) } },
         )
       } catch {
         // upstream blip — the backend store still answers (never a dead end)
         const { value } = await getAirQuality(qs, (fn) => after(fn))
         return NextResponse.json(
           { ...value, analysis: enrich(value as RawPayload), refreshed: 'hard-fallback', refreshNote: 'Live fetch failed — serving the last stored snapshot while the background refresh retries.' },
-          { status: 200, headers: { 'X-Aero-Refreshed': 'hard-fallback' } },
+          { status: 200, headers: { 'Cache-Control': NO_STORE, 'X-Aero-Refreshed': 'hard-fallback' } },
         )
       }
     }
@@ -86,7 +104,10 @@ export async function GET(req: NextRequest) {
     // only awaited on a cold key, and stale copies revalidate in the
     // background AFTER the response is sent
     const { value } = await getAirQuality(qs, (fn) => after(fn), soft ? { refresh: true } : {})
-    const headers: Record<string, string> = { ...(soft ? { 'X-Aero-Refreshed': 'soft' } : {}) }
+    const headers: Record<string, string> = {
+      'Cache-Control': soft ? NO_STORE : EDGE_CACHE,
+      ...(soft ? { 'X-Aero-Refreshed': 'soft' } : {}),
+    }
     return NextResponse.json(
       { ...value, analysis: enrich(value as RawPayload), ...(soft ? { refreshed: 'soft' } : {}) },
       { status: 200, headers },

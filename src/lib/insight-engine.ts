@@ -49,6 +49,10 @@ export interface InsightBody {
   activities?: string
   members?: MemberInsightCtx[]
   compare?: CompareCtx
+  /** uid of the signed-in asker (v4.11) — health insights embed family names,
+   *  so their persisted copy + RAG chunk are OWNER-SCOPED and can never be
+   *  read back by another account. Omitted/undefined for guests. */
+  ownerUid?: string | null
 }
 
 export interface InsightResult {
@@ -167,6 +171,11 @@ export interface ResolvedInsight extends InsightResult {
  * Resolve one insight: NLP-FIRST BY DESIGN — summaries must never consume
  * model quota (the deterministic grounded engine answers directly), with the
  * same subtle-TTL caching as before so repeat readers are instant.
+ *
+ * v4.11: personalised (mode=health with members) results are persisted with
+ * the owner's uid — the RAG chunk is private to that account; AND the
+ * persisted copy is written only when the value was freshly computed, not on
+ * every cache hit (a hit used to cost one DB write per request).
  */
 export async function resolveInsight(body: InsightBody): Promise<ResolvedInsight> {
   const key = insightCacheKey(body)
@@ -187,7 +196,12 @@ export async function resolveInsight(body: InsightBody): Promise<ResolvedInsight
     },
   })
 
-  // persist for every later reader (other instances, cold starts, cron)
-  await writeAiEntry(key, JSON.stringify(value), { model: value.model }).catch(() => undefined)
+  // persist for every later reader (other instances, cold starts, cron) —
+  // ONLY on a fresh computation; a cache hit must not pay a DB write.
+  // Personalised results (family names inside) are OWNER-SCOPED in the store.
+  if (state !== 'hit') {
+    const ownerUid = body.members?.length ? body.ownerUid ?? null : null
+    void writeAiEntry(key, JSON.stringify(value), { model: value.model, ownerUid }).catch(() => undefined)
+  }
   return { ...value, cached: state === 'hit', source: state === 'hit' ? 'memory' : 'nlp' }
 }

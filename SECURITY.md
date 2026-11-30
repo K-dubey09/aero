@@ -21,9 +21,13 @@ the same gate process as any other change; no exception merges.
   a platform environment variable; [`.env.example`](.env.example) documents
   each one and `.env.local` is git-ignored. **Gitleaks scans every commit's
   history in CI** — an accidental token cannot land unnoticed.
-- The hosted database is addressed by its integration names
-  (`TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`) — a stray local `file:` URL can
-  never silently downgrade production storage.
+- **Canonical credential names (v4.10/v4.11).** `TURSO_DATABASE_URL` /
+  `TURSO_AUTH_TOKEN` are the only database pair, `AUTH_SECRET` the only auth
+  secret, `GEMINI_API_KEY` the only Gemini credential, and
+  `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` the only cache pair —
+  each is the single name the code reads, matching the dashboard exactly
+  (retired aliases can never resolve a stale or hidden key). A stray local
+  `file:` URL can never silently downgrade production storage.
 - **FAIL-CLOSED authentication (v4.6):** production refuses to authenticate
   while `AUTH_SECRET` is unset (the request-time guard in
   [`src/lib/crypto.ts`](src/lib/crypto.ts)) — a well-known fallback can never
@@ -62,13 +66,29 @@ the same gate process as any other change; no exception merges.
   non-null assertions) plus zero-warning enforcement keep unsafe patterns
   out; `npm audit` blocks high/critical production vulnerabilities.
 
-**AI-specific safety**
+**AI-specific safety (guard rails, v4.11)**
 - Every generative reply (on-device SLM tier) must pass a grounding gate —
   no invented numbers, category echoed, advice direction preserved — before
   release; anything unverifiable falls back to the deterministic composer,
   so the assistant cannot hallucinate past its own database.
-- Family health profiles are never embedded or exposed to the model; tool
-  writes are guarded, clamped and confirmed with real values.
+- **Prompt-injection guard rails on every path** ([`src/lib/guardrails.ts`](src/lib/guardrails.ts)):
+  every user message (web + Telegram) is sanitised before any prompt is built
+  (INPUT GUARD); every stored string — RAG chunk bodies, agent tool results —
+  is neutralised before it enters a prompt, so indirect prompt injection
+  planted in persisted text cannot speak as the system (CONTENT GUARD); and
+  every composed answer is scrubbed for cross-user identifiers before it
+  leaves the server (OUTPUT GUARD). Flagged events are logged server-side.
+- **Per-owner family clusters in the vector store (v4.11).** Family profiles
+  ARE embedded — but as private per-user clusters that ONLY the owner's
+  authenticated context can retrieve: scope `user:<uid>`, filtered by owner in
+  SQL AND again in the pure ranker; guests retrieve none. The member NAME
+  never enters an embedding (the vector text is de-identified); the full
+  context line rides beside the vector as AES-256-GCM ciphertext and is
+  decrypted only at retrieval time, only for the matching owner. Personalised
+  answers are cached and embedded owner-scoped, so one account's family data
+  can never surface in another account's answer. The worst an injected
+  question can achieve is to influence the ATTACKER'S OWN reply.
+- Tool writes are guarded, clamped and confirmed with real values.
 
 **The shared cache tier (Upstash Redis, v4.9)**
 - **Ciphertext-only rule.** The Redis tier never holds plaintext personal

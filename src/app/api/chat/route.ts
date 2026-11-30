@@ -23,6 +23,7 @@ import { runAgentTurn, mentionsOtherLocation, type AgentSubject, type AgentTurn 
 import { loadAgentSettings } from '@/lib/user-settings'
 import { localSlmEnabled } from '@/lib/local-ai'
 import { requestId as reqId, logEvent } from '@/lib/obs'
+import { sanitizeUserInput, scrubCrossUserLeak } from '@/lib/guardrails'
 import { contextLines, type ChatMessage, type ChatContext } from '@/lib/chat/context'
 import { stripMarkdown, hashString } from '@/lib/chat/helpers'
 import { smartFallback } from '@/lib/chat/smart-fallback'
@@ -51,9 +52,20 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const history = (body.messages ?? [])
+  // INPUT GUARD (v4.11): every user-authored turn is sanitised BEFORE it
+  // reaches any prompt builder, the NLP intent engine or the SLM — direct
+  // prompt-injection phrasing is neutralised server-side, and the event is
+  // logged when it fires. The ORIGINAL history is never used downstream.
+  let injectionFlagged = false
+  const safeHistory = (body.messages ?? [])
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
     .slice(-14)
+    .map((m) => {
+      const g = m.role === 'user' ? sanitizeUserInput(m.content) : { text: m.content, flagged: false, reasons: [] }
+      if (g.flagged) injectionFlagged = true
+      return { role: m.role, content: g.text }
+    })
+  const history = safeHistory
   if (!history.length || history[history.length - 1].role !== 'user') {
     return Response.json({ error: 'No user message found' }, { status: 400 })
   }
@@ -92,6 +104,14 @@ export async function POST(req: NextRequest) {
   const lastQuestion = history[history.length - 1].content
   const firstTurn = history.filter((m) => m.role === 'user').length === 1
 
+  // personalised answers are OWNER-PRIVATE (v4.11): the first-turn answer
+  // cache key and the RAG chunk both carry a per-account dimension, so a
+  // reply grounded in one account's family data can never be served to — or
+  // embedded for — another account (or a guest). Guests keep a shared cache:
+  // they cannot have family data at all.
+  const ownerHash = signedIn ? hashString(`uid:${session?.uid ?? ''}`) : 'guest'
+  const personalized = signedIn && Boolean(ctx.members?.length)
+
   // Questions about OTHER places must bypass the first-turn cache: entries
   // written before the agent existed would forever answer "I can only analyse
   // <home>" — the agent can actually fetch those places now.
@@ -109,6 +129,7 @@ export async function POST(req: NextRequest) {
         ctx.location ?? 'unknown',
         Math.round((ctx.aqi ?? 0) / 25),
         hashString(lastQuestion.trim().toLowerCase()),
+        ownerHash, // per-account cache dimension — no cross-user answer reuse
       ].join(':')
     : null
 
@@ -116,7 +137,7 @@ export async function POST(req: NextRequest) {
     const chatTtl = subtleTtlMs(chatCacheKey, 90 * 60_000, 30 * 60_000) // answers live 1.5-2 h (subtle)
     const hit = getCached<string>(chatCacheKey, chatTtl)
     if (hit && hit.trim()) {
-      return Response.json({ reply: hit, cached: true })
+      return Response.json({ reply: scrubCrossUserLeak(hit), cached: true })
     }
     // persistent store — identical first-turn questions answered by any
     // instance (or a previous deployment) are served from our database
@@ -124,7 +145,7 @@ export async function POST(req: NextRequest) {
       const stored = await readAiEntry(chatCacheKey, chatTtl, 36 * 60 * 60_000)
       if (stored && stored.source !== 'db-degraded' && stored.text.trim()) {
         putCached(chatCacheKey, stored.text) // promote to memory for the next hit
-        return Response.json({ reply: stored.text, cached: true })
+        return Response.json({ reply: scrubCrossUserLeak(stored.text), cached: true })
       }
     } catch { /* malformed persisted copy — stream below */ }
   }
@@ -156,9 +177,11 @@ export async function POST(req: NextRequest) {
       // SLM tier. The remote agent below is reached ONLY when the operator
       // disabled this tier (AERO_LOCAL_SLM=off) — never by user modes.
       if (nlpMode || slmOn) {
-        const { text: reply, toolUsed, engine, model, usedSlm, slmError, slmAttempted } = await smartFallback(subject, history, ctx, settings)
+        const { text: rawReply, toolUsed, engine, model, usedSlm, slmError, slmAttempted } = await smartFallback(subject, history, ctx, settings)
+        // OUTPUT GUARD: cross-user identifiers are scrubbed before anything is streamed
+        const reply = scrubCrossUserLeak(rawReply)
         if (chatCacheKey && reply.trim() && !toolUsed) {
-          void writeAiEntry(chatCacheKey, reply, { degraded: engine !== 'local-slm' || !usedSlm }).catch(() => undefined)
+          void writeAiEntry(chatCacheKey, reply, { degraded: engine !== 'local-slm' || !usedSlm, ownerUid: personalized ? session?.uid ?? null : null }).catch(() => undefined)
         }
         send({
           type: 'meta',
@@ -190,6 +213,7 @@ export async function POST(req: NextRequest) {
           toolUsed,
           degraded: engine === 'local-slm' ? false : settings.brainMode !== 'nlp',
           signedIn,
+          ...(injectionFlagged ? { injectionFlagged: true } : {}),
         })
         send({
           type: 'done',
@@ -253,7 +277,7 @@ export async function POST(req: NextRequest) {
         })
         answeredModel = result.model ?? answeredModel
 
-        const answer = stripMarkdown(result.reply)
+        const answer = scrubCrossUserLeak(stripMarkdown(result.reply))
         if (!answer.trim()) throw new Error('Agent produced an empty answer')
         // "streaming, not chunking": the completed answer is released in small
         // deltas the browser renders progressively
@@ -272,7 +296,7 @@ export async function POST(req: NextRequest) {
         // other places must re-fetch fresh values
         if (chatCacheKey && result.hops === 0 && result.toolsUsed.length === 0 && full.trim()) {
           putCached(chatCacheKey, full.trim())
-          void writeAiEntry(chatCacheKey, full.trim()).catch(() => undefined)
+          void writeAiEntry(chatCacheKey, full.trim(), { ownerUid: personalized ? session?.uid ?? null : null }).catch(() => undefined)
         }
         send({
           type: 'done',
@@ -290,9 +314,10 @@ export async function POST(req: NextRequest) {
         const reason = err instanceof Error ? err.message : 'AI provider unavailable'
         console.error('[chat] AI degraded:', reason)
         if (streamed === 0) {
-          const { text: reply, engine, model } = await smartFallback(subject, history, ctx, settings)
+          const { text: rawFallback, engine, model } = await smartFallback(subject, history, ctx, settings)
+          const reply = scrubCrossUserLeak(rawFallback)
           if (chatCacheKey && reply.trim()) {
-            void writeAiEntry(chatCacheKey, reply, { degraded: true }).catch(() => undefined)
+            void writeAiEntry(chatCacheKey, reply, { degraded: true, ownerUid: personalized ? session?.uid ?? null : null }).catch(() => undefined)
           }
           for (const piece of smoothChunks(reply)) {
             const clean = stripMarkdown(piece)

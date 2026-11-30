@@ -111,6 +111,9 @@ export async function smartFallback(
       toolsEnabled: settings.toolsEnabled,
       surface: 'web',
       preferredTemplate: rewriteable ? (nlpText ?? undefined) : undefined,
+      // the signed-in asker's own private cluster (family-note + owner-scoped
+      // answers) is retrievable; guests retrieve public chunks only
+      ownerUid: subject.userId,
     })
     if (local?.text) {
       // usedSlm=true → SLM-composed and verified; usedSlm=false → the verified

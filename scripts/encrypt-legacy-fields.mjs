@@ -29,7 +29,6 @@ const { createCipheriv, createDecipheriv, scryptSync } = await import('node:cryp
 
 const MASTER =
   process.env.AUTH_SECRET?.trim() ||
-  process.env.NEXTAUTH_SECRET?.trim() ||
   (() => {
     if (process.env.NODE_ENV === 'production' && !process.env.AERO_MIG_ALLOW_DEV_SECRET) {
       console.error('[mig] refusing to run against the dev fallback secret in production — set AUTH_SECRET')

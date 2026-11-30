@@ -55,8 +55,7 @@ test('providerHealthy is false without configuration (degraded entries reuse)', 
   // no env vars set in the test process → provider 'none' → not healthy
   const saved = { g: process.env.GEMINI_API_KEY, o: process.env.OPENAI_API_KEY, ai: process.env.AI_API_KEY }
   delete process.env.GEMINI_API_KEY
-  delete process.env.GOOGLE_API_KEY
-  delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+  delete process.env.GEMINI_API_KEY
   delete process.env.OPENAI_API_KEY
   delete process.env.AI_API_KEY
   try {

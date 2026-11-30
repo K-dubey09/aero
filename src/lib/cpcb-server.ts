@@ -75,9 +75,19 @@ async function cachePut<T>(key: string, v: T): Promise<void> {
  */
 
 const FEED_STALE_OK_MS = 6 * 60 * 60 * 1000
+/**
+ * NEGATIVE-CACHE window for a failed gateway attempt (v4.11). When data.gov.in
+ * is down/blocked from the host, EVERY cold city feed used to pay the full
+ * multi-page timeout chain before falling back to the model path — that was
+ * the dominant cold-fetch latency when the probe shows "unreachable". After
+ * one failure the gateway is given up on for this window (memory + DataCache),
+ * and cold fetches fall straight through to the labelled model estimate.
+ */
+const FEED_NEG_TTL_MS = 10 * 60 * 1000
 const PAGE_SIZE = 100
 const PAGE_MAX = 14
-const PAGE_BUDGET_MS = 20_000
+const PAGE_BUDGET_MS = 12_000
+const PAGE_TIMEOUT_MS = 5_000
 const GEO_FAIL_TTL_MS = 24 * 60 * 60 * 1000 // retry broken lookups once a day
 const GEO_PER_REQUEST_BUDGET = 3 // Nominatim policy — stay small per request
 
@@ -137,13 +147,15 @@ async function fetchPageOnce(q: FeedPageQuery): Promise<CpcbFeed | null> {
   }
 }
 
-/** One page through every auth style until one returns parseable records. */
+/** One page through every auth style until one returns parseable records.
+ *  The per-call timeout is bounded (PAGE_TIMEOUT_MS) so a fully dead gateway
+ *  cannot own the request path. */
 async function fetchPage(q: FeedPageQuery): Promise<CpcbFeed | null> {
   const all: Array<'both' | 'query' | 'header'> = ['both', 'query', 'header']
   const order: Array<'both' | 'query' | 'header'> = [authStyle, ...all.filter((s) => s !== authStyle)]
   for (const style of order) {
     authStyle = style
-    const feed = await fetchPageOnce(q)
+    const feed = await fetchPageOnce({ ...q, timeoutMs: q.timeoutMs ?? PAGE_TIMEOUT_MS })
     if (feed && (feed.records.length > 0 || feed.total == null)) return feed
     if (feed && feed.records.length === 0 && feed.total === 0) return feed // genuinely empty (e.g. city filter matched nothing)
   }
@@ -155,6 +167,10 @@ async function fetchPage(q: FeedPageQuery): Promise<CpcbFeed | null> {
  * covered (or the safety limits trip). The per-request page cap of the
  * sample key (10 rows) and the real cap (1000) are both handled: the loop
  * simply advances by however many rows actually came back.
+ *
+ * v4.11: when the FIRST page fails under every auth style the gateway itself
+ * is down — walking further pages cannot help, so the walk stops immediately
+ * instead of burning its full budget on doomed attempts.
  */
 async function fetchPaged(q: Omit<FeedPageQuery, 'offset'>): Promise<CpcbFeed | null> {
   const pages: CpcbRecord[][] = []
@@ -163,7 +179,10 @@ async function fetchPaged(q: Omit<FeedPageQuery, 'offset'>): Promise<CpcbFeed | 
   const deadline = Date.now() + PAGE_BUDGET_MS
   for (let p = 0; p < PAGE_MAX && Date.now() < deadline; p++) {
     const page = await fetchPage({ ...q, offset })
-    if (!page) return pages.length ? accumulatePageRecords(pages, total) : null
+    if (!page) {
+      if (p === 0) return null // gateway unreachable — no point walking pages
+      return pages.length ? accumulatePageRecords(pages, total) : null
+    }
     if (p === 0) total = page.total
     if (!page.records.length) break
     pages.push(page.records)
@@ -179,9 +198,17 @@ interface CityCacheEntry { feed: CpcbFeed; ts: number }
 
 const memCity = new Map<string, CityCacheEntry>()
 const memCityInflight = new Map<string, Promise<CpcbFeed | null>>()
+/** in-memory half of the negative cache: city → ms timestamp of the last failure */
+const memCityNeg = new Map<string, number>()
 
 function cityCacheKey(feedCity: string): string {
   return `cpcb:city:${feedCity.toLowerCase().replace(/[^a-z]+/g, '-')}:v2`
+}
+
+/** Separate key for the negative marker — the last-good feed snapshot must
+ *  never be overwritten by a failure record. */
+function cityNegKey(feedCity: string): string {
+  return `${cityCacheKey(feedCity)}:neg`
 }
 
 async function fetchCityRecords(feedCity: string): Promise<CpcbFeed | null> {
@@ -191,6 +218,34 @@ async function fetchCityRecords(feedCity: string): Promise<CpcbFeed | null> {
     return null
   }
   return feed
+}
+
+/** True when the gateway recently failed for this city (memory first, then the shared store). */
+async function negativeMarked(city: string, keyNeg: string): Promise<boolean> {
+  const memAt = memCityNeg.get(city)
+  if (memAt && Date.now() - memAt < FEED_NEG_TTL_MS) return true
+  if (memAt) memCityNeg.delete(city)
+  try {
+    const env = await cacheGet<{ neg?: boolean }>(keyNeg)
+    if (env?.v?.neg && Date.now() - env.at < FEED_NEG_TTL_MS) return true
+  } catch { /* the shared marker is an optimisation */ }
+  return false
+}
+
+/** Remember a failed gateway attempt so cold fetches skip the timeout chain. */
+async function markNegative(city: string, keyNeg: string): Promise<void> {
+  memCityNeg.set(city, Date.now())
+  try {
+    await cachePut(keyNeg, { neg: true })
+  } catch { /* memory marker still works on this instance */ }
+}
+
+/** Clear the negative marker after a successful fetch (all tiers). */
+async function clearNegative(city: string, keyNeg: string): Promise<void> {
+  memCityNeg.delete(city)
+  try {
+    await cachePut(keyNeg, { neg: false })
+  } catch { /* best-effort */ }
 }
 
 /**
@@ -203,6 +258,7 @@ export async function getCityFeed(feedCity: string): Promise<CpcbFeed | null> {
   const city = feedCity.trim()
   if (!city) return null
   const key = cityCacheKey(city)
+  const keyNeg = cityNegKey(city)
 
   const mem = memCity.get(city)
   if (mem && Date.now() - mem.ts < CPCB_TTL_MS) return mem.feed
@@ -211,6 +267,11 @@ export async function getCityFeed(feedCity: string): Promise<CpcbFeed | null> {
   if (running) return running
 
   const job = (async (): Promise<CpcbFeed | null> => {
+    // NEGATIVE CACHE: a recent gateway failure short-circuits the whole chain
+    // (before even reading the last-good row) — cold fetches stay fast while
+    // data.gov.in is down, and the model path takes over, clearly labelled.
+    if (await negativeMarked(city, keyNeg)) return null
+
     const env = await cacheGet<{ feed: CpcbFeed }>(key)
     if (env && Date.now() - env.at < CPCB_TTL_MS) {
       memCity.set(city, { feed: env.v.feed, ts: env.at })
@@ -221,10 +282,13 @@ export async function getCityFeed(feedCity: string): Promise<CpcbFeed | null> {
       if (fresh) {
         memCity.set(city, { feed: fresh, ts: Date.now() })
         await cachePut(key, { feed: fresh })
+        await clearNegative(city, keyNeg)
         return fresh
       }
     } catch { /* fall through to stale */ }
-    // gateway down / city vanished — serve the last-good snapshot while it is young enough
+    // gateway down / city vanished — remember the failure, then serve the
+    // last-good snapshot while it is young enough
+    await markNegative(city, keyNeg)
     if (env && Date.now() - env.at < FEED_STALE_OK_MS) {
       memCity.set(city, { feed: env.v.feed, ts: env.at })
       return env.v.feed

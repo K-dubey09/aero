@@ -1,4 +1,12 @@
-# AERO Agent — architecture (v4.2)
+# AERO Agent — architecture (v4.11)
+
+> v4.11 additions: every entry into the brain passes the guard rails in
+> `src/lib/guardrails.ts` (input sanitisation → content sanitisation of stored
+> text → owner-scoped retrieval → output scrubbing), and RAG retrieval is
+> owner-aware — a signed-in asker's own `family-note` cluster (scope
+> `user:<uid>`) is retrievable; guests and other accounts retrieve none.
+> The worst an injected question can achieve is to influence the ATTACKER'S
+> OWN reply. See ARCHITECTURE.md §2 for the full pipeline.
 
 One agent, two mouths, and a control plane that lets every user decide how it
 thinks and what it may touch. This document maps the moving parts.

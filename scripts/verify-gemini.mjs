@@ -17,7 +17,7 @@
  * The key is never printed; errors are classified with remediation hints.
  */
 
-const KEY = (process.argv[2] || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim()
+const KEY = (process.argv[2] || process.env.GEMINI_API_KEY || '').trim()
 const BASE = 'https://generativelanguage.googleapis.com/v1beta'
 
 const c = {
@@ -161,8 +161,8 @@ Environment Variables), then redeploy:
 
   ${c.ok('GEMINI_API_KEY')} = <your key>
 
-Aliases also accepted with zero code changes: GOOGLE_API_KEY,
-GOOGLE_GENERATIVE_AI_API_KEY. Optional: GEMINI_MODEL pins one model.
+GEMINI_API_KEY is the only credential name the app reads (v4.11
+canonicalisation). Optional: GEMINI_MODEL pins one model.
 Full guide: README.md → "AI provider configuration".\n`)
   process.exit(0)
 }

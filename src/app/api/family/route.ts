@@ -3,6 +3,7 @@ import { db, ensureSchema } from '@/lib/db'
 import { getSessionUser } from '@/lib/auth'
 import { decryptField, encryptField } from '@/lib/crypto'
 import { invalidateUserCache, readUserCache, writeUserCache } from '@/lib/user-cache'
+import { deleteFamilyNotes, queueFamilyNoteEmbed } from '@/lib/rag'
 import type { FamilyMember } from '@prisma/client'
 
 export const dynamic = 'force-dynamic'
@@ -166,6 +167,17 @@ export async function POST(req: NextRequest) {
       },
     })
     await syncFamilyCache(session.uid)
+    // v4.11: the owner's RAG family-note chunk is refreshed from the SERVER-SIDE
+    // DB row (never from client-supplied context) — the per-user cluster the
+    // SLM retrieves stays in lock-step with the roster.
+    void queueFamilyNoteEmbed(session.uid, {
+      id: member.id,
+      name: body.name.trim().slice(0, 40),
+      ageGroup,
+      conditions: conditions.join(','),
+      outdoorHours: member.outdoorHours,
+      locLabel: loc.locLabel,
+    }).catch(() => undefined)
     return NextResponse.json(
       {
         member: {
@@ -220,6 +232,20 @@ export async function PUT(req: NextRequest) {
     if (body.alertThreshold !== undefined) data.alertThreshold = parseAlertThreshold(body.alertThreshold)
     await db.familyMember.update({ where: { id: body.id }, data })
     await syncFamilyCache(session.uid)
+    // v4.11: re-embed the owner's family-note from the UPDATED server-side row
+    try {
+      const fresh = await db.familyMember.findFirst({ where: { id: body.id, userId: session.uid } })
+      if (fresh) {
+        void queueFamilyNoteEmbed(session.uid, {
+          id: fresh.id,
+          name: decryptField(fresh.name),
+          ageGroup: fresh.ageGroup,
+          conditions: decryptField(fresh.conditions),
+          outdoorHours: fresh.outdoorHours,
+          locLabel: fresh.locLabel ? decryptField(fresh.locLabel) : null,
+        }).catch(() => undefined)
+      }
+    } catch { /* the cluster refreshes on the next mutation */ }
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('[family/PUT]', e instanceof Error ? e.message : e)
@@ -237,6 +263,8 @@ export async function DELETE(req: NextRequest) {
     // deleteMany scoped by owner — ids from other accounts are no-ops
     const res = await db.familyMember.deleteMany({ where: { id, userId: session.uid } })
     await syncFamilyCache(session.uid)
+    // v4.11: the vector cluster must never outlive its owner's data
+    if (res.count > 0) await deleteFamilyNotes(session.uid, id).catch(() => undefined)
     return NextResponse.json({ ok: res.count > 0 })
   } catch (e) {
     console.error('[family/DELETE]', e instanceof Error ? e.message : e)

@@ -35,12 +35,23 @@ export function adviceForCategory(category: string | undefined): string {
 /** BGE s2p prefix — MUST wrap retrieval QUERIES (never documents). */
 export const RAG_QUERY_PREFIX = 'Represent this sentence for searching relevant passages: '
 
-/** Chunk kinds. NO member/PII content is ever stored here (privacy: family
- *  names and conditions stay AES-encrypted in FamilyMember — the RAG store
- *  holds only city-scale and AI-output text). */
-export type RagKind = 'ai-answer' | 'aqi-brief' | 'briefing' | 'insight' | 'knowledge'
+/** Chunk kinds. City-scale and AI-output text is PUBLIC (retrievable for any
+ *  asker); `family-note` is the PRIVATE per-owner kind (v4.11): family
+ *  profiles live in the vector store as per-user clusters — scope
+ *  `user:<uid>`, owner-filtered at retrieval time — and the member NAME never
+ *  rides in an embedding (the embedding text is de-identified, the name stays
+ *  AES-256-GCM encrypted beside the vector, decrypted only for the owner). */
+export type RagKind = 'ai-answer' | 'aqi-brief' | 'briefing' | 'insight' | 'knowledge' | 'family-note'
 
-export const RAG_KINDS: RagKind[] = ['ai-answer', 'aqi-brief', 'briefing', 'insight', 'knowledge']
+export const RAG_KINDS: RagKind[] = ['ai-answer', 'aqi-brief', 'briefing', 'insight', 'knowledge', 'family-note']
+
+/** Kinds whose chunks are PRIVATE per owner — never served across accounts,
+ *  not even when a query vector happens to land close to them. */
+export const PRIVATE_KINDS: RagKind[] = ['family-note']
+
+export function isPrivateKind(kind: string): boolean {
+  return (PRIVATE_KINDS as string[]).includes(kind)
+}
 
 export function isRagKind(v: string): v is RagKind {
   return (RAG_KINDS as string[]).includes(v)
@@ -128,11 +139,18 @@ export function rowStale(row: Pick<RagRow, 'embedding' | 'embVersion'>): boolean
 }
 
 /** Pure + tested: rank rows for one query — scope-exact first, then kind order,
- *  then cosine. minScore keeps weak matches out of the prompt. */
+ *  then cosine. minScore keeps weak matches out of the prompt.
+ *
+ *  OWNER SCOPING (v4.11): rows of a PRIVATE kind (family-note) are only ever
+ *  ranked when `ownerScope` matches the row's scope EXACTLY — the same guard
+ *  the SQL layer applies, repeated here so a corrupted row, a wrong WHERE
+ *  clause or a future caller cannot leak another account's cluster. With no
+ *  ownerScope, private rows are dropped unconditionally (guests see zero
+ *  family data). */
 export function rankRows(
   queryVec: ArrayLike<number>,
   rows: RagRow[],
-  opts: { kinds?: string[]; scope?: string | null; topK?: number; minScore?: number } = {},
+  opts: { kinds?: string[]; scope?: string | null; ownerScope?: string | null; topK?: number; minScore?: number } = {},
 ): Array<{ row: RagRow; score: number }> {
   if (!isValidVector(queryVec)) return [] // a malformed query ranks nothing
   const topK = opts.topK ?? 4
@@ -142,6 +160,7 @@ export function rankRows(
   for (const row of rows) {
     if (!row.embedding || Math.round(row.embVersion) !== EMBED_VERSION) continue
     if (kinds && !kinds.has(row.kind)) continue
+    if (isPrivateKind(row.kind) && (!opts.ownerScope || row.scope !== opts.ownerScope)) continue
     const vec = decodeVector(row.embedding)
     if (!vec || vec.length !== EMBED_DIM) continue
     let score = cosine(queryVec, vec)

@@ -1,11 +1,13 @@
 /**
  * @module ai/provider-config
  * Provider resolution for the portable AI layer (env-only, no network): which
- * brain is configured (native Gemini via GEMINI_API_KEY aliases, any
- * OpenAI-compatible endpoint via AI_API_KEY/OPENAI_API_KEY) and which model
- * names to use (GEMINI_MODEL pin, display default, static candidate chain).
- * aiProviderInfo() never returns secrets; no key configured → 'none' so
- * callers degrade to their deterministic templates.
+ * brain is configured (native Gemini via GEMINI_API_KEY — the ONLY Gemini
+ * credential name since the v4.11 canonicalisation, so the dashboard and the
+ * code always agree; any OpenAI-compatible endpoint via AI_API_KEY/
+ * OPENAI_API_KEY) and which model names to use (GEMINI_MODEL pin, display
+ * default, static candidate chain). aiProviderInfo() never returns secrets;
+ * no key configured → 'none' so callers degrade to their deterministic
+ * templates.
  */
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta'
@@ -19,12 +21,10 @@ export interface ProviderInfo {
 }
 
 export function geminiKey(): string | null {
-  return (
-    process.env.GEMINI_API_KEY ??
-    process.env.GOOGLE_API_KEY ??
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY ??
-    null
-  )
+  // GEMINI_API_KEY is the single canonical name (v4.11) — the GOOGLE_*
+  // aliases were retired so a deployment can never silently resolve a key
+  // the dashboard does not show
+  return process.env.GEMINI_API_KEY?.trim() || null
 }
 
 /** Overridable so tests and restricted networks can point at a compatible endpoint. */

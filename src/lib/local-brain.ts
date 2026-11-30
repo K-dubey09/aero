@@ -33,6 +33,7 @@ import {
 } from './local-ai'
 import { adviceForCategory } from './rag-core'
 import { ragRetrieve, type RagHit } from './rag'
+import { sanitizeContextText, privateScopeFor } from './guardrails'
 
 export interface LocalBrainTurn {
   subject?: AgentSubject
@@ -49,6 +50,10 @@ export interface LocalBrainTurn {
    *  intent reply) — used as the template AND the floor; without it the
    *  skeleton is composed from the facts here */
   preferredTemplate?: string
+  /** authenticated owner uid (v4.11): when set, RAG retrieval also includes
+   *  this user's OWN private cluster (family-note + owner-scoped ai-answers);
+ *  when unset (guests) private chunks are excluded entirely */
+  ownerUid?: string | null
 }
 
 export interface LocalBrainResult {
@@ -127,7 +132,9 @@ export function composeSkeleton(facts: string[], _question = ''): string | null 
  */
 export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainResult | null> {
   if (!localSlmEnabled()) return null
-  const question = (opts.question ?? '').trim()
+  // belt-and-braces: the question is sanitised here too — callers already run
+  // the INPUT GUARD, this guarantees the SLM prompt can never carry raw text
+  const question = sanitizeContextText(opts.question ?? '', 400)
   if (!question) return null
   const lang: NlpLang = detectLanguage(question)
 
@@ -170,13 +177,23 @@ export async function localBrainTurn(opts: LocalBrainTurn): Promise<LocalBrainRe
     }
   }
 
-  // 2. RAG over our own database (past answers, AQI summaries, static knowledge)
+  // 2. RAG over our own database (past answers, AQI summaries, static
+  // knowledge — plus, for a signed-in asker, their OWN private cluster:
+  // family-note chunks + owner-scoped past answers). Private chunks of other
+  // accounts are excluded at the SQL layer and again in the pure ranker, so
+  // no injection attempt in the question can widen the retrieval scope.
   let rag: RagHit[] = []
   try {
-    rag = await ragRetrieve(question, { topK: 4 })
+    rag = await ragRetrieve(question, {
+      topK: 4,
+      ownerScope: opts.ownerUid ? privateScopeFor(opts.ownerUid) : null,
+    })
   } catch {
     rag = []
   }
+  // CONTENT GUARD: stored chunk text is neutralised before it enters a prompt
+  // (indirect prompt injection planted in a persisted answer cannot speak)
+  rag = rag.map((h) => ({ ...h, body: sanitizeContextText(h.body, 500), title: sanitizeContextText(h.title, 120) })).filter((h) => h.body)
   if (!groundable(facts, rag)) return null
 
   // 4 (floor first): the template is ALWAYS computed — it is the honest

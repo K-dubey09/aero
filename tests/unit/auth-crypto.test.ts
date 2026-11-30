@@ -56,7 +56,7 @@ test('zero-downtime key rotation: PREVIOUS key still decrypts rows written befor
   // 2. operator rotates EXACTLY as documented in SECURITY.md: a NEW current
   //    key, and the OLD master secret (whatever AUTH_SECRET resolved to —
   //    here the dev fallback) as ENCRYPTION_KEY_PREVIOUS
-  const OLD_MASTER = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || 'aeroguard-insecure-default-secret-set-AUTH_SECRET'
+  const OLD_MASTER = process.env.AUTH_SECRET || 'aeroguard-insecure-default-secret-set-AUTH_SECRET'
   process.env.ENCRYPTION_KEY_CURRENT = 'rotation-test-current-key-0123456789abcdef'
   process.env.ENCRYPTION_KEY_PREVIOUS = OLD_MASTER
   const afterRotation = encryptField('written after rotation')

@@ -9,6 +9,16 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 /**
+ * Edge-cache policy (v4.11): the whole snapshot is place-derived (the "you"
+ * block comes from the request's own coordinates, never from a session or a
+ * cookie), so the CDN may share responses per URL — repeat loads of the same
+ * coordinates are answered at the edge in milliseconds while the three-tier
+ * store keeps serving underneath. Response bodies embed their own observation
+ * instants, so a cached copy stays honest about its age.
+ */
+const EDGE_CACHE = 'public, max-age=0, s-maxage=180, stale-while-revalidate=420'
+
+/**
  * City-comparison snapshot — ONE atomic response.
  *
  * Data-integrity contract (v4.7):
@@ -43,7 +53,7 @@ export async function GET(req: NextRequest) {
       const observedAt = cities.find((c) => c.observedAt)?.observedAt ?? null
       return NextResponse.json(
         { cities, you: null, observedAt, updatedAt } satisfies CompareSnapshot,
-        { status: 200 },
+        { status: 200, headers: { 'Cache-Control': EDGE_CACHE } },
       )
     }
 
@@ -68,7 +78,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json(
       { cities, you, observedAt, updatedAt } satisfies CompareSnapshot,
-      { status: 200 },
+      { status: 200, headers: { 'Cache-Control': EDGE_CACHE } },
     )
   } catch (e) {
     return NextResponse.json(

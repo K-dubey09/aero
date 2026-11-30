@@ -117,7 +117,7 @@ export async function GET() {
     dbTarget: dbTargetInfo(),
     dbWriteProbe: probe,
     storage: counts,
-    authSecret: process.env.AUTH_SECRET?.trim() || process.env.NEXTAUTH_SECRET?.trim()
+    authSecret: process.env.AUTH_SECRET?.trim()
       ? 'set'
       : 'default (sessions forgeable + field encryption shared across deployments — set AUTH_SECRET in Vercel → Environment Variables)',
     ai: {

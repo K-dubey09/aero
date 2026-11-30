@@ -17,7 +17,7 @@ function probe(env: Record<string, string | undefined>): string {
 }
 
 test('production WITHOUT AUTH_SECRET: the guard refuses authentication (fail-closed)', () => {
-  const out = probe({ NODE_ENV: 'production', AUTH_SECRET: '', NEXTAUTH_SECRET: '' })
+  const out = probe({ NODE_ENV: 'production', AUTH_SECRET: '' })
   assert.match(out, /GUARD-THREW: AUTH_SECRET is required in production/, `got: ${out}`)
 })
 
@@ -27,6 +27,6 @@ test('production WITH a configured secret: the guard passes', () => {
 })
 
 test('dev without any secret: zero-config stays working', () => {
-  const out = probe({ NODE_ENV: 'development', AUTH_SECRET: '', NEXTAUTH_SECRET: '' })
+  const out = probe({ NODE_ENV: 'development', AUTH_SECRET: '' })
   assert.match(out, /GUARD-PASSED/, `got: ${out}`)
 })

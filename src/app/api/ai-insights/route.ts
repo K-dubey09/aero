@@ -33,7 +33,10 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const result = await resolveInsight(body)
+  // ownerUid (v4.11): when signed in, personalised results are OWNER-SCOPED
+  // in the persisted store + RAG — family names in a health insight can never
+  // be re-served to (or embedded for) another account.
+  const result = await resolveInsight({ ...body, ownerUid: session?.uid ?? null })
   return NextResponse.json(result)
 }
 

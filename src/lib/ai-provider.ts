@@ -3,7 +3,7 @@
  *
  * Resolution order for text generation (first configured provider wins):
  *   1. AI_PROVIDER=gemini|openai — explicit override
- *   2. GEMINI_API_KEY (aliases GOOGLE_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY)
+ *   2. GEMINI_API_KEY (the only Gemini credential name — v4.11 canonicalisation)
  *      — native Google Gemini Generative Language API. The best Flash model
  *      available on the key is negotiated automatically at runtime
  *      (ListModels, ranked, cached, sticky winner) — a fresh key works with

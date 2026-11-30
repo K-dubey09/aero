@@ -250,7 +250,7 @@ Figure~\ref{fig:flow} traces one dashboard load. The request enters the air-data
 
 A refresh should never make a user wait on a government API, and request traffic should never exhaust an upstream quota. The backend therefore keeps every air-quality, ranking and forecast payload \emph{pre-calculated} in three tiers that are read top-down on every request and written down into all of them whenever a snapshot is (re)computed (Table~\ref{tab:plane}).
 
-\begin{table}tbp]
+\begin{table}[htbp]
 \centering
 \caption{The three-tier data plane. Freshness decisions come from the payload's observation timestamp; Redis expiry is a retention window, not a correctness boundary.}\label{tab:plane}
 \small
@@ -269,6 +269,8 @@ L3 & Turso \texttt{DataCache} (Prisma) & permanent until refreshed & $\sim$10--1
 Three properties make the plane robust. First, \emph{delta writes}: each stored row carries the SHA-256 of its payload, and the upsert is a single atomic \texttt{INSERT \ldots ON CONFLICT \ldots WHERE hash differs} statement, so an identical snapshot costs zero database writes and, crucially, a \emph{changed} snapshot is the only event that can trigger the retrieval-augmented embedding pipeline (Section~\ref{sec:ailayer}). Second, \emph{asymmetric refresh semantics}: air data treats a hard refresh as ``go and re-pull the upstream'', while user data (family profiles, saved places, agent settings) treats the database as the sole source of truth --- reads and page reloads never write it, a user mutation writes the database and the cache together, and a hard refresh re-reads the database even while the cached copy still has time-to-live left. Third, \emph{fail-soft degradation}: a lost Redis key is served from Turso and the cache repopulates; a fully unreachable Redis leaves the memory and database tiers answering with zero downtime, and the tier self-heals after a sixty-second cooldown on persistent hosts.
 
 The write order is itself a resilience decision, locked in v4.10 and pinned by unit tests: every refresh commits the \emph{database first} and only then overwrites the shared cache. The change is real the instant the database row is written --- which is also the instant the embedding trigger fires --- and during the database-to-cache window no reader is ever blocked, because fresh cache copies or the already-updated database answer them. Finally, a consistency invariant welds every user-facing surface to one methodology: comparison-grid model rows are computed through exactly the same CPCB averaging windows as the dashboard gauge (Section~\ref{sec:cpcb}), and the user's reading always flows through the same cache path, so two pages can no longer quote two different numbers for the same air.
+
+The v4.11 revision added a fourth tier above the three and attacked the two remaining sources of cold latency. The public, place-derived GET responses carry CDN cache headers with stale-while-revalidate semantics, so the edge network serves repeat loads of the same place in milliseconds across every serverless instance and every cold start --- with or without the shared Redis tier --- while the refresh modes themselves are marked uncacheable so they always reach the function. The deployment pins its function region next to the database (Mumbai), which removed the intercontinental database round trip that dominated a cold write probe. And because the official CPCB gateway is occasionally unreachable from datacentre egress IPs, a failed gateway attempt is now remembered for ten minutes: the first cold fetch pays the timeout chain once, every subsequent cold fetch falls straight through to the labelled model estimate instead of re-attending the same outage.
 
 \section{The CPCB Engine}\label{sec:cpcb}
 
@@ -360,7 +362,7 @@ Unknown & free text & Gentle steer toward air-quality skills \\
 
 \section{Security Design}\label{sec:security}
 
-Security is layered so that no single control is load-bearing \cite{owasp2021}. Browser-side abuse is stopped by a same-origin guard that rejects cross-site fetch metadata and mismatching Origin headers before any model quota is spent. Per-account and per-IP sliding-window rate limiters cap every expensive route. The Telegram webhook validates the secret-token header that the registration endpoint negotiated with Telegram at setup time. Cron and administrative routes require the bearer secret that Vercel sends automatically. At rest, personal fields are encrypted with keys derived from \texttt{AUTH\_SECRET}, passwords use scrypt with per-user salts, and sessions are HMAC-signed cookies. Table~\ref{tab:security} maps the threat to the control.
+Security is layered so that no single control is load-bearing \cite{owasp2021}. Browser-side abuse is stopped by a same-origin guard that rejects cross-site fetch metadata and mismatching Origin headers before any model quota is spent. Per-account and per-IP sliding-window rate limiters cap every expensive route. The Telegram webhook validates the secret-token header that the registration endpoint negotiated with Telegram at setup time. Cron and administrative routes require the bearer secret that Vercel sends automatically. At rest, personal fields are encrypted with keys derived from \texttt{AUTH\_SECRET}, passwords use scrypt with per-user salts, and sessions are HMAC-signed cookies. Since v4.11 the credential names themselves are canonical --- \texttt{AUTH\_SECRET}, \texttt{GEMINI\_API\_KEY}, \texttt{TURSO\_DATABASE\_URL}, \texttt{TURSO\_AUTH\_TOKEN} and the Upstash pair are each the single name the code reads, matching the deployment dashboard exactly, so a stale or hidden key can never silently take effect. Table~\ref{tab:security} maps the threat to the control; the three new rows are the guard-rail layers of Section~\ref{sec:ailayer}.
 
 \begin{table}[htbp]
 \centering
@@ -376,6 +378,9 @@ Forged webhook calls & Secret-token header validation & Telegram webhook \\
 Unauthorised cron or admin calls & Bearer \texttt{CRON\_SECRET}, constant-time compare & Cron + register routes \\
 Credential leakage & Secrets only in platform env; never logged & Whole repository \\
 Personal-data exposure at rest & AES-256-GCM field encryption, scrypt passwords & Database layer \\
+Direct prompt injection in chat & Input sanitisation before any prompt is built & Guard rails \\
+Indirect injection via stored text & Content sanitisation of RAG bodies and tool results & Guard rails \\
+Cross-account data grab through the AI & Owner-scoped retrieval (SQL + ranker), output scrubbing & RAG layer + guard rails \\
 \bottomrule
 \end{tabularx}
 \end{table}

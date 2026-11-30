@@ -133,3 +133,51 @@ test('adviceForCategory stays deterministic (used in stored briefs)', () => {
   assert.equal(adviceForCategory('Very Poor'), adviceForCategory('Very Poor'))
   assert.equal(adviceForCategory('Good'), adviceForCategory('Good'))
 })
+
+/* -------------------------------------------------- owner scoping (v4.11) */
+
+test('PRIVATE kind rows are dropped when no ownerScope is given (guests see zero family data)', () => {
+  const q = new Float32Array(384).fill(0.1)
+  const rows = [
+    row({ id: 'knowledge:a', kind: 'knowledge' }),
+    row({ id: 'family-note:user:u1:m1', kind: 'family-note', scope: 'user:u1' }),
+  ]
+  const ranked = rankRows(q, rows, {})
+  assert.equal(ranked.length, 1)
+  assert.equal(ranked[0].row.kind, 'knowledge')
+})
+
+test('a family-note is retrievable ONLY by its own owner — cross-owner access is impossible', () => {
+  const q = new Float32Array(384).fill(0.1)
+  const rows = [
+    row({ id: 'family-note:user:u1:m1', kind: 'family-note', scope: 'user:u1' }),
+    row({ id: 'family-note:user:u2:m1', kind: 'family-note', scope: 'user:u2' }),
+  ]
+  const owner1 = rankRows(q, rows, { ownerScope: 'user:u1' })
+  assert.equal(owner1.length, 1)
+  assert.equal(owner1[0].row.scope, 'user:u1')
+  const owner2 = rankRows(q, rows, { ownerScope: 'user:u2' })
+  assert.equal(owner2.length, 1)
+  assert.equal(owner2[0].row.scope, 'user:u2')
+})
+
+test('owner-scoped retrieval keeps public kinds available to every asker', () => {
+  const q = new Float32Array(384).fill(0.1)
+  const rows = [
+    row({ id: 'knowledge:a', kind: 'knowledge', scope: 'aq:28.61,77.23' }),
+    row({ id: 'aqi-brief:aq:28.61,77.23', kind: 'aqi-brief', scope: 'aq:28.61,77.23' }),
+    row({ id: 'family-note:user:u1:m1', kind: 'family-note', scope: 'user:u1' }),
+  ]
+  const ranked = rankRows(q, rows, { ownerScope: 'user:u1', topK: 4 })
+  assert.ok(ranked.some((r) => r.row.kind === 'family-note'))
+  assert.ok(ranked.some((r) => r.row.kind === 'knowledge'))
+  assert.ok(ranked.some((r) => r.row.kind === 'aqi-brief'))
+})
+
+test('a corrupted private row with a wrong scope can never be ranked even WITH the owner scope', () => {
+  const q = new Float32Array(384).fill(0.1)
+  const rows = [
+    row({ id: 'family-note:evil', kind: 'family-note', scope: 'user:someone-else' }),
+  ]
+  assert.equal(rankRows(q, rows, { ownerScope: 'user:victim' }).length, 0)
+})

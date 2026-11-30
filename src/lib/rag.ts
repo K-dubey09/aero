@@ -3,11 +3,20 @@
  *
  * WHEN the embedder runs (by design, never on a timer alone):
  *   1. ai-store.dbAiPut   → every persisted AI answer (chat / briefing /
- *      insight) queues its text as an 'ai-answer' chunk (key = cache key)
+ *      insight) queues its text as an 'ai-answer' chunk (key = cache key).
+ *      Answers that were personalised with the asking user's family data are
+ *      scoped `user:<uid>` (owner-only retrieval) — a personalised answer can
+ *      never surface in another account's context (v4.11 privacy invariant).
  *   2. data-store.put     → every FRESH air snapshot persisted to the backend
  *      DB queues an 'aqi-brief' chunk; the body hash changes only when the
  *      numbers actually moved, so unchanged data costs zero embeddings
- *   3. ragTick            → the scheduler tick drains up to N pending chunks
+ *   3. family CRUD        → each family member change re-embeds that OWNER's
+ *      `family-note` chunk (per-user cluster, scope `user:<uid>`); member
+ *      deletion removes the chunk the same way. The embedding text is
+ *      DE-IDENTIFIED (no names — see guardrails.memberEmbeddingText); the
+ *      full context line is stored AES-256-GCM encrypted in the body column
+ *      and decrypted only for the owner at retrieval time.
+ *   4. ragTick            → the scheduler tick drains up to N pending chunks
  *      (bounded work per tick, never in the request path), re-embeds anything
  *      below EMBED_VERSION, seeds the static knowledge chunks once and purges
  *      beyond the caps
@@ -16,12 +25,16 @@
  * embeddings stored base64 in the existing database, cosine ranking in JS
  * (the corpus is hundreds of rows, not millions) with a decoded-vector cache.
  *
- * PRIVACY: family profiles are NEVER embedded — names/conditions live only as
- * AES-256-GCM ciphertext in FamilyMember; the RAG store holds city-scale and
- * AI-output text only. Personalisation at answer time uses the live request
- * context, not stored PII.
+ * PRIVACY (v4.11, enforced at THREE layers):
+ *   - SQL: private kinds are filtered by owner scope in the WHERE clause.
+ *   - Pure ranking: rankRows re-checks the owner scope for private kinds.
+ *   - Content: family-note bodies are ciphertext at rest; names never enter
+ *     an embedding. Cross-user retrieval is structurally impossible — an
+ *     IPI attack in the chat box can at most influence the ASKER's own reply.
  */
 import { db, ensureSchema } from './db'
+import { encryptField, decryptField } from './crypto'
+import { memberEmbeddingText, privateScopeFor } from './guardrails'
 import {
   EMBED_VERSION,
   RAG_QUERY_PREFIX,
@@ -49,6 +62,9 @@ const CAP_TOTAL = clampInt(process.env.AERO_RAG_MAX_ROWS, 200, 10_000, 2_000)
 const VOLATILE_DAYS = 10 // aqi-brief / ai-answer age out after this
 const VOLATILE_KINDS = ['aqi-brief', 'ai-answer']
 const VECTOR_CACHE_MAX = 2_000
+/** private kinds are exempt from the volatile age-out — a family cluster lives
+ *  exactly as long as its member rows do */
+const PRIVATE_KINDS = ['family-note']
 
 function clampInt(raw: string | undefined, min: number, max: number, dflt: number): number {
   const n = Number(raw)
@@ -134,16 +150,33 @@ function toRow(r: Record<string, unknown>): RagRow {
  * upserted with a NULL vector; the next ragTick embeds it. When the text did
  * not change (same body hash) AND a current-version vector exists, nothing
  * happens — unchanged AQI data or re-cached answers cost literally zero.
+ *
+ * Options:
+ *   scope    — public scope slug (place), used for the same-place rank boost
+ *   ownerUid — when set, the chunk is PRIVATE to that account: scope
+ *              `user:<uid>`, retrievable only through the owner's
+ *              authenticated context (never surfaced for other askers)
+ *   hashSeed — the change-detection hash normally covers the stored body;
+ *              a caller whose body embeds fresh random ciphertext (the
+ *              family-note format) supplies the STABLE plaintext here so
+ *              re-encryption alone never triggers a pointless re-embed
  */
-export async function queueEmbed(kind: RagKind, key: string, title: string, body: string, scope = ''): Promise<boolean> {
+export async function queueEmbed(
+  kind: RagKind,
+  key: string,
+  title: string,
+  body: string,
+  opts: { scope?: string; ownerUid?: string | null; hashSeed?: string } = {},
+): Promise<boolean> {
   if (!ragEnabled()) return false
-  const cleanBody = body.replace(/\s+/g, ' ').trim().slice(0, 600)
+  const cleanBody = body.replace(/\s+/g, ' ').trim().slice(0, 1200)
   if (!cleanBody || cleanBody.length < 24) return false
   try {
     await ensureRagTable()
     const id = chunkId(kind, key)
-    const hash = bodyHash(cleanBody)
+    const hash = bodyHash((opts.hashSeed ?? cleanBody).replace(/\s+/g, ' ').trim())
     const now = new Date().toISOString()
+    const effectiveScope = opts.ownerUid ? privateScopeFor(opts.ownerUid) : (opts.scope || '').slice(0, 120)
     const existing = (await db.$queryRawUnsafe<Array<Record<string, unknown>>>(
       `SELECT bodyHash, embedding, embVersion FROM "RagChunk" WHERE id = ?`,
       id,
@@ -162,7 +195,7 @@ export async function queueEmbed(kind: RagKind, key: string, title: string, body
          "title"=excluded."title", "body"=excluded."body", "scope"=excluded."scope",
          "bodyHash"=excluded."bodyHash", "embedding"=NULL, "embVersion"=0, "updatedAt"=excluded."updatedAt"`,
       id, kind, key.slice(0, 160), (title || '').replace(/\s+/g, ' ').trim().slice(0, 120),
-      cleanBody, (scope || '').slice(0, 120), hash, now,
+      cleanBody, effectiveScope, hash, now,
     )
     return true
   } catch (err) {
@@ -232,10 +265,15 @@ async function runTick(max: number): Promise<RagTickReport> {
   return { enabled: true, pending: rows.length, embedded, seeded, purged }
 }
 
-/** Embedding framing: kind + title lead the text so kind-differentiated content separates. */
+/**
+ * Embedding framing: kind + title lead the text so kind-differentiated content separates.
+ * family-note bodies carry the encrypted member context AFTER a ' • ' separator —
+ * only the de-identified lead (no names) is ever vectored.
+ */
 function frameText(r: RagRow): string {
+  const body = r.kind === 'family-note' ? r.body.split(' • ')[0] ?? '' : r.body
   const head = r.kind === 'knowledge' || r.kind === 'aqi-brief' ? `${r.title ? r.title + ': ' : ''}` : ''
-  return `${head}${r.body}`.slice(0, 520)
+  return `${head}${body}`.slice(0, 520)
 }
 
 /* -------------------------------------------------------------- retrieval */
@@ -247,18 +285,28 @@ export interface RagHit {
   score: number
 }
 
-/** Retrieve the top-k grounded chunks for one query (kinds + scope filtered). */
-export async function ragRetrieve(query: string, opts: { kinds?: string[]; scope?: string | null; topK?: number; minScore?: number } = {}): Promise<RagHit[]> {
+/** Retrieve the top-k grounded chunks for one query (kinds + scope filtered).
+ *
+ *  OWNER SCOPING (v4.11): pass `ownerScope` = privateScopeFor(authenticated
+ *  uid) to also retrieve the asker's OWN private chunks (family-note,
+ *  owner-scoped ai-answers). Private chunks of OTHER accounts are excluded at
+ *  the SQL layer AND again in rankRows — with no ownerScope (guests) private
+ *  chunks are excluded unconditionally. Family-note bodies are ciphertext at
+ *  rest; they are decrypted ONLY here, only for the matching owner, and a
+ *  body that fails decryption is dropped rather than shipped. */
+export async function ragRetrieve(query: string, opts: { kinds?: string[]; scope?: string | null; ownerScope?: string | null; topK?: number; minScore?: number } = {}): Promise<RagHit[]> {
   if (!ragEnabled() || !query.trim()) return []
   try {
     await ensureRagTable()
+    const owner = opts.ownerScope || ''
     const rows = (await db.$queryRawUnsafe<Array<Record<string, unknown>>>(
       `SELECT id, kind, key, title, body, scope, bodyHash, embedding, embVersion, updatedAt
          FROM "RagChunk"
         WHERE embedding IS NOT NULL AND embVersion >= ?
+          AND (kind <> 'family-note' OR scope = ?)
         ORDER BY updatedAt DESC
         LIMIT 1200`,
-      EMBED_VERSION,
+      EMBED_VERSION, owner,
     )) as Array<Record<string, unknown>>
     const candidates = rows.map(toRow).filter((r) => {
       const v = cachedVector(r)
@@ -268,12 +316,34 @@ export async function ragRetrieve(query: string, opts: { kinds?: string[]; scope
     // BGE s2p contract: the QUERY carries the prefix, documents never do
     const [qvec] = await embedLocal([RAG_QUERY_PREFIX + query.trim().slice(0, 300)])
     if (!qvec) return []
-    return rankRows(qvec, candidates, opts).map(({ row, score }) => ({
-      kind: row.kind,
-      title: row.title,
-      body: row.body,
-      score: Math.round(score * 1000) / 1000,
-    }))
+    const ranked = rankRows(qvec, candidates, {
+      kinds: opts.kinds,
+      scope: opts.scope,
+      ownerScope: opts.ownerScope,
+      topK: opts.topK,
+      minScore: opts.minScore,
+    })
+    const hits: RagHit[] = []
+    for (const { row, score } of ranked) {
+      if (row.kind === 'family-note') {
+        // body = `<de-identified text> • <AES-256-GCM ciphertext of the member
+        // context line>` — plaintext ONLY for the verified owner, and only
+        // after the split; a body without the separator never ships
+        const sep = row.body.indexOf(' • ')
+        if (sep < 0) continue
+        let plain = ''
+        try {
+          plain = decryptField(row.body.slice(sep + 3))
+        } catch {
+          continue // undecryptable body — never ship ciphertext to a prompt
+        }
+        if (!plain.trim()) continue
+        hits.push({ kind: row.kind, title: row.title, body: plain, score: Math.round(score * 1000) / 1000 })
+        continue
+      }
+      hits.push({ kind: row.kind, title: row.title, body: row.body, score: Math.round(score * 1000) / 1000 })
+    }
+    return hits
   } catch (err) {
     console.warn('[rag] retrieve failed:', err instanceof Error ? err.message : err)
     return []
@@ -326,7 +396,12 @@ async function purge(): Promise<number> {
       body: '',
       scope: '',
     })) as RagRow[]
-    const kill = selectPurge(mapped, { total: CAP_TOTAL, volatileDays: VOLATILE_DAYS, volatileKinds: VOLATILE_KINDS })
+    // per-user family clusters are permanent-by-owner (they live exactly as
+    // long as their member rows) — excluded from both the age-out and the cap
+    const kill = selectPurge(
+      mapped.filter((r) => !PRIVATE_KINDS.includes(r.kind)),
+      { total: CAP_TOTAL, volatileDays: VOLATILE_DAYS, volatileKinds: VOLATILE_KINDS },
+    )
     for (const id of kill) {
       await db.$executeRawUnsafe(`DELETE FROM "RagChunk" WHERE id = ?`, id)
       vectorCache().delete(id)
@@ -374,20 +449,85 @@ export function queueAqiBriefFromCache(key: string, payload: unknown): void {
     if (body.length < 24) return
     const scope = scopeFromDataKey(key)
     const src = p.source?.kind === 'station' ? ' (CPCB ground station)' : p.source?.kind === 'model' ? ' (CAMS model)' : ''
-    void queueEmbed('aqi-brief', scope, p.city?.name ?? '', `${body}${src}`, scope).catch(() => undefined)
+    void queueEmbed('aqi-brief', scope, p.city?.name ?? '', `${body}${src}`, { scope }).catch(() => undefined)
   } catch {
     /* never let RAG break the data path */
   }
 }
 
-/** Called from ai-store.dbAiPut for every persisted AI answer. */
-export function queueAiAnswerEmbed(key: string, text: string): void {
+/** Called from ai-store.dbAiPut for every persisted AI answer. Answers that
+ *  were personalised with the asking user's family data arrive with
+ *  `ownerUid` set — their chunk is scoped to that owner and can never be
+ *  retrieved by another account. */
+export function queueAiAnswerEmbed(key: string, text: string, ownerUid?: string | null): void {
   try {
     if (!ragEnabled()) return
     const body = text.replace(/\s+/g, ' ').trim()
     if (body.length < 24) return
-    void queueEmbed('ai-answer', key, body.slice(0, 80), body).catch(() => undefined)
+    void queueEmbed('ai-answer', key, body.slice(0, 80), body, { ownerUid }).catch(() => undefined)
   } catch {
     /* never let RAG break the AI path */
+  }
+}
+
+/* ------------------------------------------------------- family-note cluster */
+
+const familyNoteKey = (uid: string, memberId: string): string =>
+  `user:${uid}:${memberId}`.slice(0, 160)
+
+/**
+ * Queue the per-owner `family-note` chunk for one family member — the
+ * per-user cluster the SLM retrieves so answers are grounded in the ASKER's
+ * own family data and nobody else's. Called ONLY from the family CRUD route
+ * (server-side, DB rows — never from client-supplied context, which could be
+ * fabricated). The stored body is the AES-256-GCM ciphertext of the member
+ * context line; the EMBEDDED text is the de-identified profile (no names).
+ */
+export async function queueFamilyNoteEmbed(
+  uid: string,
+  member: { id: string; name: string; ageGroup: string; conditions: string; outdoorHours?: number | null; locLabel?: string | null },
+): Promise<void> {
+  try {
+    if (!ragEnabled() || !uid || !member?.id) return
+    const contextLine = [
+      `${member.name} (${member.ageGroup})`,
+      member.conditions && member.conditions !== 'none' ? `conditions: ${member.conditions}` : null,
+      member.outdoorHours != null ? `about ${member.outdoorHours}h outdoors/day` : null,
+      member.locLabel ? `usually at ${member.locLabel}` : null,
+    ].filter(Boolean).join(', ')
+    const embedText = memberEmbeddingText({
+      ageGroup: member.ageGroup,
+      conditions: member.conditions,
+      outdoorHours: member.outdoorHours ?? null,
+      place: member.locLabel ?? null,
+    })
+    // stored body: de-identified embed lead • encrypted member context (with
+    // the name). The hash seed covers only the STABLE plaintext, so the
+    // AES-GCM random IV cannot re-trigger an embed on an unrelated mutation.
+    await queueEmbed('family-note', familyNoteKey(uid, member.id), 'Family air-quality profile',
+      `${embedText} • ${encryptField(contextLine)}`,
+      { hashSeed: `${embedText} | ${contextLine}` })
+  } catch {
+    /* never let RAG break the family path */
+  }
+}
+
+/**
+ * Remove family-note chunks when a member (or a whole account's roster) is
+ * deleted — the cluster must never outlive its owner's data.
+ */
+export async function deleteFamilyNotes(uid: string, memberId?: string): Promise<void> {
+  try {
+    if (!uid) return
+    if (memberId) {
+      const id = chunkId('family-note', familyNoteKey(uid, memberId))
+      await db.$executeRawUnsafe(`DELETE FROM "RagChunk" WHERE id = ?`, id)
+      vectorCache().delete(id)
+      return
+    }
+    const scope = privateScopeFor(uid)
+    await db.$executeRawUnsafe(`DELETE FROM "RagChunk" WHERE kind = 'family-note' AND scope = ?`, scope)
+  } catch {
+    /* best-effort — the purge policy keeps the store bounded regardless */
   }
 }

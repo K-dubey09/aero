@@ -23,8 +23,6 @@ async function withEnv<T>(env: Record<string, string | undefined>, fn: () => Pro
 const NO_KEYS = {
   AI_PROVIDER: undefined,
   GEMINI_API_KEY: undefined,
-  GOOGLE_API_KEY: undefined,
-  GOOGLE_GENERATIVE_AI_API_KEY: undefined,
   AI_API_KEY: undefined,
   OPENAI_API_KEY: undefined,
   GEMINI_MODEL: undefined,
@@ -40,9 +38,9 @@ test('aiProviderInfo picks native Gemini as soon as GEMINI_API_KEY exists', asyn
   })
 })
 
-test('aiProviderInfo honours the GOOGLE_API_KEY alias too', async () => {
-  await withEnv({ ...NO_KEYS, GOOGLE_API_KEY: 'test-key' }, () => {
-    assert.equal(aiProviderInfo().provider, 'gemini')
+test('GEMINI_API_KEY is the ONLY Gemini credential name — retired aliases never resolve', async () => {
+  await withEnv({ ...NO_KEYS, GOOGLE_API_KEY: 'test-key', GOOGLE_GENERATIVE_AI_API_KEY: 'test-key' }, () => {
+    assert.equal(aiProviderInfo().provider, 'none')
   })
 })
 

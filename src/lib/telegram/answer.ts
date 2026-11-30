@@ -14,6 +14,7 @@ import { loadAgentSettings } from '../user-settings'
 import { nlpReply, classifyIntent, isRewritableIntent } from '../nlp-chat'
 import { localBrainTurn } from '../local-brain'
 import { localSlmEnabled, slmReady } from '../local-ai'
+import { sanitizeUserInput, scrubCrossUserLeak } from '../guardrails'
 import { liveDataBlock, type AirSnapshot } from './snapshot'
 /** per-chat short memory for multi-turn follow-ups (serverless-ephemeral is fine) */
 const HISTORY = new Map<string, Array<{ role: string; content: string }>>()
@@ -21,12 +22,17 @@ const HISTORY_MAX = 10
 
 export async function answerNatural(
   subject: AgentSubject,
-  text: string,
+  rawText: string,
   snap: AirSnapshot | null,
   noPlace = false,
   settings?: Awaited<ReturnType<typeof loadAgentSettings>>,
 ): Promise<string> {
   const chatId = subject.id
+  // INPUT GUARD (v4.11): the Telegram message is sanitised before it reaches
+  // the NLP engine, the SLM prompts or the durable memory — the same policy
+  // the web chat enforces, so no surface ships an unsanitised turn.
+  const guard = sanitizeUserInput(rawText)
+  const text = guard.text
   const history = HISTORY.get(chatId) ?? []
   history.push({ role: 'user', content: text })
   if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX)
@@ -76,6 +82,9 @@ export async function answerNatural(
           surface: 'telegram',
           budgetMs: 14_000,
           preferredTemplate: rewriteable ? (nlpText ?? undefined) : undefined,
+          // a linked account's own private cluster is retrievable; unlinked
+          // chats (userId null) retrieve public chunks only
+          ownerUid: subject.userId,
         })
         if (local?.text) reply = local.text
       } catch (err) {
@@ -102,5 +111,6 @@ export async function answerNatural(
     ])
   } catch { /* memory is best-effort */ }
 
-  return reply.slice(0, 3800)
+  // OUTPUT GUARD: cross-user identifiers never reach the chat, on any surface
+  return scrubCrossUserLeak(reply).slice(0, 3800)
 }

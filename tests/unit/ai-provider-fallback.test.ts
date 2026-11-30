@@ -93,8 +93,6 @@ async function runCase(
         AI_API_KEY: undefined,
         OPENAI_API_KEY: undefined,
         AI_PROVIDER: undefined,
-        GOOGLE_API_KEY: undefined,
-        GOOGLE_GENERATIVE_AI_API_KEY: undefined,
         ...env,
       },
       async () => {
@@ -244,8 +242,6 @@ async function runStreamCase(handlers: Array<(url: string) => Response>) {
         AI_API_KEY: undefined,
         OPENAI_API_KEY: undefined,
         AI_PROVIDER: undefined,
-        GOOGLE_API_KEY: undefined,
-        GOOGLE_GENERATIVE_AI_API_KEY: undefined,
       },
       async () => {
         const chunks: string[] = []

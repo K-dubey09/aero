@@ -9,6 +9,84 @@ Dates are the commit dates in this repository (all development happened in
 the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
 challenge).
 
+## [4.11.0] — 2026-12-01
+
+### Private-by-owner AI (per-user vector clusters + guard rails), a faster cold path, and canonical environment keys
+
+This release makes the AI layer provably private per account, removes the two
+dominant sources of cold latency observed in production, and finishes the
+environment-variable canonicalisation so the code, the dashboard and the
+deployment always agree on the exact key names.
+
+- **Per-user family clusters in the RAG store.** A new private chunk kind,
+  `family-note` (scope `user:<uid>`, one chunk per member), is refreshed from
+  the server-side family CRUD route on every member create/update and removed
+  on delete — the vector store now carries the asker's OWN family context, so
+  SLM answers on web and Telegram are grounded in the right person's data.
+  The member NAME never enters an embedding (the vector text is
+  de-identified; the full context line rides beside it as AES-256-GCM
+  ciphertext) and the plaintext is decrypted only at retrieval time, only for
+  the matching owner. Private chunks are excluded from the volatile age-out
+  and the store cap — a cluster lives exactly as long as its member rows.
+
+- **Owner-scoped retrieval, enforced twice.** `ragRetrieve` filters private
+  kinds by owner scope in SQL (`AND (kind <> 'family-note' OR scope = ?)`),
+  and the pure ranker `rankRows` re-checks the scope (`ownerScope` option) so
+  a corrupted row or a future caller cannot leak another account's cluster.
+  Guests retrieve public chunks only — with no owner scope, private rows are
+  dropped unconditionally. Locked by four new unit tests.
+
+- **Prompt-injection guard rails (direct AND indirect).** A new pure module,
+  `guardrails.ts`, adds four layers on both surfaces: every user message
+  (web + Telegram) is sanitised before any prompt is built; every stored
+  string (RAG bodies, agent tool results) is neutralised before it enters a
+  prompt; retrieval scope can never be widened by an injected question; and
+  every composed answer is scrubbed for cross-user identifiers before it
+  leaves the server. Thirteen new unit tests pin the behaviour, including the
+  guarantee that ordinary air-quality questions pass through untouched.
+
+- **Cross-user leak closure in the caches.** Three concrete leak paths found
+  and fixed: the first-turn chat answer cache now carries a per-account
+  dimension (a personalised reply could previously be served to another
+  account asking the same question); personalised chat/insight answers are
+  persisted with `ownerUid` so their `ai-answer` RAG chunks are owner-scoped;
+  and health insights (whose text contains member names) are stored
+  owner-scoped as well. Guests keep a shared cache — they cannot have family
+  data at all.
+
+- **The cold path gets out of its own way.** Two production findings drove
+  the speed work: (1) every cold city-feed fetch paid the full multi-page
+  timeout chain whenever data.gov.in was unreachable — a **negative cache**
+  (10 min, memory + shared store) now short-circuits the doomed attempts, the
+  page walk stops immediately when the gateway is down, and per-call timeouts
+  tighten to 5 s; (2) the deployment now pins `regions: ["bom1"]` in
+  `vercel.json`, co-locating the functions with the ap-south-1 Turso database
+  and the users (the cross-ocean DB round trip previously showed up as a ~2.7 s
+  write probe). In addition, the public place-derived GETs (`/api/air-quality`,
+  `/api/compare`, `/api/geocode`) now carry CDN cache headers
+  (`s-maxage` + `stale-while-revalidate`) so repeat loads of the same place
+  are answered at the edge in milliseconds — across every instance and every
+  cold start, with or without Redis — while soft/hard refresh stay `no-store`
+  and always reach the function. Insight persistence also stops writing a row
+  on every cache hit.
+
+- **Canonical environment keys (finish what v4.10 started).**
+  `AUTH_SECRET` is the only auth secret name (the `NEXTAUTH_SECRET` alias was
+  retired), and `GEMINI_API_KEY` is the only Gemini credential name (the
+  `GOOGLE_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY` aliases were retired) —
+  exactly the keys visible in the Vercel dashboard, enforced by the CI
+  env-parity gate and pinned by tests asserting the retired aliases can never
+  resolve.
+
+- **AI stays Gemini-optional and resilient.** The default answering brain
+  remains the deterministic NLP harness + the on-device verified SLM; the
+  remote agent is reachable only through the operator escape hatch, and a
+  missing/invalid `GEMINI_API_KEY` changes nothing for users.
+
+- **Suite grows to 449 unit tests** (17 additions: 13 guardrails + 4 owner-
+  scoping), all green; lint, typecheck, env parity and the E2E harness
+  unchanged and green.
+
 ## [4.10.0] — 2026-12-01
 
 ### Resilient write order, canonical Turso credentials, and the end of cross-surface divergence

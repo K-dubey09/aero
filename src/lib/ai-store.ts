@@ -96,13 +96,10 @@ export function aiCacheScope(): string {
   const info = aiProviderInfo()
   let hint = ''
   if (info.provider !== 'none') {
-    const k =
-      process.env.GEMINI_API_KEY ??
-      process.env.GOOGLE_API_KEY ??
-      process.env.GOOGLE_GENERATIVE_AI_API_KEY ??
-      process.env.AI_API_KEY ??
-      process.env.OPENAI_API_KEY ??
-      ''
+    // GEMINI_API_KEY is the ONLY Gemini credential name the app reads (v4.11
+    // canonicalisation — the GOOGLE_* aliases were retired so a deployment can
+    // never resolve a key the dashboard does not show)
+    const k = process.env.GEMINI_API_KEY ?? process.env.AI_API_KEY ?? process.env.OPENAI_API_KEY ?? ''
     let h = 0x811c9dc5
     for (let i = 0; i < k.length; i++) {
       h ^= k.charCodeAt(i)
@@ -141,10 +138,13 @@ export async function readAiEntry(
 
 /** Write path — fresh model output lands here; failures remember the reason briefly.
  *  Every persisted answer ALSO feeds the RAG store (fire-and-forget embedding
- *  queue — the scheduler tick turns new/changed text into vectors). */
-export async function writeAiEntry(key: string, text: string, opts: { degraded?: boolean; model?: string } = {}): Promise<void> {
-  await dbAiPut(key, text, opts)
-  queueAiAnswerEmbed(key, text)
+ *  queue — the scheduler tick turns new/changed text into vectors).
+ *  `ownerUid` marks answers that were personalised with the asking user's
+ *  family data: their RAG chunk is scoped to that owner and is retrievable
+ *  ONLY through the owner's authenticated context (v4.11 privacy invariant). */
+export async function writeAiEntry(key: string, text: string, opts: { degraded?: boolean; model?: string; ownerUid?: string | null } = {}): Promise<void> {
+  await dbAiPut(key, text, { degraded: opts.degraded, model: opts.model })
+  queueAiAnswerEmbed(key, text, opts.ownerUid)
 }
 
 export { FAIL_TTL_MS }
