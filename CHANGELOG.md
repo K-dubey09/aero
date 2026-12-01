@@ -9,6 +9,29 @@ Dates are the commit dates in this repository (all development happened in
 the 2026-11-25 → 2026-11-29 submission window of the H2S Air Mitra 2026
 challenge).
 
+## [1.0.1] — 2026-12-01
+
+### Documentation currency pass — the codebase as the single source of truth
+
+- **Upstream cadence documented where the pipeline lives.** `ARCHITECTURE.md`
+  gained an "Upstream cadence" subsection and `README.md` a sixth accuracy
+  point, both stating what the refresh period already implements: Open-Meteo
+  global models run ~every 6 h, regional models every 1–3 h, CAMS publishes
+  hourly output (standard forecast fields are hourly, not a live 10–30 minute
+  stream — only the satellite radiation API offers sub-hourly intervals). The
+  12-minute heartbeat over hourly data is intentionally cheap: identical model
+  runs collapse to zero database writes through the hash-guarded delta upsert,
+  upstream APIs see one polite request per place per cycle, and a Hard Refresh
+  returns the newest hourly run (whose values may legitimately equal the
+  previous hour's).
+- **Suite count corrected everywhere.** 451 passing unit tests across 42 test
+  files is now what README (five mentions), RESTART_CONTEXT and the project
+  report say — the report text and its PDF were regenerated from the same
+  numbers the CI gate prints.
+- **Version anchors refreshed.** `ARCHITECTURE.md` now cites 1.0.1,
+  `RESTART_CONTEXT.md` is stamped 1.0.1, and the project report's delivered
+  numbers match this release.
+
 ## [1.0.0] — 2026-12-01
 
 ### The deployment base release — lightest, fastest, canonical, and verified end to end

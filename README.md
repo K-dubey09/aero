@@ -12,7 +12,7 @@ AI briefings & insights · family health shield · predictive Telegram alerts ·
 [![CI](https://github.com/K-dubey09/aero/actions/workflows/ci.yml/badge.svg)](https://github.com/K-dubey09/aero/actions/workflows/ci.yml)
 ![Next.js 16](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-449%20%2B%20E2E-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-451%20%2B%20E2E-brightgreen)
 ![Prisma + Turso](https://img.shields.io/badge/Prisma-Turso%20libSQL-green)
 
 </div>
@@ -50,7 +50,7 @@ worse?*
   erroring, predicts crossings ~2 hours ahead on Telegram, and installs as a
   PWA that fits any phone screen.
 - **Clean and maintainable code.** Zero-warning lint with `any`/dead code
-  banned, typecheck and dependency audit as blocking gates, 449 unit tests +
+  banned, typecheck and dependency audit as blocking gates, 451 unit tests +
   a 46-check E2E harness, CI-enforced size ceilings (no production file
   exceeds 420 lines), a documented modularity contract
   ([`CONTRIBUTING.md`](CONTRIBUTING.md)) and the full process in
@@ -63,7 +63,7 @@ worse?*
 | **Code Quality** — structure, readability, maintainability | One job per module: the big engines are decomposed into focused packages (`src/lib/air-data/`, `agent/`, `telegram/`, `nlp/`, `ai/`, `scheduler/`, `db/`, `local-ai/`) behind stable facades; every production file ≤ 420 lines and every function ≤ 320 lines — **CI-enforced ESLint ceilings**; zero-warning ESLint bans `any`, non-null assertions and unused code; `tsc --noEmit` is a gate; architecture documented in the README + [`docs/agent.md`](docs/agent.md) + [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | **Security** — safe and responsible implementation | AES-256-GCM field encryption, scrypt passwords, signed sessions; same-origin + rate limits on AI endpoints; secret-token-validated Telegram webhook; `Bearer`-gated cron; security headers everywhere; no secrets or weights in the repo — see [`SECURITY.md`](SECURITY.md) |
 | **Efficiency** — optimal use of resources | In-process 135M SLM (no second server); event-triggered RAG embeddings with body-hash dedupe; DB-mediated serving so users never wait on upstreams; single-flight caches; bounded tool hops and wall-clock budgets; repo < 10 MB with runtime-downloaded weights |
-| **Testing** — validation of functionality | 449 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core + owner scoping, guard rails, scheduler, quota, crypto, WCAG contrast, negative-path API suites, cross-surface consistency guards) + 46-check E2E harness + CI matrix on Node 22 and 24 |
+| **Testing** — validation of functionality | 451 unit tests (CPCB engine + windows, agent loop, brain routing, grounding gates, RAG core + owner scoping, guard rails, scheduler, quota, crypto, WCAG contrast, negative-path API suites, cross-surface consistency guards) + 46-check E2E harness + CI matrix on Node 22 and 24 |
 | **Accessibility** — inclusive and usable design | Skip-to-content link, `role="log" aria-live` chat transcript, labelled dialogs, `aria-pressed` toggles, global `:focus-visible` indicator, `prefers-reduced-motion` honoured in CSS **and** framer-motion, English/Hindi/Hinglish input as first-class — and a unit test that converts the theme tokens through the CSS Color 4 pipeline and asserts **WCAG AA (≥ 4.5:1) for every rendered text pair** in both light and dark themes |
 | **Problem Statement Alignment** — relevance to the stated problem | Built around the urban-air persona end to end: station-first CPCB accuracy, family health shield, personal alert thresholds, predictive Telegram warnings, activity guidance, multilingual chat — every feature above traces to an air-quality need, not to generic AI demo |
 
@@ -285,6 +285,17 @@ the retrieval of that cluster is provably owner-only:
 5. **Everything is transparent.** The response states its source (`cpcb-ground`
    or `model`), window coverage, and a plain-language cross-check against the
    scale differences you see on weather apps.
+6. **The refresh cycle respects the upstream's own rhythm.** Open-Meteo's
+   global forecast models run roughly every 6 hours, regional models every
+   1-3 hours, and CAMS publishes hourly output — standard forecast fields are
+   hourly, not a live 10-30 minute stream (only the satellite radiation API
+   offers sub-hourly intervals). The pipeline is built around that reality:
+   the app serves a 10-minute-fresh pre-calculated snapshot from its own
+   Redis/database tiers, the background heartbeat re-pulls each hot place
+   every 12 minutes, and the hash-guarded delta write simply becomes a no-op
+   between model runs — so upstream APIs see one polite request per place per
+   cycle instead of a stampede, and a Hard Refresh returns the newest hourly
+   run (whose values may legitimately equal the previous hour's).
 
 The full methodology, verified case studies and known limits:
 [`docs/accuracy.md`](docs/accuracy.md).
@@ -503,7 +514,7 @@ cp .env.example .env.local
 | `npm run dev` | Dev server with hot reload |
 | `npm run build` | Production build (standalone output) |
 | `npm start` | Run the standalone production server |
-| `npm test` | 449 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core + owner scoping, guard rails, WCAG contrast, negative-path API suites…) |
+| `npm test` | 451 unit tests (CPCB engine, windows, NLP v2, tool bridge, routing modes, commands, scheduler, quota, crypto, local SLM gates, RAG core + owner scoping, guard rails, WCAG contrast, negative-path API suites…) |
 | `npm run e2e` | 46-check end-to-end harness (mock Gemini + standalone server) |
 | `npm run smoke:slm` | Downloads the SLM + embedder to /tmp and measures TTFT / tok-s / grounding (network needed) |
 | `npm run lint` | ESLint (warnings are errors) |
@@ -592,7 +603,7 @@ verification — is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Testing & CI
 
-- **449 unit tests** pin down the CPCB engine and averaging windows, the agent
+- **451 unit tests** pin down the CPCB engine and averaging windows, the agent
   tool loop and NLP tool bridge, brain-mode routing, Telegram commands, the
   local SLM prompt/validation/grounding gates, the RAG core (dimension/finiteness
   validation, ranking, purge, dedupe), the scheduler cooldowns, quota

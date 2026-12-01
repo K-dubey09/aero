@@ -1,7 +1,7 @@
 # RESTART_CONTEXT — pick the project back up in one read
 
 Everything a future session (or a new maintainer) needs to continue this
-project without re-deriving it. Last updated: **v4.11.0, 2026-12-01**.
+project without re-deriving it. Last updated: **1.0.1, 2026-12-01**.
 
 ---
 
@@ -101,7 +101,7 @@ npm ci                     # postinstall runs prisma generate
 npm run lint -- --max-warnings 0     # zero warnings gate
 npx tsc --noEmit                     # strict typecheck
 npm run verify:env                   # env-var parity gate (59 vars)
-npm test                             # 449 unit tests
+npm test                             # 451 unit tests
 npm run coverage                     # + c8 floors 65/70/70
 TURSO_DATABASE_URL="file:/tmp/x.db" npm run build   # production build
 TURSO_DATABASE_URL="file:/tmp/x.db" npm start        # standalone server on :3000

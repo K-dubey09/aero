@@ -2,7 +2,7 @@
 
 > Written from the code, for the code. Every module named here exists at the
 > path shown; every flow described is the one the running app performs.
-> Last verified against **v4.11.0** (see `src/lib/app-version.ts`, which reads
+> Last verified against **1.0.1** (see `src/lib/app-version.ts`, which reads
 > `package.json` — the single source of truth).
 
 AeroGuard is a Next.js 16 (App Router) application: a React 19 front end, a
@@ -79,6 +79,32 @@ for 10 min (`TTL_AIR`), Redis retains them 15 min, the frontend re-asks every
 every 12 min (`scheduler/jobs.ts: aqi-refresh`), and the cron prefetch warms
 the network daily. No stretch between two fetch → compute → DB → Redis cycles
 exceeds 15–20 minutes in a live deployment.
+
+**Upstream cadence (why the cycle looks like this):** the refresh period is
+deliberately aligned with what the upstream actually publishes. Open-Meteo's
+global forecast models run roughly every 6 hours, its high-resolution regional
+models every 1–3 hours, and CAMS — the air-quality source behind every model
+estimate here — publishes hourly output; standard forecast fields are hourly
+and NOT a live 10–30 minute stream (only the satellite radiation API offers
+10-/15-/30-minute intervals, which this app does not need). Consequences the
+engine relies on:
+
+- A 12-minute heartbeat that re-pulls hourly data is intentionally cheap: most
+  pulls return the same model run, the SHA-256 delta upsert writes NOTHING to
+  the database, and only the envelope timestamp moves. The upstream sees one
+  polite request per place per cycle — never a stampede.
+- The 10-minute fresh window is a *serve* decision, not a *fetch* decision:
+  data can be 10–60 minutes old (one model run) and still be the newest thing
+  the upstream has. The `updatedAt`/`localTime` fields disclose the reading
+  hour; two dashboard loads an hour apart legitimately differ by one CAMS run
+  (e.g. 314 → 315 for the same place) — that is the model improving, not two
+  surfaces disagreeing.
+- A Hard Refresh re-pulls the newest run immediately, but "newest" is bounded
+  by the model schedule: if the last run was 20 minutes ago, hard refresh
+  returns that run (possibly with values identical to the previous hour).
+  Cross-page consistency is guaranteed instead by the single shared cache key
+  and the one-methodology rule — every surface reads the same stored snapshot
+  for the same coordinate, never a second calculation path.
 
 **Refresh semantics (deliberately asymmetric):**
 
