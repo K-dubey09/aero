@@ -85,7 +85,11 @@ export function resolveDatabaseUrl(): string {
     path.join(process.cwd(), '..', '..', 'db', 'custom.db'),
   ]
   for (const c of candidates) {
-    if (existsSync(c)) return `file:${c}`
+    // turbopackIgnore: these candidates probe several likely db homes at
+    // runtime; without it Turbopack traces the whole project into the server
+    // bundle. standalone-postbuild.mjs copies db/ explicitly, so tracing is
+    // unnecessary here.
+    if (existsSync(/*turbopackIgnore: true*/ c)) return `file:${c}`
   }
   // nothing bundled — use the cwd copy and make sure its directory exists
   // (fresh clones ship an empty db/ — SQLite creates the file but never the dir)
