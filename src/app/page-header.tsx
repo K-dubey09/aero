@@ -163,7 +163,7 @@ export function AppHeader({
 
       {/* nav tabs */}
       <nav className="border-t" aria-label="Views">
-        <div className="mx-auto flex w-full max-w-7xl items-center gap-1 overflow-x-auto px-4 sm:px-6 scroll-slim" role="tablist">
+        <div className="mx-auto flex w-full max-w-7xl items-center gap-2 overflow-x-auto px-4 sm:px-6 scroll-slim" role="tablist">
           {TABS.map((t) => {
             const active = view === t.key
             return (
@@ -172,7 +172,7 @@ export function AppHeader({
                 role="tab"
                 aria-selected={active}
                 onClick={() => onViewChange(t.key)}
-                className={`relative flex items-center gap-2 px-3 py-2.5 text-sm transition-colors whitespace-nowrap rounded-md ${active ? 'text-foreground font-semibold bg-primary/15' : 'text-muted-foreground hover:text-foreground'}`}
+                className={`relative flex items-center gap-2 px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap rounded-lg ${active ? 'text-foreground font-semibold bg-primary/15' : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'}`}
               >
                 {t.icon}
                 {t.label}

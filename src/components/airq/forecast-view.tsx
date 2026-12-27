@@ -99,7 +99,8 @@ function Forecast72({ data }: { data: AirQualityData }) {
           </AreaChart>
         </ResponsiveContainer>
       </div>
-      <table className="sr-only">
+      <div className="sr-only">
+      <table>
         <caption>Hourly AQI forecast, next reading hours</caption>
         <thead>
           <tr><th scope="col">Time</th><th scope="col">AQI</th><th scope="col">Category</th></tr>
@@ -114,6 +115,7 @@ function Forecast72({ data }: { data: AirQualityData }) {
           ))}
         </tbody>
       </table>
+      </div>
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
         <span className="flex items-center gap-1.5">
           <span className="inline-block h-2 w-2 rounded-full" style={{ background: data.category.hex }} aria-hidden /> AQI ({data.category.label})
@@ -161,7 +163,8 @@ function DailyBars({ data }: { data: AirQualityData }) {
           </BarChart>
         </ResponsiveContainer>
       </div>
-      <table className="sr-only">
+      <div className="sr-only">
+      <table>
         <caption>Daily AQI averages — history and forecast</caption>
         <thead>
           <tr><th scope="col">Day</th><th scope="col">Average AQI</th><th scope="col">Peak</th><th scope="col">Category</th></tr>
@@ -177,6 +180,7 @@ function DailyBars({ data }: { data: AirQualityData }) {
           ))}
         </tbody>
       </table>
+      </div>
       <div className="mt-2 flex items-center gap-4 text-[11px] text-muted-foreground">
         <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded bg-muted" aria-hidden /> past (dimmed)</span>
         <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded" style={{ background: data.category.hex }} aria-hidden /> forecast</span>
@@ -280,7 +284,8 @@ function TypicalDay({ data }: { data: AirQualityData }) {
           </AreaChart>
         </ResponsiveContainer>
       </div>
-      <table className="sr-only">
+      <div className="sr-only">
+      <table>
         <caption>Average AQI by hour of day, past week</caption>
         <thead>
           <tr><th scope="col">Hour</th><th scope="col">Average AQI</th><th scope="col">Category</th></tr>
@@ -295,6 +300,7 @@ function TypicalDay({ data }: { data: AirQualityData }) {
           ))}
         </tbody>
       </table>
+      </div>
       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{data.analysis.weekly.peakNote}</p>
     </section>
   )
