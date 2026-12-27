@@ -117,8 +117,13 @@ export default function BriefCard({ input, compact = false }: Props) {
           ))}
         </div>
       ) : (
-        <div className="flex items-center gap-2 text-sm text-muted-foreground py-3">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> {inView ? 'Generating briefing…' : 'Queued…'}
+        <div className="space-y-2 py-2" role="status">
+          <div className="h-3.5 w-3/4 rounded bg-muted animate-pulse" />
+          <div className="h-3.5 w-full rounded bg-muted animate-pulse" />
+          <p className="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+            {inView ? 'Generating your briefing — usually ready within seconds…' : 'Queued — it will generate as soon as this card is on screen.'}
+          </p>
         </div>
       )}
       {!compact && (

@@ -90,6 +90,18 @@ export function Hero({ data, now }: { data: AirQualityData; now: Date }) {
         className="glass grid-bg rounded-2xl p-5 flex flex-col items-center justify-center relative overflow-hidden w-full min-w-0"
         style={{ ['--glow-rgb' as string]: data.category.glow }}
       >
+        {/* ambient category glow — the hero breathes in the current AQI color
+            (dynamic-first: the shell visually answers the data state) */}
+        <div
+          className="pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 h-64 w-[140%] rounded-full opacity-25 blur-2xl"
+          style={{ background: `radial-gradient(closest-side, ${data.category.hex}, transparent)` }}
+          aria-hidden
+        />
+        <div
+          className="absolute inset-x-0 top-0 h-[3px]"
+          style={{ background: `linear-gradient(to right, transparent, ${data.category.hex}, transparent)` }}
+          aria-hidden
+        />
         <div className="w-full max-w-[280px] min-w-0">
           <AqiGauge aqi={data.aqi} hex={data.category.hex} glow={data.category.glow} size={280} />
         </div>
@@ -111,18 +123,18 @@ export function Hero({ data, now }: { data: AirQualityData; now: Date }) {
             set or an old reading is announced here — never mistaken for
             full-spectrum safety */}
         {data.dataStatus === 'partial' && (
-          <p className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400" role="status">
-            Partial readings — {data.availablePollutants?.length ?? 0} of 7 pollutant sub-indices reported
+          <p className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-600 dark:text-amber-400" role="status">
+            <span aria-hidden>⚠</span> Partial readings — {data.availablePollutants?.length ?? 0} of 7 pollutant sub-indices reported
             {data.missingPollutants?.length ? ` (missing: ${data.missingPollutants.join(', ')})` : ''}.
           </p>
         )}
         {data.dataStatus === 'stale' && (
-          <p className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400" role="status">
-            Reading is {data.dataAgeMinutes ?? '?'} minutes old — above the 90-minute freshness window.
+          <p className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-600 dark:text-amber-400" role="status">
+            <span aria-hidden>⚠</span> Reading is {data.dataAgeMinutes ?? '?'} minutes old — above the 90-minute freshness window.
           </p>
         )}
         {data.dataStatus === 'no-data' && (
-          <p className="mt-1 text-[11px] font-medium text-muted-foreground" role="status">
+          <p className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] font-medium text-muted-foreground" role="status">
             No pollutant readings for this place right now — the index is unknown, not clean.
           </p>
         )}

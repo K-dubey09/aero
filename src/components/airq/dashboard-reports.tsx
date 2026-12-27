@@ -48,6 +48,7 @@ export function PollutantGrid({ data }: { data: AirQualityData }) {
                       <span className="text-[9px] text-muted-foreground/70">{p.unit}</span>
                     </div>
                     <p className="mt-1 text-xl font-semibold leading-none mono">{p.value == null ? '–' : p.key === 'co' ? p.value.toFixed(1) : Math.round(p.value)}</p>
+                    {p.value == null && <p className="mt-1 text-[10px] text-muted-foreground/70">not reported by the source</p>}
                     {cat && p.subIndex != null && (
                       <div className="mt-2">
                         <Progress value={Math.min(100, p.subIndex / 5)} className="h-1" style={{ ['--glow-rgb' as string]: cat.glow }} aria-hidden />

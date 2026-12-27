@@ -12,10 +12,11 @@ import { apiGet } from '@/lib/api/client'
 import { endpoints } from '@/lib/api/endpoints'
 import AiInsightCard from './ai-insight-card'
 import { MemberDialog, emptyDraft, type Draft } from './health-member-dialog'
+import { MemberRemoveButton } from './health-member-remove'
 import { ActivityPlanner } from './health-view-activities'
 import {
   Activity, EyeOff, Heart, HeartPulse, Lock, MapPin, Pencil, Plus,
-  ShieldCheck, Trash2, UserRound, Wind,
+  ShieldCheck, UserRound, Wind,
 } from 'lucide-react'
 
 interface Props {
@@ -284,9 +285,7 @@ export default function HealthView({ data, members, user, onOpenSignIn, onAdd, o
                       <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(m)} aria-label={`Edit ${m.name}`}>
                         <Pencil className="h-3.5 w-3.5" aria-hidden />
                       </Button>
-                      <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" onClick={() => remove(m)} aria-label={`Remove ${m.name}`}>
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                      </Button>
+                      <MemberRemoveButton name={m.name} onConfirm={() => remove(m)} />
                     </div>
                   </div>
 

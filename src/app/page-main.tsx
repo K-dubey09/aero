@@ -71,15 +71,22 @@ export function AppMain({
   return (
     <main id="main" tabIndex={-1} className="relative mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-7 focus:outline-none">
       {error && (
-        <div className="mb-5 flex flex-wrap items-center gap-3 rounded-2xl border border-destructive/40 bg-destructive/10 p-4">
-          <AlertTriangle className="h-5 w-5 text-destructive" aria-hidden />
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-destructive">Could not load air quality</p>
-            <p className="text-xs text-muted-foreground mt-0.5">{error}</p>
+        <div className="mb-5" role="alert">
+          <div className="mx-auto max-w-xl rounded-2xl border border-destructive/40 bg-destructive/10 p-6 text-center">
+            <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-destructive/15" aria-hidden>
+              <AlertTriangle className="h-6 w-6 text-destructive" />
+            </span>
+            <p className="mt-3 text-base font-semibold text-destructive">Could not load air quality</p>
+            <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+            <ul className="mx-auto mt-4 w-fit list-disc space-y-1 text-left text-xs leading-relaxed text-muted-foreground">
+              <li>The data source may be unreachable or rate-limited right now.</li>
+              <li>Saved places and settings are safe — only the live readings are affected.</li>
+              <li>Auto-refresh keeps retrying every 10 minutes in the background.</li>
+            </ul>
+            <Button variant="outline" size="sm" className="mt-4" onClick={onRetry}>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden /> Retry now
+            </Button>
           </div>
-          <Button variant="outline" size="sm" onClick={onRetry}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden /> Retry
-          </Button>
         </div>
       )}
 

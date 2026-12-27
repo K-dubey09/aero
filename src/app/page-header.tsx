@@ -72,8 +72,12 @@ export function AppHeader({
           <BrandLockup />
           {data && (
             <Badge
-              className="hidden md:inline-flex border-0 ml-2 mono"
-              style={{ background: data.category.hex, color: textOnCategory(data.category.hex) }}
+              className="hidden md:inline-flex border-0 ml-3 px-3 mono"
+              style={{
+                background: data.category.hex,
+                color: textOnCategory(data.category.hex),
+                boxShadow: `0 0 16px ${data.category.hex}59`,
+              }}
               title={data.category.summary}
             >
               {data.aqi != null ? `AQI ${data.aqi}` : 'No data'} · {data.category.label}
@@ -110,41 +114,46 @@ export function AppHeader({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button variant="outline" size="icon" className="hidden h-9 w-9 sm:inline-flex" onClick={onShare} aria-label="Share AQI card" disabled={!data}>
-            <Share2 className="h-4 w-4" aria-hidden />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            className="hidden h-9 w-9 sm:inline-flex"
-            onClick={onSoftRefresh}
-            aria-label="Refresh from the backend store"
-            title="Refresh — re-ask the backend store (upstream untouched)"
-            disabled={!data}
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            className="hidden h-9 w-9 sm:inline-flex"
-            onClick={onHardRefresh}
-            aria-label="Hard refresh — pull live data from the source"
-            title="Hard Refresh — the backend re-fetches the source, updates its database, then serves it"
-            disabled={!data || hardBusy}
-          >
-            <Zap className={`h-4 w-4 ${hardBusy ? 'animate-pulse' : ''}`} aria-hidden />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            className="hidden h-9 w-9 sm:inline-flex"
-            onClick={onToggleTheme}
-            aria-label="Toggle theme"
-          >
-            <Moon className="h-4 w-4 dark:hidden" aria-hidden />
-            <Sun className="hidden h-4 w-4 dark:block" aria-hidden />
-          </Button>
+          {/* one segmented control instead of four floating ghost buttons —
+              secondary actions read as a group (layout-patterns: related
+              controls share a container) */}
+          <div className="hidden sm:flex items-center shrink-0 rounded-md border overflow-hidden divide-x divide-border bg-background/40">
+            <Button variant="ghost" size="icon" className="h-9 w-9 rounded-none border-0" onClick={onShare} aria-label="Share AQI card" disabled={!data}>
+              <Share2 className="h-4 w-4" aria-hidden />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9 rounded-none border-0"
+              onClick={onSoftRefresh}
+              aria-label="Refresh from the backend store"
+              title="Refresh — re-ask the backend store (upstream untouched)"
+              disabled={!data}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9 rounded-none border-0"
+              onClick={onHardRefresh}
+              aria-label="Hard refresh — pull live data from the source"
+              title="Hard Refresh — the backend re-fetches the source, updates its database, then serves it"
+              disabled={!data || hardBusy}
+            >
+              <Zap className={`h-4 w-4 ${hardBusy ? 'animate-pulse' : ''}`} aria-hidden />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9 rounded-none border-0"
+              onClick={onToggleTheme}
+              aria-label="Toggle theme"
+            >
+              <Moon className="h-4 w-4 dark:hidden" aria-hidden />
+              <Sun className="hidden h-4 w-4 dark:block" aria-hidden />
+            </Button>
+          </div>
           <Button size="sm" onClick={onOpenChat} className="gap-1.5 shrink-0" aria-label="Ask AERO">
             <Bot className="h-4 w-4" aria-hidden />
             <span className="hidden sm:inline">Ask AERO</span>
@@ -163,7 +172,7 @@ export function AppHeader({
                 role="tab"
                 aria-selected={active}
                 onClick={() => onViewChange(t.key)}
-                className={`relative flex items-center gap-2 px-3 py-2.5 text-sm transition-colors whitespace-nowrap ${active ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'}`}
+                className={`relative flex items-center gap-2 px-3 py-2.5 text-sm transition-colors whitespace-nowrap rounded-md ${active ? 'text-foreground font-semibold bg-primary/15' : 'text-muted-foreground hover:text-foreground'}`}
               >
                 {t.icon}
                 {t.label}
