@@ -1,0 +1,15 @@
+/* CityPulse Ops — dashboard (has known layout bugs for the eval) */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, sans-serif; background: #f4f6f7; color: #1d2a30; padding: 18px; }
+.topbar { display: flex; align-items: center; gap: 10px; }
+.topbar h1 { font-size: 20px; }
+.pill { background: #22c55e; color: #04210f; font-size: 11px; padding: 2px 8px; border-radius: 99px; }
+.hero { margin-top: 10px; font-size: 14px; color: #52646d; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; max-width: 900px; }
+.card { background: #fff; border: 1px solid #e1e7ea; border-radius: 10px; padding: 14px; }
+.card h2 { font-size: 15px; margin-bottom: 10px; }
+table { border-collapse: collapse; font-size: 12px; width: 920px; }   /* wider than container */
+th, td { border: 1px solid #dfe7ea; padding: 5px 6px; text-align: left; }
+th { background: #eef4f0; }
+ul { padding-left: 18px; font-size: 14px; line-height: 1.8; }
+.footer { margin-top: 16px; font-size: 12px; color: #6b7d86; }

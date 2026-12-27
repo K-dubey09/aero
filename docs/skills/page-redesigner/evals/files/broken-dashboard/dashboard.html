@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CityPulse Ops — Central Node</title><link rel="stylesheet" href="assets/style.css"></head>
+<body>
+  <div class="topbar"><h1>CityPulse Ops — Central Node</h1><span class="pill">LIVE</span></div>
+  <p class="hero">Regional average AQI 142 (Moderate) &middot; readings refresh every 30 minutes</p>
+  <div class="grid">
+    <div class="card">
+      <h2>Sensor nodes</h2>
+      <table>
+        <tr><th>Node</th><th>AQI</th><th>PM2.5</th><th>PM10</th><th>CO</th><th>NO2</th><th>Status</th><th>Updated</th></tr>
+        <tr><td>N1 Riverside</td><td>138</td><td>78</td><td>126</td><td>1.1</td><td>38</td><td>OK</td><td>07:38</td></tr>
+        <tr><td>N2 Old Mill</td><td>147</td><td>84</td><td>133</td><td>1.2</td><td>41</td><td>OK</td><td>07:39</td></tr>
+        <tr><td>N3 Foundry Rd</td><td>163</td><td>96</td><td>149</td><td>1.5</td><td>52</td><td>OK</td><td>07:36</td></tr>
+        <tr><td>N4 Canal E</td><td>131</td><td>73</td><td>119</td><td>1.0</td><td>35</td><td>OK</td><td>07:40</td></tr>
+        <tr><td>N5 Canal W</td><td>129</td><td>71</td><td>117</td><td>1.0</td><td>34</td><td>OK</td><td>07:40</td></tr>
+        <tr><td>N6 Hilltop</td><td>104</td><td>55</td><td>92</td><td>0.8</td><td>27</td><td>OK</td><td>07:41</td></tr>
+        <tr><td>N7 Depot</td><td>171</td><td>102</td><td>157</td><td>1.6</td><td>55</td><td>CAL</td><td>07:12</td></tr>
+        <tr><td>N8 Market</td><td>155</td><td>89</td><td>141</td><td>1.3</td><td>46</td><td>OK</td><td>07:39</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h2>Ops notes</h2>
+      <ul>
+        <li>N7 Depot last calibration drift alert: 07:12 — schedule recalibration.</li>
+        <li>Foundry Rd corridor shows sustained NO2 above 50 during 06:00–09:00.</li>
+        <li>Canal pair (N4/N5) agreement within 2 AQI points — healthy.</li>
+        <li>Spare PM10 cartridge inventory at 3 units; reorder below 2.</li>
+        <li>Next network-wide sync window: 12:00 IST.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="footer">Last sync 07:42 &middot; 72 sensors online &middot; CityPulse Ops v2.3</p>
+</body>
+</html>
