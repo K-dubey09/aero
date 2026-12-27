@@ -18,6 +18,8 @@ import { toast } from 'sonner'
 import { categoryFor } from '@/lib/aqi'
 import { enablePush, disablePush, pushStatus, testPush, type PushStatus } from '@/lib/push-client'
 import type { AlertConfig } from '@/lib/airq-client'
+import { apiDelete, apiGet, apiPatch, apiPost, ApiError } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 import { AlertsTelegramSection, type TgConnect, type TgLinked, type TgStatus } from './alerts-menu-telegram'
 
 interface Props {
@@ -51,9 +53,7 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
 
   const loadTg = useCallback(async (): Promise<TgStatus | null> => {
     try {
-      const res = await fetch('/api/telegram/link', { cache: 'no-store' })
-      if (!res.ok) return null
-      const json = (await res.json()) as TgStatus
+      const json = await apiGet<TgStatus>(endpoints.telegramLink())
       setTg(json)
       if (json.linked) {
         setTgThreshold(String(json.linked.threshold))
@@ -107,13 +107,11 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
   const connectTg = async () => {
     setTgBusy(true)
     try {
-      const res = await fetch('/api/telegram/link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'connect' }),
-      })
-      const json = (await res.json()) as { ok?: boolean; url?: string; tgUrl?: string; code?: string; botUsername?: string; error?: string; webhook?: { ok: boolean; detail?: string } }
-      if (!res.ok || !json.ok || !json.url || !json.code) {
+      const json = await apiPost<{ ok?: boolean; url?: string; tgUrl?: string; code?: string; botUsername?: string; error?: string; webhook?: { ok: boolean; detail?: string } }>(
+        endpoints.telegramLink(),
+        { action: 'connect' },
+      )
+      if (!json.ok || !json.url || !json.code) {
         toast.error(json.error ?? 'Could not start the Telegram connection.')
         return
       }
@@ -124,8 +122,8 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
       setConnecting(connect)
       openTelegram(connect)
       startPoll()
-    } catch {
-      toast.error('Could not start the Telegram connection.')
+    } catch (e) {
+      toast.error(e instanceof ApiError && e.detail ? e.detail : 'Could not start the Telegram connection.')
     } finally {
       setTgBusy(false)
     }
@@ -134,16 +132,11 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
   const testTg = async () => {
     setTgBusy(true)
     try {
-      const res = await fetch('/api/telegram/link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'test' }),
-      })
-      const json = (await res.json()) as { ok?: boolean; detail?: string; error?: string }
-      if (!res.ok || !json.ok) toast.error(json.error ?? 'Test message failed.')
+      const json = await apiPost<{ ok?: boolean; detail?: string; error?: string }>(endpoints.telegramLink(), { action: 'test' })
+      if (!json.ok) toast.error(json.error ?? 'Test message failed.')
       else toast.success(json.detail ?? 'Test message sent — check Telegram.')
-    } catch {
-      toast.error('Test message failed.')
+    } catch (e) {
+      toast.error(e instanceof ApiError && e.detail ? e.detail : 'Test message failed.')
     } finally {
       setTgBusy(false)
     }
@@ -152,20 +145,15 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
   const patchTg = async (patch: { alertsEnabled?: boolean; threshold?: number; location?: string }) => {
     setTgBusy(true)
     try {
-      const res = await fetch('/api/telegram/link', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
-      })
-      const json = (await res.json()) as { ok?: boolean; linked?: TgLinked | null; error?: string }
-      if (!res.ok || !json.ok) {
+      const json = await apiPatch<{ ok?: boolean; linked?: TgLinked | null; error?: string }>(endpoints.telegramLink(), patch)
+      if (!json.ok) {
         toast.error(json.error ?? 'Could not update Telegram settings.')
         return
       }
       await loadTg()
       toast.success('Telegram settings updated — the chat is in sync.')
-    } catch {
-      toast.error('Could not update Telegram settings.')
+    } catch (e) {
+      toast.error(e instanceof ApiError && e.detail ? e.detail : 'Could not update Telegram settings.')
     } finally {
       setTgBusy(false)
     }
@@ -174,9 +162,10 @@ export default function AlertsMenu({ config, onChange, currentAqi, locationName,
   const disconnectTg = async () => {
     setTgBusy(true)
     try {
-      const res = await fetch('/api/telegram/link', { method: 'DELETE' })
-      if (!res.ok) {
-        toast.error('Could not disconnect — try again.')
+      try {
+        await apiDelete(endpoints.telegramLink())
+      } catch (e) {
+        toast.error(e instanceof ApiError && e.detail ? e.detail : 'Could not disconnect — try again.')
         return
       }
       toast.success('Telegram disconnected from your account.')

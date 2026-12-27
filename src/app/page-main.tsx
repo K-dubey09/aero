@@ -8,13 +8,10 @@
  */
 
 import { AnimatePresence, motion } from 'framer-motion'
+import dynamic from 'next/dynamic'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import Dashboard from '@/components/airq/dashboard'
-import ForecastView from '@/components/airq/forecast-view'
-import CompareView from '@/components/airq/compare-view'
-import HealthView from '@/components/airq/health-view'
-import InsightsView from '@/components/airq/insights-view'
 import { CITIES } from '@/lib/aqi'
 import { timeAgo } from '@/lib/airq-client'
 import type { BriefingInput } from '@/components/airq/brief-card'
@@ -23,6 +20,28 @@ import type { MemberProfile } from '@/lib/health'
 import type { SessionUser } from '@/lib/auth-client'
 import { AlertTriangle, RefreshCw, Zap } from 'lucide-react'
 import type { View } from './page-helpers'
+
+/**
+ * View-level code splitting (page-redesigner skill, performance.md §2): the
+ * dashboard ships with the initial bundle; the other views load on first
+ * visit, each behind a same-shape skeleton so nothing shifts. forecast-view
+ * pulls recharts — the heaviest dependency in the app — so this keeps it off
+ * the first-load JS entirely.
+ */
+function viewSkeleton() {
+  return (
+    <div className="grid gap-4 lg:grid-cols-2" role="status" aria-label="Loading view">
+      <Skeleton className="h-[360px] rounded-2xl" />
+      <Skeleton className="h-[200px] rounded-2xl" />
+      <Skeleton className="h-[200px] rounded-2xl" />
+    </div>
+  )
+}
+
+const ForecastView = dynamic(() => import('@/components/airq/forecast-view'), { loading: viewSkeleton })
+const CompareView = dynamic(() => import('@/components/airq/compare-view'), { loading: viewSkeleton })
+const HealthView = dynamic(() => import('@/components/airq/health-view'), { loading: viewSkeleton })
+const InsightsView = dynamic(() => import('@/components/airq/insights-view'), { loading: viewSkeleton })
 
 interface Props {
   error: string | null

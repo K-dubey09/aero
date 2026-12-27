@@ -18,7 +18,9 @@ import ShareDialog from '@/components/airq/share-dialog'
 import ChatPanel from '@/components/airq/chat-panel'
 import AuthDialog from '@/components/airq/auth-dialog'
 import { CITIES } from '@/lib/aqi'
-import { locationKey, locationParams, type AirQualityData, type LocationSel, type MemberProfileInput } from '@/lib/airq-types'
+import { locationKey, type AirQualityData, type LocationSel, type MemberProfileInput } from '@/lib/airq-types'
+import { apiDelete, apiGet, apiPost, apiPut, ApiError, requestRaw } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 import { assessFamily, type MemberProfile } from '@/lib/health'
 import { fetchSession, fetchSavedPlaces, logout, savePlace, type SavedPlace, type SessionUser } from '@/lib/auth-client'
 import {
@@ -29,7 +31,7 @@ import { Bot } from 'lucide-react'
 import { AppHeader } from './page-header'
 import { AppMain } from './page-main'
 import { AppFooter } from './page-footer'
-import { REFRESH_MS, buildBriefingInput, fetchCapped, type View } from './page-helpers'
+import { REFRESH_MS, buildBriefingInput, type View } from './page-helpers'
 import type { BriefingInput } from '@/components/airq/brief-card'
 
 export default function Home() {
@@ -52,11 +54,12 @@ export default function Home() {
   /* ---------- session ---------- */
   const refreshFamily = useCallback(async () => {
     try {
-      const res = await fetch('/api/family', { cache: 'no-store' })
-      if (res.status === 401) { setMembers([]); return }
-      const j = await res.json()
-      setMembers(j.members ?? [])
-    } catch { /* optional */ }
+      const j = await apiGet<{ members?: MemberProfile[] }>(endpoints.family())
+      setMembers(j?.members ?? [])
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) { setMembers([]); return }
+      /* optional */
+    }
   }, [])
 
   const loadSavedPlaces = useCallback(async () => {
@@ -98,11 +101,11 @@ export default function Home() {
     if (!silent) setLoading(true)
     setError(null)
     try {
-      let res = await fetchCapped(`/api/air-quality?${locationParams(location)}`)
+      let res = await requestRaw(endpoints.airQualityForLocation(location))
       // one silent retry — recovers cold-start / transient 5xx without flashing an error
       if (res.status >= 500) {
         await new Promise((r) => setTimeout(r, 600))
-        res = await fetchCapped(`/api/air-quality?${locationParams(location)}`)
+        res = await requestRaw(endpoints.airQualityForLocation(location))
       }
       const json = await res.json()
       if (loadRef.current !== key) return
@@ -139,7 +142,7 @@ export default function Home() {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetchCapped(`/api/air-quality?${locationParams(loc)}&refresh=1`)
+      const res = await requestRaw(endpoints.airQualityForLocation(loc, '1'))
       const json = await res.json()
       if (loadRef.current !== key) return
       if (!res.ok || json.error) throw new Error(json.error ?? 'Refresh failed')
@@ -161,7 +164,7 @@ export default function Home() {
     setHardBusy(true)
     setError(null)
     try {
-      const res = await fetchCapped(`/api/air-quality?${locationParams(loc)}&refresh=hard`, 30_000)
+      const res = await requestRaw(endpoints.airQualityForLocation(loc, 'hard'), { timeoutMs: 30_000 })
       const json = await res.json()
       if (loadRef.current !== key) return
       if (!res.ok || json.error) throw new Error(json.error ?? 'Hard refresh failed')
@@ -215,21 +218,17 @@ export default function Home() {
 
   /* ---------- family handlers ---------- */
   const addMember = async (f: MemberProfileInput) => {
-    const res = await fetch('/api/family', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(f),
-    })
-    const j = await res.json()
-    if (j.member) setMembers((m) => [...m, j.member])
+    const j = await apiPost<{ member?: MemberProfile }>(endpoints.family(), f).catch(() => null)
+    const created = j?.member
+    if (created) setMembers((m) => [...m, created])
   }
   const updateMember = async (id: string, f: MemberProfileInput) => {
-    const res = await fetch('/api/family', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ...f }),
-    })
-    const j = await res.json()
-    if (j.member) setMembers((m) => m.map((x) => (x.id === id ? j.member : x)))
+    const j = await apiPut<{ member?: MemberProfile }>(endpoints.family(), { id, ...f }).catch(() => null)
+    const updated = j?.member
+    if (updated) setMembers((m) => m.map((x) => (x.id === id ? updated : x)))
   }
   const deleteMember = async (id: string) => {
-    await fetch(`/api/family?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+    await apiDelete(endpoints.familyDelete(id)).catch(() => { /* roster update is local-first */ })
     setMembers((m) => m.filter((x) => x.id !== id))
   }
 

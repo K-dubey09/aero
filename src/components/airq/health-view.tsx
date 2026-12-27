@@ -8,6 +8,8 @@ import { toast } from 'sonner'
 import { CONDITION_META, AGE_GROUP_META, assessFamily, type AgeGroup, type Condition, type MemberProfile } from '@/lib/health'
 import type { AirQualityData, MemberProfileInput } from '@/lib/airq-types'
 import type { SessionUser } from '@/lib/auth-client'
+import { apiGet } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 import AiInsightCard from './ai-insight-card'
 import { MemberDialog, emptyDraft, type Draft } from './health-member-dialog'
 import { ActivityPlanner } from './health-view-activities'
@@ -46,13 +48,15 @@ export default function HealthView({ data, members, user, onOpenSignIn, onAdd, o
     Promise.all(
       targets.map(async (m) => {
         try {
-          const p = new URLSearchParams({
-            lat: String(m.locLat), lon: String(m.locLon),
-            name: m.locLabel || 'Their location', region: '',
-          })
-          const res = await fetch(`/api/air-quality?${p}`, { signal: ctrl.signal })
-          if (!res.ok) return [m.id, null] as const
-          const j = (await res.json()) as AirQualityData
+          const j = await apiGet<AirQualityData>(
+            endpoints.airQualityByCoords({
+              lat: m.locLat,
+              lon: m.locLon,
+              name: m.locLabel || 'Their location',
+              region: '',
+            }),
+            ctrl.signal,
+          )
           return [m.id, { aqi: j.aqi, label: j.city.name, category: j.category.label }] as const
         } catch {
           return [m.id, null] as const

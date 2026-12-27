@@ -8,6 +8,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { CITIES, rankFor, categoryForNullable } from '@/lib/aqi'
 import { istClock } from '@/lib/airq-client'
 import type { AirQualityData, CompareSnapshot } from '@/lib/airq-types'
+import { apiGet } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 import AiInsightCard from './ai-insight-card'
 import { AlertTriangle, ArrowDown, ArrowUp, Crown, RefreshCw, Swords, Trophy } from 'lucide-react'
 
@@ -22,11 +24,12 @@ export default function CompareView({ data }: { data: AirQualityData }) {
     setError(null)
     try {
       // the user's exact point travels with the request so the server can
-      // rank it against the SAME snapshot the list comes from
-      const qs = new URLSearchParams({ userLat: String(data.city.lat), userLon: String(data.city.lon) })
-      const res = await fetch(`/api/compare?${qs.toString()}`)
-      const json = await res.json()
-      if (!res.ok || json.error) throw new Error(json.error ?? 'Failed to load comparison')
+      // rank it against the SAME snapshot the list comes from (path built in
+      // endpoints.ts — single-point API layer)
+      const json = await apiGet<CompareSnapshot & { error?: string }>(
+        endpoints.compare({ userLat: data.city.lat, userLon: data.city.lon }),
+      )
+      if (json.error) throw new Error(json.error)
       setSnap(json as CompareSnapshot)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load comparison')

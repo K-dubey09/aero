@@ -10,6 +10,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { apiPost, ApiError } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 
 interface VoiceRecorder {
   recording: boolean
@@ -60,13 +62,10 @@ export function useVoiceRecorder(onTranscript: (text: string) => Promise<void> |
             binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
           }
           const b64 = btoa(binary)
-          const res = await fetch('/api/asr', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audio: b64, mime: blob.type }),
+          const json = await apiPost<{ text?: string; error?: string }>(endpoints.asr(), { audio: b64, mime: blob.type }).catch((e) => {
+            throw new Error(e instanceof ApiError && e.detail ? e.detail : 'Transcription failed')
           })
-          const json = await res.json()
-          if (!res.ok || !json.text) throw new Error(json.error ?? 'Transcription failed')
+          if (!json.text) throw new Error(json.error ?? 'Transcription failed')
           toast.success('Voice captured')
           await onTranscript(json.text)
         } catch (e) {

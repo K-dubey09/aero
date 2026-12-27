@@ -1,9 +1,9 @@
 /**
  * Pure helpers and shared types for the AeroGuard home page (page.tsx) —
- * no UI, no hooks, no side effects. Defines the `View` tab union, the
- * auto-refresh interval, the timeout-capped fetch wrapper used by the
- * loading/refresh pipelines, and the builder that flattens the live AQI
- * snapshot + family roster into the brief-card grounding input.
+ * no UI, no hooks, no side effects. Defines the `View` tab union and the
+ * auto-refresh interval. (The timeout-capped fetch wrapper moved into the
+ * single-point API layer: src/lib/api/client.ts — requestRaw() caps every
+ * request at 22 s by default.) Network paths live in src/lib/api/endpoints.ts.
  */
 
 import type { AirQualityData } from '@/lib/airq-types'
@@ -13,17 +13,6 @@ import type { BriefingInput } from '@/components/airq/brief-card'
 export type View = 'dashboard' | 'forecast' | 'compare' | 'health' | 'insights'
 
 export const REFRESH_MS = 10 * 60 * 1000
-
-/** fetch with a hard client timeout — a stalled response can't hang the UI forever */
-export async function fetchCapped(url: string, ms = 22_000): Promise<Response> {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), ms)
-  try {
-    return await fetch(url, { signal: ctrl.signal })
-  } finally {
-    clearTimeout(timer)
-  }
-}
 
 /** Flatten the live snapshot and family roster into the brief-card input. */
 export function buildBriefingInput(data: AirQualityData | null, members: MemberProfile[]): BriefingInput | null {

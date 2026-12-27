@@ -4,7 +4,13 @@
  * Registers /sw.js, subscribes the browser with the server's VAPID public key
  * and keeps the subscription in sync with the backend. All functions are
  * browser-only no-ops when called server-side.
+ *
+ * Transport goes through the single-point API layer (lib/api): the alerts
+ * endpoint lives in endpoints.ts; status-code specifics ride on ApiError.
  */
+
+import { apiDelete, apiGet, apiPost, ApiError } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 
 const SW_PATH = '/sw.js'
 
@@ -51,11 +57,8 @@ export async function pushStatus(): Promise<PushStatus> {
   const sub = await currentSubscription()
   let devices = 0
   try {
-    const res = await fetch('/api/alerts', { cache: 'no-store' })
-    if (res.ok) {
-      const json = (await res.json()) as { devices?: number }
-      devices = json.devices ?? 0
-    }
+    const json = await apiGet<{ devices?: number }>(endpoints.alerts())
+    devices = json?.devices ?? 0
   } catch { /* status is best-effort */ }
   return {
     supported: true,
@@ -82,9 +85,12 @@ export async function enablePush(): Promise<{ ok: boolean; error?: string; devic
 
   try {
     // the server publishes the raw applicationServerKey bytes — no conversion needed
-    const res = await fetch('/api/alerts', { cache: 'no-store' })
-    if (!res.ok) return { ok: false, error: 'Push alerts are unavailable on this deployment.' }
-    const info = (await res.json()) as { vapidPublicKey?: string; applicationServerKey?: number[] }
+    let info: { vapidPublicKey?: string; applicationServerKey?: number[] }
+    try {
+      info = await apiGet(endpoints.alerts())
+    } catch {
+      return { ok: false, error: 'Push alerts are unavailable on this deployment.' }
+    }
     if (!info.applicationServerKey?.length) return { ok: false, error: 'Server push key missing.' }
 
     const keyBytes = new Uint8Array(info.applicationServerKey)
@@ -98,16 +104,18 @@ export async function enablePush(): Promise<{ ok: boolean; error?: string; devic
     }
 
     const json = sub.toJSON() as { endpoint?: string; keys?: { p256dh?: string; auth?: string } }
-    const save = await fetch('/api/alerts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ endpoint: json.endpoint, keys: json.keys }),
-    })
-    if (save.status === 401) {
-      return { ok: false, error: 'Sign in to receive family alerts on this device.' }
+    let saved: { devices?: number }
+    try {
+      saved = await apiPost(endpoints.alerts(), { endpoint: json.endpoint, keys: json.keys })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        return { ok: false, error: 'Sign in to receive family alerts on this device.' }
+      }
+      return {
+        ok: false,
+        error: err instanceof ApiError ? 'The server rejected the subscription.' : err instanceof Error ? err.message : 'Subscription failed.',
+      }
     }
-    if (!save.ok) return { ok: false, error: 'The server rejected the subscription.' }
-    const saved = (await save.json()) as { devices?: number }
     return { ok: true, devices: saved.devices ?? 1 }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Subscription failed.' }
@@ -128,7 +136,7 @@ export async function disablePush(): Promise<{ ok: boolean; error?: string }> {
     const endpoint = sub ? (sub.toJSON() as { endpoint?: string }).endpoint : null
     if (sub) await sub.unsubscribe()
     if (endpoint) {
-      await fetch(`/api/alerts?endpoint=${encodeURIComponent(endpoint)}`, { method: 'DELETE' })
+      await apiDelete(endpoints.alertsDelete(endpoint)).catch(() => { /* best-effort */ })
     }
     return { ok: true }
   } catch (err) {
@@ -139,13 +147,14 @@ export async function disablePush(): Promise<{ ok: boolean; error?: string }> {
 /** Ask the backend to send an immediate test notification. */
 export async function testPush(): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await fetch('/api/alerts/test', { method: 'POST' })
-    if (res.status === 401) return { ok: false, error: 'Sign in first to test the alert pipeline.' }
-    if (!res.ok) return { ok: false, error: 'Test notification failed server-side.' }
-    const json = (await res.json()) as { ok?: boolean; delivered?: number }
-    if (!json.ok) return { ok: false, error: 'No device received the test — enable push first.' }
+    const json = await apiPost<{ ok?: boolean; delivered?: number }>(endpoints.alertsTest())
+    if (!json?.ok) return { ok: false, error: 'No device received the test — enable push first.' }
     return { ok: true }
   } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      return { ok: false, error: 'Sign in first to test the alert pipeline.' }
+    }
+    if (err instanceof ApiError) return { ok: false, error: 'Test notification failed server-side.' }
     return { ok: false, error: err instanceof Error ? err.message : 'Test request failed.' }
   }
 }

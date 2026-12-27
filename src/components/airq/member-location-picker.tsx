@@ -13,6 +13,8 @@ import { Input } from '@/components/ui/input'
 import { toast } from 'sonner'
 import { Crosshair, Loader2, MapPin, Search, X } from 'lucide-react'
 import type { Draft } from './health-member-dialog'
+import { apiGet } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 
 interface GeoResult { id: string; name: string; region: string; country: string; lat: number; lon: number }
 
@@ -30,9 +32,8 @@ export function MemberLocationPicker({ draft, setLocal }: { draft: Draft; setLoc
     setSearching(true)
     const t = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`)
-        const json = (await res.json()) as { results?: GeoResult[] }
-        setResults(Array.isArray(json.results) ? json.results.slice(0, 6) : [])
+        const json = await apiGet<{ results?: GeoResult[] }>(endpoints.geocode(q)).catch(() => null)
+        setResults(Array.isArray(json?.results) ? json.results.slice(0, 6) : [])
         setOpenList(true)
       } catch {
         setResults([])

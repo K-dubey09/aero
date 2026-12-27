@@ -14,6 +14,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { toast } from 'sonner'
 import { Bot, Settings2, Wrench } from 'lucide-react'
 import type { MemberProfile } from '@/lib/health'
+import { apiGet, apiPost, ApiError, requestRaw } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 import type { AirQualityData } from '@/lib/airq-types'
 import { buildChatContext, type BrainMode, type ChatMessage, type StreamMeta } from './chat-panel-context'
 import { useVoiceRecorder } from './chat-panel-voice'
@@ -63,9 +65,9 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   useEffect(() => {
     if (!open || settingsLoaded) return
     let alive = true
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j: { brainMode?: BrainMode; toolsEnabled?: boolean } | null) => {
+    apiGet<{ brainMode?: BrainMode; toolsEnabled?: boolean }>(endpoints.settings())
+      .catch(() => null)
+      .then((j) => {
         if (!alive || !j) return
         if (j.brainMode === 'auto' || j.brainMode === 'nlp') setBrainMode(j.brainMode)
         if (typeof j.toolsEnabled === 'boolean') setToolsEnabled(j.toolsEnabled)
@@ -79,13 +81,12 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
   const saveSettings = useCallback(async (patch: { brainMode?: BrainMode; toolsEnabled?: boolean }) => {
     setSavingSettings(true)
     try {
-      const res = await fetch('/api/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
-      })
-      const json = (await res.json().catch(() => null)) as { ok?: boolean; brainMode?: BrainMode; toolsEnabled?: boolean; persisted?: boolean; error?: string } | null
-      if (!res.ok || !json?.ok) {
+      const json = await apiPost<{ ok?: boolean; brainMode?: BrainMode; toolsEnabled?: boolean; persisted?: boolean; error?: string }>(
+        endpoints.settings(),
+        patch,
+      ).catch((e): { ok?: boolean; brainMode?: BrainMode; toolsEnabled?: boolean; persisted?: boolean; error?: string } | null =>
+        e instanceof ApiError ? { ok: false, error: e.detail ?? undefined } : null)
+      if (!json?.ok) {
         toast.error(json?.error ?? 'Could not save the setting.')
         return
       }
@@ -147,10 +148,11 @@ export default function ChatPanel({ open, onOpenChange, data, members }: Props) 
     abortRef.current = ctrl
 
     try {
-      const res = await fetch('/api/chat', {
+      // SSE streaming — requestRaw() hands back the Response so the reader
+      // below works unchanged; the endpoint path lives in endpoints.ts
+      const res = await requestRaw(endpoints.chat(), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: next.slice(-14), context: buildContext() }),
+        body: { messages: next.slice(-14), context: buildContext() },
         signal: ctrl.signal,
       })
 

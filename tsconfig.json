@@ -40,6 +40,7 @@
     "node_modules",
     "examples",
     "mini-services",
-    "scripts/standalone-postbuild.mjs"
+    "scripts/standalone-postbuild.mjs",
+    "docs"
   ]
 }

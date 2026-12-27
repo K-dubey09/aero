@@ -120,6 +120,9 @@ const eslintConfig = [
       "next-env.d.ts",
       "examples/**",
       "skills",
+      // reference assets shipped as documentation (the page-redesigner skill
+      // templates) — they are copied into projects, never bundled or linted here
+      "docs/skills/**",
     ],
   },
 ];

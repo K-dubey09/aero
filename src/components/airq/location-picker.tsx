@@ -8,6 +8,8 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { toast } from 'sonner'
 import { CITIES } from '@/lib/aqi'
+import { apiGet } from '@/lib/api/client'
+import { endpoints } from '@/lib/api/endpoints'
 import { locationKey, type LocationSel } from '@/lib/airq-types'
 import { loadRecents } from '@/lib/airq-client'
 import type { SavedPlace } from '@/lib/auth-client'
@@ -50,9 +52,8 @@ export default function LocationPicker({ value, onChange, savedPlaces = [] }: Pr
     if (!q.trim()) { setGeoResults([]); setSearching(false); return }
     setSearching(true)
     try {
-      const res = await fetch(`/api/geocode?q=${encodeURIComponent(q.trim())}`)
-      const data = await res.json()
-      setGeoResults(Array.isArray(data.results) ? data.results : [])
+      const data = await apiGet<{ results?: GeoResult[] }>(endpoints.geocode(q.trim())).catch(() => null)
+      setGeoResults(Array.isArray(data?.results) ? data.results : [])
     } catch {
       setGeoResults([])
     } finally {
